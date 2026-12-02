@@ -47,7 +47,7 @@ export function KeyboardHints() {
       const threadRef = target.threadRef;
       return () => {
         void openLink(url, { target: "app", threadRef }).catch(() => {
-          toastManager.add({ type: "error", title: gt("Unable to open GitHub issues") });
+          toastManager.add({ type: "error", title: gt`Unable to open GitHub issues` });
         });
       };
     }
@@ -59,14 +59,14 @@ export function KeyboardHints() {
           search: readPullRequestListPreferences(),
         })
         .catch(() => {
-          toastManager.add({ type: "error", title: gt("Unable to open pull requests") });
+          toastManager.add({ type: "error", title: gt`Unable to open pull requests` });
         });
     };
   });
   const commandDetail =
     target && githubIssuesUrl(target.repositoryIdentity)
       ? target.projectName
-      : gt("No GitHub repository");
+      : gt`No GitHub repository`;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the hint controller registered with the shortcut dispatcher for as long as the component is mounted
   useEffect(() => {
@@ -125,7 +125,7 @@ function HintCommandGuide({
   const gt = useGT();
   return (
     <aside
-      aria-label={gt("Hint commands")}
+      aria-label={gt`Hint commands`}
       style={position}
       className="fixed right-4 bottom-4 flex w-max max-w-64 flex-col gap-2 rounded-lg border border-border bg-popover px-2.5 py-2 text-popover-foreground text-xs shadow-md"
     >
