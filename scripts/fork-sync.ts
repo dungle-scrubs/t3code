@@ -1,21 +1,154 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off globalConsole:off extendsNativeError:off - An unattended host job that drives git, ssh and codesign directly.
 // Nightly fork sync, run by fleetq on the mini: merge upstream/main into
 // production, typecheck, build, sign with the Developer ID, push, and install
-// on every machine. A merge conflict or failed check changes no machine and
-// hands off to graybox, which reports to the Owner on Telegram.
+// on every machine. A merge conflict runs an unattended resolver (hcn, claude
+// opus at high effort) before giving up; a failure the resolver cannot clear,
+// or any later failed step, changes no machine and hands off to graybox, which
+// reports to the Owner on Telegram - and hands off again every
+// FORK_SYNC_RENOTIFY_DAYS nights while the same failure repeats.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
+export const MINUTE_MS = 60_000;
+export const DAY_MS = 24 * 60 * MINUTE_MS;
+export const STALE_LOCK_MS = 10 * MINUTE_MS;
+/** More conflicted files than this is too breaking to resolve unattended. */
+export const MAX_CONFLICT_FILES = 80;
+export const DEFAULT_RENOTIFY_DAYS = 3;
+/** The unattended resolver's wall-clock budget, in seconds, for hcn's --timeout. */
+export const RESOLVER_TIMEOUT_SECONDS = 60 * 60;
+
+export type StaleLockDecision =
+  | { action: "remove"; ageMinutes: number }
+  | { action: "fail"; reason: string };
+
+/** A lock that is not yet old, or one with live git in the repo, must stay. */
+export function decideStaleLock(lockAgeMs: number, gitRunning: boolean): StaleLockDecision {
+  const ageMinutes = Math.floor(lockAgeMs / MINUTE_MS);
+  const minutes = `${ageMinutes} minute${ageMinutes === 1 ? "" : "s"}`;
+  if (lockAgeMs <= STALE_LOCK_MS) {
+    return {
+      action: "fail",
+      reason: `the lock is only ${minutes} old; a git process may still hold it`,
+    };
+  }
+  if (gitRunning) {
+    return {
+      action: "fail",
+      reason: `the lock is ${minutes} old but a git process is running in the repo`,
+    };
+  }
+  return { action: "remove", ageMinutes };
+}
+
+export interface RehandoffDecision {
+  /** false: the same failure handed off recently stays quiet. */
+  handoff: boolean;
+  /** Whole nights since the previous handoff of this same failure; undefined when there was none or its date is unknown. */
+  nightsSinceLast: number | undefined;
+}
+
+/** Re-hand-off an identical failure once it has repeated past `renotifyDays`. */
+export function decideRehandoff(input: {
+  sameKey: boolean;
+  lastHandoffAtMs: number | undefined;
+  nowMs: number;
+  renotifyDays: number;
+}): RehandoffDecision {
+  if (
+    !input.sameKey ||
+    input.lastHandoffAtMs === undefined ||
+    !Number.isFinite(input.lastHandoffAtMs)
+  ) {
+    return { handoff: true, nightsSinceLast: undefined };
+  }
+  const ageMs = input.nowMs - input.lastHandoffAtMs;
+  if (ageMs < input.renotifyDays * DAY_MS) return { handoff: false, nightsSinceLast: undefined };
+  return {
+    handoff: true,
+    nightsSinceLast: Number.isFinite(ageMs) ? Math.max(0, Math.floor(ageMs / DAY_MS)) : undefined,
+  };
+}
+
+export function parseRenotifyDays(raw: string | undefined): number {
+  const parsed = raw === undefined ? Number.NaN : Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_RENOTIFY_DAYS;
+}
+
+export function conflictsTooBreaking(
+  conflictedFiles: number,
+  limit: number = MAX_CONFLICT_FILES,
+): boolean {
+  return conflictedFiles > limit;
+}
+
+const CONFLICT_MARKER = /^(?:<{7,}|\|{7,}|>{7,})( |$)/m;
+
+/** Leftover git conflict markers; a bare `=======` is not one of them (it is legitimate content). */
+export function hasConflictMarkers(text: string): boolean {
+  return CONFLICT_MARKER.test(text);
+}
+
+export function buildResolverPrompt(input: {
+  repo: string;
+  originMain: string;
+  upstreamMain: string;
+  conflictFiles: readonly string[];
+  forkCommits: readonly string[];
+}): string {
+  return `You are the unattended conflict resolver for the nightly fork sync of ${input.repo}, a fork of t3code (origin dungle-scrubs/t3code, upstream pingdotgg/t3code).
+
+The job merged upstream/main (${input.upstreamMain}) into production (origin/main ${input.originMain}) and stopped on conflicts. Resolve every conflict, keeping each fork commit's behavior; upstream wins only where the fork has no intent of its own. This fork-only commit history records the fork's intent; inspect the commits and their diffs when resolving:
+
+${input.forkCommits.join("\n")}
+
+Conflicted files:
+${input.conflictFiles.map((file) => `- ${file}`).join("\n")}
+
+How to work:
+
+- Work only inside this checkout. Do not change configuration, other worktrees, refs, or remotes. Do not delegate to another agent.
+- Resolve by editing the files in ${input.repo}, then stage every resolved file with \`git add\` (\`git rm\` when deleting is the resolution). Keep changes outside the conflicted files minimal, and make them only where the merged tree needs them, for example when code a fork commit changed needs adjusting for an upstream change.
+- Do not commit, push, build or install anything, and do not run pnpm install or vp i: the job owns the merge commit, the build and the install, and it verifies your work itself (no conflict markers, no unmerged paths, a clean merge commit, \`vp i\`, \`vp run typecheck\`) before continuing.
+- You may run \`node_modules/.bin/vp run typecheck\` (through \`mise exec node@26 --\` if the default node is refused) to check your work.
+- If you conclude you cannot resolve without dropping or weakening what a fork commit deliberately does, change nothing and reply with a line starting \`RESOLVER-DECLINED:\` followed by the reason.
+- If every conflict is resolved with all fork behavior preserved, end with a line starting \`RESOLVER-RESOLVED:\` and a short summary of each conflicted file and how you resolved it. Otherwise use RESOLVER-DECLINED.
+`;
+}
+
 const REPO = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
 const HOME = NodeOS.homedir();
-const STATE_DIR = NodePath.join(HOME, ".local/state/t3code-fork-sync");
+// FORK_SYNC_STATE_DIR keeps tests off the real state file.
+const STATE_DIR =
+  process.env.FORK_SYNC_STATE_DIR ?? NodePath.join(HOME, ".local/state/t3code-fork-sync");
 const STATE_FILE = NodePath.join(STATE_DIR, "state.json");
 const APP_NAME = "T3 Code (Beta).app";
 const IDENTITY = "Developer ID Application: Kevin Frilot (LBA643YFCL)";
 const GRAYBOX = NodePath.join(HOME, "dev/graybox/bin/graybox");
+// The unattended conflict resolver. Write access sandboxes claude to the repo;
+// questions are assumed because nothing is awake to answer them at 01:00.
+const RESOLVER_ARGS = [
+  "run",
+  "claude",
+  "--json",
+  "--model",
+  "claude-opus-5-5",
+  "--effort",
+  "high",
+  "--access",
+  "write",
+  "--timeout",
+  String(RESOLVER_TIMEOUT_SECONDS),
+  "--questions",
+  "assume",
+  "--cwd",
+  REPO,
+  "--prompt-file",
+  "-",
+] as const;
 // Failures a code change can fix: graybox resolves, verifies and pushes these itself.
 const PUSH_STEPS = new Set(["merge", "deps", "typecheck", "build"]);
 const LOCAL_MACHINE = process.env.FORK_SYNC_LOCAL ?? "mini";
@@ -51,6 +184,10 @@ const ENTITLEMENTS = `<?xml version="1.0" encoding="UTF-8"?>
 
 interface State {
   lastHandoffKey?: string;
+  lastHandoffAt?: string;
+  failureKey?: string;
+  failureNights?: number;
+  lastFailureDate?: string;
 }
 
 interface Refs {
@@ -72,9 +209,12 @@ class StepFailed extends Error {
 }
 
 const runId = new Date().toISOString().replaceAll(":", "").replace(/\..+/, "");
-NodeFS.mkdirSync(NodePath.join(STATE_DIR, "runs"), { recursive: true });
 const logPath = NodePath.join(STATE_DIR, "runs", `${runId}.log`);
-const logFd = NodeFS.openSync(logPath, "a");
+let logFd: number;
+function initializeLog() {
+  NodeFS.mkdirSync(NodePath.join(STATE_DIR, "runs"), { recursive: true });
+  logFd = NodeFS.openSync(logPath, "a");
+}
 
 function say(line: string) {
   const stamped = `[${new Date().toISOString()}] ${line}`;
@@ -143,8 +283,33 @@ function fetchRefs(): Refs {
   };
 }
 
+function clearStaleIndexLock() {
+  const lockPath = NodePath.join(git("checkout", "rev-parse", "--absolute-git-dir"), "index.lock");
+  const stat = NodeFS.statSync(lockPath, { throwIfNoEntry: false });
+  if (!stat) return;
+  const decision = decideStaleLock(Date.now() - stat.mtimeMs, gitRunningInRepo());
+  if (decision.action === "remove") {
+    NodeFS.unlinkSync(lockPath);
+    say(
+      `removed stale ${lockPath} (${decision.ageMinutes} minutes old, no git process in the repo)`,
+    );
+    return;
+  }
+  throw new StepFailed("checkout", `${lockPath} exists: ${decision.reason}`);
+}
+
+function gitRunningInRepo(): boolean {
+  // Treat any live Git process as a possible holder, including other worktrees
+  // and processes whose cwd or inherited GIT_DIR cannot be inspected reliably.
+  const result = run("checkout", "ps", ["-axo", "comm="]);
+  return result.stdout
+    .split("\n")
+    .some((line) => /^git(?:-|$)/.test(NodePath.basename(line.trim())));
+}
+
 /** Leaves production at origin/main and returns that commit, or throws without touching it. */
 function prepareCheckout(originMain: string): string {
+  clearStaleIndexLock();
   if (git("checkout", "status", "--porcelain").length > 0) {
     throw new StepFailed("checkout", `${REPO} has uncommitted changes`);
   }
@@ -171,11 +336,121 @@ function mergeUpstream(): boolean {
   if (merged.status === 0) return false;
   const result = run("merge", "git", ["merge", "--no-edit", "upstream/main"], { allowFail: true });
   if (result.status !== 0) {
-    const conflicts = git("merge", "diff", "--name-only", "--diff-filter=U");
-    run("merge", "git", ["merge", "--abort"], { allowFail: true });
-    throw new StepFailed("merge", `merging upstream/main conflicts in:\n${conflicts}`);
+    const conflicts = git("merge", "diff", "--name-only", "--diff-filter=U", "-z")
+      .split("\0")
+      .filter(Boolean);
+    if (conflicts.length === 0)
+      throw new StepFailed("merge", "git merge failed without unmerged paths; see log");
+    resolveConflicts(conflicts);
   }
   return true;
+}
+
+export function resolverFailure(output: string): string | undefined {
+  let clean = false;
+  let accepted = false;
+  for (const line of output.split("\n").filter(Boolean)) {
+    let event: unknown;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      return "invalid hcn JSON output";
+    }
+    if (typeof event !== "object" || event === null || !("kind" in event))
+      return "invalid hcn event";
+    if (event.kind === "failure") {
+      const detail =
+        "message" in event && typeof event.message === "string" ? event.message : "see hcn log";
+      return `resolver failed: ${detail}`;
+    }
+    if (event.kind === "question") return "resolver requested input";
+    if (
+      event.kind === "message" &&
+      "role" in event &&
+      event.role === "assistant" &&
+      "text" in event &&
+      typeof event.text === "string"
+    ) {
+      if (/^RESOLVER-DECLINED:/m.test(event.text)) return event.text;
+      if (/^RESOLVER-RESOLVED:/m.test(event.text)) accepted = true;
+    }
+    if (event.kind === "done")
+      clean =
+        "cause" in event && event.cause === "clean" && "exitCode" in event && event.exitCode === 0;
+  }
+  return clean && accepted
+    ? undefined
+    : "resolver did not attest a clean resolution preserving fork behavior";
+}
+
+function resolveConflicts(conflicts: string[]) {
+  const attempt = `Resolver: hcn claude, claude-opus-5-5, high effort, repo write access, 3600-second limit; ${conflicts.length} conflicted files.`;
+  try {
+    if (conflictsTooBreaking(conflicts.length)) {
+      throw new StepFailed(
+        "merge",
+        `too breaking: ${conflicts.length} conflicted files exceeds ${MAX_CONFLICT_FILES}; resolver not launched`,
+      );
+    }
+    const before = git("merge", "rev-parse", "HEAD");
+    const upstream = git("merge", "rev-parse", "upstream/main");
+    const prompt = buildResolverPrompt({
+      repo: REPO,
+      originMain: before,
+      upstreamMain: upstream,
+      conflictFiles: conflicts,
+      forkCommits: git("merge", "log", "--format=%H %s%n%b", "upstream/main..HEAD").split("\n"),
+    });
+    say(attempt);
+    const result = run("merge", "hcn", RESOLVER_ARGS, {
+      input: prompt,
+      allowFail: true,
+      timeoutMs: (RESOLVER_TIMEOUT_SECONDS + 30) * 1000,
+      env: {
+        ...process.env,
+        T3_HCN_EXCEPTION_REASON:
+          "Nightly fork-sync requires the hcn conflict resolver and its strict write access preset",
+      },
+    });
+    const failure = resolverFailure(result.stdout);
+    if (result.status !== 0 || failure)
+      throw new StepFailed(
+        "merge",
+        failure ?? `hcn exited ${result.status}; see log for timeout or failure`,
+      );
+    if (
+      git("merge", "rev-parse", "HEAD") !== before ||
+      git("merge", "rev-parse", "MERGE_HEAD") !== upstream
+    ) {
+      throw new StepFailed("merge", "resolver changed HEAD or merge parent");
+    }
+    if (git("merge", "diff", "--name-only", "--diff-filter=U"))
+      throw new StepFailed("merge", "resolver left unmerged paths");
+    git("merge", "add", "--all");
+    const files = git("merge", "ls-files", "-z").split("\0").filter(Boolean);
+    for (const file of files) {
+      const path = NodePath.join(REPO, file);
+      if (
+        NodeFS.lstatSync(path, { throwIfNoEntry: false })?.isFile() &&
+        hasConflictMarkers(NodeFS.readFileSync(path, "utf8"))
+      ) {
+        throw new StepFailed("merge", `resolver left conflict markers in ${file}`);
+      }
+    }
+    git("merge", "-c", "core.editor=true", "commit", "--no-edit");
+    if (git("merge", "status", "--porcelain"))
+      throw new StepFailed("merge", "resolver merge left a dirty working tree");
+    vp("merge", "i");
+    vp("merge", "run", "typecheck");
+    if (git("merge", "status", "--porcelain"))
+      throw new StepFailed("merge", "dependency install or typecheck changed the merged tree");
+    say("resolver merge committed cleanly; dependencies and typecheck passed");
+  } catch (error) {
+    throw new StepFailed(
+      "merge",
+      `${attempt}\nNot enough to continue: ${String(error)}\nConflict files:\n${conflicts.join("\n")}`,
+    );
+  }
 }
 
 function buildEnv(): NodeJS.ProcessEnv {
@@ -424,8 +699,25 @@ function installOn(machine: string, commit: string, zipPath: string): string {
 
 function handoff(step: string, reason: string, key: string, refs: Refs) {
   const state = readState();
-  if (state.lastHandoffKey === key) {
-    say(`same failure as the last handoff (${key}); not handing off again`);
+  const now = new Date();
+  const date = now.toISOString().slice(0, 10);
+  const failureNights =
+    state.failureKey === key
+      ? (state.failureNights ?? 1) + (state.lastFailureDate === date ? 0 : 1)
+      : 1;
+  const nextState = { ...state, failureKey: key, failureNights, lastFailureDate: date };
+  if (!DRY_RUN) writeState(nextState);
+  const decision = decideRehandoff({
+    sameKey: state.lastHandoffKey === key,
+    lastHandoffAtMs:
+      state.lastHandoffAt === undefined ? undefined : Date.parse(state.lastHandoffAt),
+    nowMs: now.getTime(),
+    renotifyDays: parseRenotifyDays(process.env.FORK_SYNC_RENOTIFY_DAYS),
+  });
+  if (!decision.handoff) {
+    say(
+      `same failure as the last handoff (${key}); repeated ${failureNights} nights, within re-notification window`,
+    );
     return;
   }
   const push = PUSH_STEPS.has(step) && refs.upstreamMain !== "unknown";
@@ -441,6 +733,8 @@ function handoff(step: string, reason: string, key: string, refs: Refs) {
         : "Find out what stopped the sync from the log and fix the cause. If it is in the fork's code, specify the fix as a commit on origin/main; otherwise say what the Owner must do.";
   // graybox refuses a request over 20,000 characters; the log tail below takes up to 8,000.
   const message = `${what}
+
+This failure has repeated on ${failureNights} nightly runs (counted since this job began tracking it).
 
 ${reason.length > 6_000 ? `${reason.slice(0, 6_000)}\n[cut; the full reason is in the log]` : reason}
 
@@ -474,7 +768,7 @@ ${logTail(60).slice(-8_000)}
   );
   if (result.status === 0) {
     say(`handed off to graybox: ${result.stdout}`);
-    writeState({ ...state, lastHandoffKey: key });
+    writeState({ ...nextState, lastHandoffKey: key, lastHandoffAt: now.toISOString() });
   } else {
     // The key stays unset, so the next night hands off again.
     say(
@@ -563,6 +857,22 @@ async function main(): Promise<Outcome> {
   }
 }
 
-const outcome = await main();
-say(`done: ${JSON.stringify(outcome)} log ${logPath}`);
-process.exit(outcome.kind === "handoff" ? 1 : 0);
+if (import.meta.main) {
+  initializeLog();
+  if (DRY_RUN) {
+    say(
+      `dry run: would fetch origin/main and upstream/main, prepare production (checking index.lock), merge upstream/main, and on at most ${MAX_CONFLICT_FILES} conflicts run hcn ${RESOLVER_ARGS.join(" ")} with the conflict list and fork commit context on stdin; verify conflicts, merge commit, vp i and vp run typecheck; then build, sign, push and install. Failures would hand off to graybox, re-notifying after ${parseRenotifyDays(process.env.FORK_SYNC_RENOTIFY_DAYS)} days. No commands executed.`,
+    );
+  } else {
+    const outcome = await main();
+    if (outcome.kind !== "handoff") {
+      const state = readState();
+      delete state.failureKey;
+      delete state.failureNights;
+      delete state.lastFailureDate;
+      writeState(state);
+    }
+    say(`done: ${JSON.stringify(outcome)} log ${logPath}`);
+    process.exitCode = outcome.kind === "handoff" ? 1 : 0;
+  }
+}
