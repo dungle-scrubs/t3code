@@ -112,7 +112,7 @@ How to work:
 
 - Work only inside this checkout. Do not change configuration, other worktrees, refs, or remotes. Do not delegate to another agent.
 - Resolve by editing the files in ${input.repo}, then stage every resolved file with \`git add\` (\`git rm\` when deleting is the resolution). Keep changes outside the conflicted files minimal, and make them only where the merged tree needs them, for example when code a fork commit changed needs adjusting for an upstream change.
-- Do not commit, push, build or install anything, and do not run pnpm install or vp i: the job owns the merge commit, the build and the install, and it verifies your work itself (no conflict markers, no unmerged paths, a clean merge commit, \`vp i\`, \`vp run typecheck\`) before continuing.
+- Do not commit, push, build or install anything, and do not run pnpm install or vp i: the job owns the merge commit, the build and the install, and it verifies your work itself (no conflict markers, no unmerged paths, \`vp i\`, a clean merge commit, \`vp run typecheck\`) before continuing.
 - You may run \`node_modules/.bin/vp run typecheck\` (through \`mise exec node@26 --\` if the default node is refused) to check your work.
 - If you conclude you cannot resolve without dropping or weakening what a fork commit deliberately does, change nothing and reply with a line starting \`RESOLVER-DECLINED:\` followed by the reason.
 - If every conflict is resolved with all fork behavior preserved, end with a line starting \`RESOLVER-RESOLVED:\` and a short summary of each conflicted file and how you resolved it. Otherwise use RESOLVER-DECLINED.
@@ -439,8 +439,12 @@ function resolveConflicts(conflicts: string[]) {
     }
     // Install before committing: the pre-commit hook runs knip and the other
     // staged checks against node_modules, which must match the merged tree.
+    // Everything is staged above, so the install must leave the index, the
+    // tracked files and the untracked set exactly as they are.
+    const index = git("merge", "write-tree");
     vp("merge", "i");
     if (
+      git("merge", "write-tree") !== index ||
       git("merge", "diff", "--name-only") ||
       git("merge", "ls-files", "--others", "--exclude-standard")
     )
@@ -868,7 +872,7 @@ if (import.meta.main) {
   initializeLog();
   if (DRY_RUN) {
     say(
-      `dry run: would fetch origin/main and upstream/main, prepare production (checking index.lock), merge upstream/main, and on at most ${MAX_CONFLICT_FILES} conflicts run hcn ${RESOLVER_ARGS.join(" ")} with the conflict list and fork commit context on stdin; verify conflicts, merge commit, vp i and vp run typecheck; then build, sign, push and install. Failures would hand off to graybox, re-notifying after ${parseRenotifyDays(process.env.FORK_SYNC_RENOTIFY_DAYS)} days. No commands executed.`,
+      `dry run: would fetch origin/main and upstream/main, prepare production (checking index.lock), merge upstream/main, and on at most ${MAX_CONFLICT_FILES} conflicts run hcn ${RESOLVER_ARGS.join(" ")} with the conflict list and fork commit context on stdin; verify conflicts, vp i, merge commit and vp run typecheck; then build, sign, push and install. Failures would hand off to graybox, re-notifying after ${parseRenotifyDays(process.env.FORK_SYNC_RENOTIFY_DAYS)} days. No commands executed.`,
     );
   } else {
     const outcome = await main();
