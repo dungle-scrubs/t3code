@@ -437,13 +437,20 @@ function resolveConflicts(conflicts: string[]) {
         throw new StepFailed("merge", `resolver left conflict markers in ${file}`);
       }
     }
+    // Install before committing: the pre-commit hook runs knip and the other
+    // staged checks against node_modules, which must match the merged tree.
+    vp("merge", "i");
+    if (
+      git("merge", "diff", "--name-only") ||
+      git("merge", "ls-files", "--others", "--exclude-standard")
+    )
+      throw new StepFailed("merge", "dependency install changed the merged tree");
     git("merge", "-c", "core.editor=true", "commit", "--no-edit");
     if (git("merge", "status", "--porcelain"))
       throw new StepFailed("merge", "resolver merge left a dirty working tree");
-    vp("merge", "i");
     vp("merge", "run", "typecheck");
     if (git("merge", "status", "--porcelain"))
-      throw new StepFailed("merge", "dependency install or typecheck changed the merged tree");
+      throw new StepFailed("merge", "typecheck changed the merged tree");
     say("resolver merge committed cleanly; dependencies and typecheck passed");
   } catch (error) {
     throw new StepFailed(
