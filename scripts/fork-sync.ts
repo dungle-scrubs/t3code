@@ -606,6 +606,9 @@ legacy="$HOME/.local/share/worktrees/t3code/production/release/mac-arm64/T3 Code
 bundle_pids() { ps -axo pid=,comm= | awk -v p="$1/Contents/" '{ pid = $1; sub(/^ *[0-9]+ /, ""); if (index($0, p) == 1) print pid }'; }
 running_at() { [ -n "$(bundle_pids "$1")" ]; }
 running() { running_at "$app" || running_at "$legacy"; }
+# open hands its own environment to the app, and this script runs over SSH or in a launchd job.
+# Reopen with only the basics, so the app starts as it would from the Dock.
+reopen() { env -i HOME="$HOME" USER="$(id -un)" LOGNAME="$(id -un)" SHELL="$(printenv SHELL || echo /bin/zsh)" /usr/bin/open "$1"; }
 # The app's window process runs the executable bare; helpers and servers run it with a script or flags.
 gui_running_at() { ps -axo args= | awk -v e="$1/Contents/MacOS/T3 Code (Beta)" '$0 == e || index($0, e " -psn_") == 1 { found = 1 } END { exit !found }'; }
 
@@ -618,8 +621,8 @@ codesign -dvv "$new" 2>&1 | grep -F -- "Authority=$identity" >/dev/null || { ech
 
 # Any failure after the quit reopens what was running, so a failed install never leaves T3 closed.
 reopen_old() {
-  if [ "$was_running" = 1 ] && [ -e "$app" ]; then open "$app"
-  elif [ "$legacy_was_running" = 1 ]; then open "$legacy"; fi
+  if [ "$was_running" = 1 ] && [ -e "$app" ]; then reopen "$app"
+  elif [ "$legacy_was_running" = 1 ]; then reopen "$legacy"; fi
 }
 
 was_running=0
@@ -657,7 +660,7 @@ restore() {
 rm -rf "$previous/T3 Code (Beta).app"
 if [ -e "$app" ]; then mv "$app" "$previous/" || { reopen_old; echo "INSTALL_RESULT move-old-failed"; exit 1; }; fi
 mv "$new" "$app" || { restore; echo "INSTALL_RESULT move-new-failed"; exit 1; }
-open "$app"
+reopen "$app"
 for _ in $(seq 1 60); do gui_running_at "$app" && break; sleep 1; done
 sleep 15
 if ! gui_running_at "$app"; then
