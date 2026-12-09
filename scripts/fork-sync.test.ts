@@ -1,14 +1,26 @@
+// @effect-diagnostics nodeBuiltinImport:off - The staged-changes test drives real git in a temporary repository.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  buildRepairPrompt,
   buildResolverPrompt,
+  checkFailureExcerpt,
   conflictsTooBreaking,
   decideRehandoff,
+  decideRepair,
   decideStaleLock,
   hasConflictMarkers,
   MAX_CONFLICT_FILES,
+  MAX_REPAIR_FILES,
   parseRenotifyDays,
+  repairRejection,
   resolverFailure,
+  removeUntracked,
   STALE_LOCK_MS,
+  stagedChanges,
 } from "./fork-sync.ts";
 
 const rehandoff = (input: {
@@ -173,5 +185,261 @@ describe("resolverFailure", () => {
         JSON.stringify({ kind: "message", role: "assistant", text: "RESOLVER-RESOLVED: done" }),
       ),
     ).toBeDefined();
+  });
+});
+
+describe("decideRepair", () => {
+  const none: ReadonlySet<string> = new Set();
+
+  it("repairs a typecheck or build that fails after tonight's merge", () => {
+    expect(decideRepair({ step: "typecheck", merged: true, repaired: none })).toEqual({
+      repair: true,
+    });
+    expect(decideRepair({ step: "build", merged: true, repaired: none })).toEqual({ repair: true });
+  });
+
+  it("repairs each step once, and a different step after it", () => {
+    const repaired = new Set(["typecheck"]);
+    const again = decideRepair({ step: "typecheck", merged: true, repaired });
+    expect(again.repair).toBe(false);
+    if (!again.repair) expect(again.reason).toContain("failed again after its repair");
+    expect(decideRepair({ step: "build", merged: true, repaired })).toEqual({ repair: true });
+  });
+
+  it("leaves a failure alone when tonight's run merged nothing", () => {
+    const decision = decideRepair({ step: "typecheck", merged: false, repaired: none });
+    expect(decision.repair).toBe(false);
+    if (!decision.repair) expect(decision.reason).toContain("did not cause the failure");
+  });
+
+  it("never repairs the steps a code change cannot fix", () => {
+    for (const step of [
+      "fetch",
+      "checkout",
+      "merge",
+      "deps",
+      "sign",
+      "push",
+      "install",
+      "internal",
+    ]) {
+      expect(decideRepair({ step, merged: true, repaired: none }).repair).toBe(false);
+    }
+  });
+});
+
+describe("checkFailureExcerpt", () => {
+  const suggestion =
+    "src/errors.ts:123:66 - suggestion TS377141: Add `{ readonly brand: unique symbol }` as the second type argument.";
+
+  it("keeps the error lines that thousands of suggestion lines would bury", () => {
+    const output = [
+      "src/ws.test.ts:2350:9 - error TS2322: Type 'string' is not assignable to type 'number'.",
+      ...Array.from({ length: 2_000 }, () => suggestion),
+      "Found 1 error in src/ws.test.ts:2350",
+      "",
+    ].join("\n");
+    const excerpt = checkFailureExcerpt(output);
+    expect(excerpt).toContain("Error lines:");
+    expect(excerpt).toContain("error TS2322");
+    expect(excerpt).toContain("Found 1 error in src/ws.test.ts:2350");
+    expect(excerpt.length).toBeLessThanOrEqual(6_100);
+  });
+
+  it("does not take a suggestion or a class named for an error as an error line", () => {
+    const excerpt = checkFailureExcerpt(
+      [
+        suggestion,
+        "60 class GeneratorError extends Schema.TaggedError<GeneratorError>()(",
+        "exit 2",
+      ].join("\n"),
+    );
+    expect(excerpt.startsWith("Last lines:")).toBe(true);
+    expect(excerpt).toContain("exit 2");
+  });
+
+  it("keeps a build's last lines within the limit", () => {
+    const output = Array.from({ length: 500 }, (_, index) => `build line ${index}`).join("\n");
+    const excerpt = checkFailureExcerpt(output, 400);
+    expect(excerpt).toContain("build line 499");
+    expect(excerpt).not.toContain("build line 100\n");
+    expect(excerpt.length).toBeLessThanOrEqual(420);
+  });
+});
+
+describe("repairRejection", () => {
+  it("accepts a small change to code", () => {
+    expect(
+      repairRejection({
+        files: ["apps/server/src/ws.test.ts"],
+        addedLines: ["+            scopes: [],", "+            environmentId: undefined,"],
+        binaryFiles: [],
+      }),
+    ).toBeUndefined();
+  });
+
+  it("rejects a repair that changed nothing or too much", () => {
+    expect(repairRejection({ files: [], addedLines: [], binaryFiles: [] })).toContain(
+      "changed nothing",
+    );
+    const atLimit = Array.from({ length: MAX_REPAIR_FILES }, (_, index) => `src/${index}.ts`);
+    expect(repairRejection({ files: atLimit, addedLines: [], binaryFiles: [] })).toBeUndefined();
+    expect(
+      repairRejection({ files: [...atLimit, "src/more.ts"], addedLines: [], binaryFiles: [] }),
+    ).toContain("too broad");
+  });
+
+  it("rejects a repair that silences the check instead of fixing the code", () => {
+    for (const line of [
+      "+    // @ts-expect-error upstream changed the layer's input",
+      "+// @ts-ignore",
+      "+// @ts-nocheck",
+      "+  // eslint-disable-next-line @typescript-eslint/no-explicit-any",
+      "+  // oxlint-disable-next-line no-explicit-any",
+      "+// @effect-diagnostics missingReturnYieldStar:off",
+      // Split so the type checker does not read the test input as a directive.
+      `+// @effect-${"diagnostics"}-next-line nodeBuiltinImport:off`,
+    ]) {
+      expect(
+        repairRejection({ files: ["src/a.ts"], addedLines: [line], binaryFiles: [] }),
+      ).toContain("silences a check");
+    }
+  });
+
+  it("rejects a repair that edits the type checker's configuration", () => {
+    for (const file of ["tsconfig.json", "apps/server/tsconfig.json", "tsconfig.base.json"]) {
+      expect(
+        repairRejection({ files: ["src/a.ts", file], addedLines: [], binaryFiles: [] }),
+      ).toContain("type checker's configuration");
+    }
+    expect(
+      repairRejection({ files: ["src/tsconfigReader.ts"], addedLines: [], binaryFiles: [] }),
+    ).toBeUndefined();
+  });
+
+  it("rejects a repair that changes a file git cannot show as text", () => {
+    expect(
+      repairRejection({ files: ["src/a.ts"], addedLines: [], binaryFiles: ["src/a.ts"] }),
+    ).toContain("cannot show as text");
+  });
+});
+
+describe("stagedChanges", () => {
+  const sh = (cwd: string, ...args: string[]) => {
+    const result = NodeChildProcess.spawnSync("git", args, { cwd, encoding: "utf8" });
+    if (result.status !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+  };
+
+  it("lists a renamed file's old path, binary files, new files and added lines", () => {
+    const repo = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-sync-staged-"));
+    try {
+      sh(repo, "init", "--quiet", "--initial-branch=production");
+      sh(repo, "config", "diff.renames", "copies");
+      NodeFS.writeFileSync(
+        NodePath.join(repo, "tsconfig.base.json"),
+        '{\n  "compilerOptions": {\n    "strict": true\n  }\n}\n',
+      );
+      NodeFS.writeFileSync(NodePath.join(repo, "a.ts"), "export const a = 1;\n");
+      sh(repo, "add", "--all");
+      sh(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "base");
+
+      sh(repo, "mv", "tsconfig.base.json", "compiler-options.json");
+      NodeFS.writeFileSync(NodePath.join(repo, "a.ts"), "// @ts-nocheck\nexport const a = 1;\n");
+      NodeFS.writeFileSync(NodePath.join(repo, "blob.ts"), Buffer.from([0, 1, 2, 0, 255]));
+      NodeFS.writeFileSync(NodePath.join(repo, "new.ts"), "export const b = 2;\n");
+      sh(repo, "add", "--all");
+
+      const staged = stagedChanges(repo);
+      expect([...staged.files].toSorted()).toEqual([
+        "a.ts",
+        "blob.ts",
+        "compiler-options.json",
+        "new.ts",
+        "tsconfig.base.json",
+      ]);
+      expect(staged.binaryFiles).toEqual(["blob.ts"]);
+      expect(staged.addedLines).toContain("+// @ts-nocheck");
+      expect(staged.addedLines).toContain("+export const b = 2;");
+      expect(repairRejection(staged)).toContain("tsconfig.base.json");
+    } finally {
+      NodeFS.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("removeUntracked", () => {
+  const sh = (cwd: string, ...args: string[]) => {
+    const result = NodeChildProcess.spawnSync("git", args, { cwd, encoding: "utf8" });
+    if (result.status !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+  };
+
+  it("removes new files and nested repositories and keeps ignored and tracked files", () => {
+    const repo = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-sync-untracked-"));
+    const exists = (path: string) => NodeFS.existsSync(NodePath.join(repo, path));
+    try {
+      sh(repo, "init", "--quiet", "--initial-branch=production");
+      sh(repo, "config", "status.showUntrackedFiles", "no");
+      NodeFS.writeFileSync(NodePath.join(repo, ".gitignore"), "node_modules/\ndist/\n");
+      NodeFS.writeFileSync(NodePath.join(repo, "a.ts"), "export const a = 1;\n");
+      sh(repo, "add", "--all");
+      sh(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "base");
+
+      NodeFS.mkdirSync(NodePath.join(repo, "node_modules/pkg"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(repo, "node_modules/pkg/index.js"), "");
+      NodeFS.writeFileSync(NodePath.join(repo, "repair-notes.txt"), "notes\n");
+      NodeFS.mkdirSync(NodePath.join(repo, "scratch/repro"), { recursive: true });
+      sh(NodePath.join(repo, "scratch/repro"), "init", "--quiet");
+      NodeFS.mkdirSync(NodePath.join(repo, "moved/dist"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(repo, "moved/dist/out.js"), "");
+      NodeFS.writeFileSync(NodePath.join(repo, "moved/repro.ts"), "");
+      NodeFS.mkdirSync(NodePath.join(repo, "repro"));
+      NodeFS.writeFileSync(NodePath.join(repo, "repro/.gitignore"), "/generated.txt\n");
+      NodeFS.writeFileSync(NodePath.join(repo, "repro/generated.txt"), "");
+
+      const removed = removeUntracked(repo);
+      for (const path of ["moved/repro.ts", "repair-notes.txt", "scratch/"])
+        expect(removed).toContain(path);
+      expect(exists("repro")).toBe(false);
+      expect(exists("scratch")).toBe(false);
+      expect(exists("repair-notes.txt")).toBe(false);
+      expect(exists("moved/repro.ts")).toBe(false);
+      expect(exists("moved/dist/out.js")).toBe(true);
+      expect(exists("node_modules/pkg/index.js")).toBe(true);
+      expect(exists("a.ts")).toBe(true);
+    } finally {
+      NodeFS.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("buildRepairPrompt", () => {
+  const prompt = buildRepairPrompt({
+    repo: "/repos/t3code",
+    step: "typecheck",
+    command: "node_modules/.bin/vp run typecheck",
+    mergeCommit: "merge789",
+    originMain: "abc123",
+    upstreamMain: "def456",
+    forkCommits: ["1111111 fork one", "2222222 fork two"],
+    failure: "Found 1 error in src/ws.test.ts:2350",
+  });
+
+  it("carries the failed step, the commits and what the step printed", () => {
+    expect(prompt).toContain("The typecheck step then failed");
+    expect(prompt).toContain("node_modules/.bin/vp run typecheck");
+    expect(prompt).toContain("merge789");
+    expect(prompt).toContain("abc123");
+    expect(prompt).toContain("def456");
+    expect(prompt).toContain("1111111 fork one");
+    expect(prompt).toContain("Found 1 error in src/ws.test.ts:2350");
+  });
+
+  it("forbids silencing the check and states the decline contract", () => {
+    expect(prompt).toContain("Do not silence the check");
+    expect(prompt).toContain("@ts-expect-error");
+    expect(prompt).toContain("keeping each fork commit's behavior");
+    expect(prompt).toContain("RESOLVER-DECLINED:");
+    expect(prompt).toContain("RESOLVER-RESOLVED:");
+    expect(prompt).toContain(`more than ${MAX_REPAIR_FILES} files`);
   });
 });
