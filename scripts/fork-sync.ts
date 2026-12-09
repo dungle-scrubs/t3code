@@ -2,10 +2,12 @@
 // Nightly fork sync, run by fleetq on the mini: merge upstream/main into
 // production, typecheck, build, sign with the Developer ID, push, and install
 // on every machine. A merge conflict runs an unattended resolver (hcn, claude
-// opus at high effort) before giving up; a failure the resolver cannot clear,
-// or any later failed step, changes no machine and hands off to graybox, which
-// reports to the Owner on Telegram - and hands off again every
-// FORK_SYNC_RENOTIFY_DAYS nights while the same failure repeats.
+// opus at high effort) before giving up. A typecheck or build that fails after
+// tonight's merge runs the same resolver once per step, to repair the merged
+// tree, and the job then checks and builds the repaired commit. A failure the
+// resolver cannot clear, or any other failed step, changes no machine and hands
+// off to graybox, which reports to the Owner on Telegram - and hands off again
+// every FORK_SYNC_RENOTIFY_DAYS nights while the same failure repeats.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -20,6 +22,12 @@ export const MAX_CONFLICT_FILES = 80;
 export const DEFAULT_RENOTIFY_DAYS = 3;
 /** The unattended resolver's wall-clock budget, in seconds, for hcn's --timeout. */
 export const RESOLVER_TIMEOUT_SECONDS = 60 * 60;
+/** The budget for repairing a check that failed after the merge: a smaller job than a conflict. */
+export const REPAIR_TIMEOUT_SECONDS = 30 * 60;
+/** The steps after a merge whose failure the resolver may repair. */
+export const REPAIR_STEPS: ReadonlySet<string> = new Set(["typecheck", "build"]);
+/** A repair that changes more files than this is too broad to install unattended. */
+export const MAX_REPAIR_FILES = 20;
 
 export type StaleLockDecision =
   | { action: "remove"; ageMinutes: number }
@@ -119,6 +127,167 @@ How to work:
 `;
 }
 
+export type RepairDecision = { repair: true } | { repair: false; reason: string };
+
+/**
+ * A failed step is repaired only when tonight's merge can have caused it, a
+ * code change can fix it, and it has not been repaired already in this run.
+ */
+export function decideRepair(input: {
+  step: string;
+  merged: boolean;
+  repaired: ReadonlySet<string>;
+}): RepairDecision {
+  if (!REPAIR_STEPS.has(input.step)) {
+    return { repair: false, reason: `a ${input.step} failure is not one the resolver repairs` };
+  }
+  if (!input.merged) {
+    return {
+      repair: false,
+      reason: "production already had upstream/main, so tonight's merge did not cause the failure",
+    };
+  }
+  if (input.repaired.has(input.step)) {
+    return { repair: false, reason: `the ${input.step} step failed again after its repair` };
+  }
+  return { repair: true };
+}
+
+const CHECK_ERROR_LINE =
+  /^Found \d+ errors?\b| - error TS\d+|\berror TS\d+:|^\s*(?:Error|error):|\bERR_[A-Z_]+\b/;
+
+/**
+ * The part of a failed step's output worth showing the resolver: the lines
+ * that name an error, then the last lines. The typecheck prints thousands of
+ * suggestion lines around one error, so the tail alone can miss it.
+ */
+export function checkFailureExcerpt(output: string, limit = 6_000): string {
+  const lines = output.split("\n");
+  const half = Math.floor(limit / 2);
+  const marked = lines
+    .filter((line) => CHECK_ERROR_LINE.test(line))
+    .join("\n")
+    .slice(0, half);
+  const tail = lines.slice(-40).join("\n").slice(-half);
+  return marked.length > 0
+    ? `Error lines:\n${marked}\n\nLast lines:\n${tail}`
+    : `Last lines:\n${tail}`;
+}
+
+export interface StagedChanges {
+  /** Every staged path; a rename shows as its old and its new path. */
+  readonly files: readonly string[];
+  /** Staged paths whose added lines git cannot show as text. */
+  readonly binaryFiles: readonly string[];
+  /** The staged diff's added lines, each still starting with "+". */
+  readonly addedLines: readonly string[];
+}
+
+/**
+ * The index's changes against HEAD in the checkout at cwd, read with rename
+ * detection, external diff drivers and text conversion off, so a renamed or
+ * converted file cannot hide what the repair touched.
+ */
+export function stagedChanges(cwd: string): StagedChanges {
+  const diff = (...args: string[]) => {
+    const result = NodeChildProcess.spawnSync(
+      "git",
+      ["diff", "--cached", "--no-renames", "--no-ext-diff", "--no-textconv", ...args],
+      { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 },
+    );
+    if (result.status !== 0) throw new Error(`git diff ${args.join(" ")}: ${result.stderr}`);
+    return result.stdout;
+  };
+  const files = diff("--name-only", "-z").split("\0").filter(Boolean);
+  const binaryFiles = diff("--numstat", "-z")
+    .split("\0")
+    .filter((entry) => entry.startsWith("-\t-\t"))
+    .map((entry) => entry.slice(4));
+  const addedLines = diff("--unified=0", "--no-color")
+    .split("\n")
+    .filter((line) => line.startsWith("+") && !line.startsWith("+++"));
+  return { files, binaryFiles, addedLines };
+}
+
+/**
+ * Deletes untracked, not ignored files at cwd, nested repositories included,
+ * and returns what git removed; ignored files stay. Passes repeat until one
+ * removes nothing, as an untracked .gitignore hides files from its own pass.
+ */
+export function removeUntracked(cwd: string): string[] {
+  const removed: string[] = [];
+  for (let pass = 0; pass < 5; pass++) {
+    const result = NodeChildProcess.spawnSync("git", ["clean", "-d", "--force", "--force"], {
+      cwd,
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    if (result.status !== 0) throw new Error(`git clean: ${result.stderr}`);
+    const paths = result.stdout
+      .split("\n")
+      .filter((line) => line.startsWith("Removing "))
+      .map((line) => line.slice("Removing ".length));
+    if (paths.length === 0) break;
+    removed.push(...paths);
+  }
+  return removed;
+}
+
+const SILENCED_CHECK =
+  /@ts-(?:ignore|expect-error|nocheck)|(?:eslint|oxlint)-disable|@effect-diagnostics\b.*:off/;
+const CHECK_CONFIG = /(?:^|\/)tsconfig[^/]*\.json$/;
+
+/**
+ * Why a repair cannot be installed unattended, or undefined when it can. A
+ * repair has to fix the code: one that changes nothing, changes too much,
+ * edits the type checker's configuration or adds a comment that silences a
+ * check does not count as one.
+ */
+export function repairRejection(input: StagedChanges): string | undefined {
+  if (input.files.length === 0) return "the resolver changed nothing";
+  if (input.files.length > MAX_REPAIR_FILES) {
+    return `too broad: the repair changes ${input.files.length} files, over the limit of ${MAX_REPAIR_FILES}`;
+  }
+  const config = input.files.find((file) => CHECK_CONFIG.test(file));
+  if (config) return `the repair edits the type checker's configuration (${config})`;
+  const binary = input.binaryFiles[0];
+  if (binary) return `the repair changes a file git cannot show as text (${binary})`;
+  const silenced = input.addedLines.find((line) => SILENCED_CHECK.test(line));
+  if (silenced) return `the repair silences a check: ${silenced.trim().slice(0, 200)}`;
+  return undefined;
+}
+
+export function buildRepairPrompt(input: {
+  repo: string;
+  step: string;
+  command: string;
+  mergeCommit: string;
+  originMain: string;
+  upstreamMain: string;
+  forkCommits: readonly string[];
+  failure: string;
+}): string {
+  return `You are the unattended repair agent for the nightly fork sync of ${input.repo}, a fork of t3code (origin dungle-scrubs/t3code, upstream pingdotgg/t3code).
+
+The job merged upstream/main (${input.upstreamMain}) into production (origin/main ${input.originMain}) and committed the merge as ${input.mergeCommit}. The ${input.step} step then failed: \`${input.command}\` exited non-zero. Find what the merge broke and fix the merged tree so the step passes, keeping each fork commit's behavior; upstream wins only where the fork has no intent of its own. This fork-only commit history records the fork's intent; inspect the commits and their diffs:
+
+${input.forkCommits.join("\n")}
+
+What the failed step printed (cut to the error lines and the last lines; run the command yourself for the full output):
+
+${input.failure}
+
+How to work:
+
+- Work only inside this checkout. Do not change configuration, other worktrees, refs, or remotes. Do not delegate to another agent.
+- Fix the code. Do not silence the check: no @ts-ignore, @ts-expect-error, @ts-nocheck or lint-disable comments, no casts to any whose only purpose is to quiet an error, no edits to tsconfig files, and no deleted tests or assertions. Keep the change small, and limited to what the merge broke.
+- Do not commit, push, build or install anything, and do not run pnpm install or vp i: the job commits your change as its own commit on top of the merge, runs \`vp i\`, \`vp run typecheck\` and the build itself, and rejects a repair that changes nothing, changes more than ${MAX_REPAIR_FILES} files or silences a check.
+- You may run \`node_modules/.bin/vp run typecheck\` (through \`mise exec node@26 --\` if the default node is refused) to see the errors and to check your work.
+- If the cause is not in the merged code (a missing tool, a full disk, a network failure), or you cannot fix it without dropping or weakening what a fork commit deliberately does, change nothing and reply with a line starting \`RESOLVER-DECLINED:\` followed by the reason.
+- If the step should now pass with all fork behavior preserved, end with a line starting \`RESOLVER-RESOLVED:\` and a short summary of each file you changed and why. Otherwise use RESOLVER-DECLINED.
+`;
+}
+
 const REPO = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
 const HOME = NodeOS.homedir();
 // FORK_SYNC_STATE_DIR keeps tests off the real state file.
@@ -130,7 +299,7 @@ const IDENTITY = "Developer ID Application: Kevin Frilot (LBA643YFCL)";
 const GRAYBOX = NodePath.join(HOME, "dev/graybox/bin/graybox");
 // The unattended conflict resolver. Write access sandboxes claude to the repo;
 // questions are assumed because nothing is awake to answer them at 01:00.
-const RESOLVER_ARGS = [
+const resolverArgs = (timeoutSeconds: number) => [
   "run",
   "claude",
   "--json",
@@ -141,14 +310,14 @@ const RESOLVER_ARGS = [
   "--access",
   "write",
   "--timeout",
-  String(RESOLVER_TIMEOUT_SECONDS),
+  String(timeoutSeconds),
   "--questions",
   "assume",
   "--cwd",
   REPO,
   "--prompt-file",
   "-",
-] as const;
+];
 // Failures a code change can fix: graybox resolves, verifies and pushes these itself.
 const PUSH_STEPS = new Set(["merge", "deps", "typecheck", "build"]);
 const LOCAL_MACHINE = process.env.FORK_SYNC_LOCAL ?? "mini";
@@ -202,9 +371,12 @@ type Outcome =
 
 class StepFailed extends Error {
   readonly step: string;
-  constructor(step: string, message: string) {
+  /** What the failed command printed, when a command failed. */
+  readonly output: string | undefined;
+  constructor(step: string, message: string, output?: string) {
     super(message);
     this.step = step;
+    this.output = output;
   }
 }
 
@@ -250,7 +422,7 @@ function run(
   const status = result.status ?? 1;
   if (status !== 0 && !options.allowFail) {
     const why = result.error ? String(result.error) : `exited ${String(status)}`;
-    throw new StepFailed(step, `${command} ${args.join(" ")}: ${why}`);
+    throw new StepFailed(step, `${command} ${args.join(" ")}: ${why}`, out);
   }
   return { status, stdout: (result.stdout ?? "").trim() };
 }
@@ -260,6 +432,17 @@ const git = (step: string, ...args: string[]) => run(step, "git", args).stdout;
 function logTail(lines: number): string {
   NodeFS.fsyncSync(logFd);
   return NodeFS.readFileSync(logPath, "utf8").split("\n").slice(-lines).join("\n");
+}
+
+/** The log's size now, to read back later what a step printed. */
+function logMark(): number {
+  NodeFS.fsyncSync(logFd);
+  return NodeFS.fstatSync(logFd).size;
+}
+
+function logSince(mark: number): string {
+  NodeFS.fsyncSync(logFd);
+  return NodeFS.readFileSync(logPath).subarray(mark).toString("utf8");
 }
 
 function readState(): State {
@@ -310,7 +493,7 @@ function gitRunningInRepo(): boolean {
 /** Leaves production at origin/main and returns that commit, or throws without touching it. */
 function prepareCheckout(originMain: string): string {
   clearStaleIndexLock();
-  if (git("checkout", "status", "--porcelain").length > 0) {
+  if (git("checkout", "status", "--porcelain", "--untracked-files=all").length > 0) {
     throw new StepFailed("checkout", `${REPO} has uncommitted changes`);
   }
   if (git("checkout", "rev-parse", "--abbrev-ref", "HEAD") !== "production") {
@@ -383,8 +566,45 @@ export function resolverFailure(output: string): string | undefined {
     : "resolver did not attest a clean resolution preserving fork behavior";
 }
 
+/** Runs the unattended resolver on a prompt and throws unless it attests a clean result. */
+function runResolver(step: string, prompt: string, timeoutSeconds: number) {
+  const result = run(step, "hcn", resolverArgs(timeoutSeconds), {
+    input: prompt,
+    allowFail: true,
+    timeoutMs: (timeoutSeconds + 30) * 1000,
+    env: {
+      ...process.env,
+      T3_HCN_EXCEPTION_REASON:
+        "Nightly fork-sync requires the hcn conflict resolver and its strict write access preset",
+    },
+  });
+  const failure = resolverFailure(result.stdout);
+  if (result.status !== 0 || failure)
+    throw new StepFailed(
+      step,
+      failure ?? `hcn exited ${result.status}; see log for timeout or failure`,
+    );
+}
+
+/**
+ * Installs dependencies for a fully staged tree. The pre-commit hook runs knip
+ * and the other staged checks against node_modules, which must match the tree
+ * about to be committed, and the install must leave the index, the tracked
+ * files and the untracked set exactly as they are.
+ */
+function installForStagedTree(step: string) {
+  const index = git(step, "write-tree");
+  vp(step, "i");
+  if (
+    git(step, "write-tree") !== index ||
+    git(step, "diff", "--name-only") ||
+    git(step, "ls-files", "--others", "--exclude-standard")
+  )
+    throw new StepFailed(step, "dependency install changed the staged tree");
+}
+
 function resolveConflicts(conflicts: string[]) {
-  const attempt = `Resolver: hcn claude, claude-opus-5-5, high effort, repo write access, 3600-second limit; ${conflicts.length} conflicted files.`;
+  const attempt = `Resolver: hcn claude, claude-opus-5-5, high effort, repo write access, ${RESOLVER_TIMEOUT_SECONDS}-second limit; ${conflicts.length} conflicted files.`;
   try {
     if (conflictsTooBreaking(conflicts.length)) {
       throw new StepFailed(
@@ -402,22 +622,7 @@ function resolveConflicts(conflicts: string[]) {
       forkCommits: git("merge", "log", "--format=%H %s%n%b", "upstream/main..HEAD").split("\n"),
     });
     say(attempt);
-    const result = run("merge", "hcn", RESOLVER_ARGS, {
-      input: prompt,
-      allowFail: true,
-      timeoutMs: (RESOLVER_TIMEOUT_SECONDS + 30) * 1000,
-      env: {
-        ...process.env,
-        T3_HCN_EXCEPTION_REASON:
-          "Nightly fork-sync requires the hcn conflict resolver and its strict write access preset",
-      },
-    });
-    const failure = resolverFailure(result.stdout);
-    if (result.status !== 0 || failure)
-      throw new StepFailed(
-        "merge",
-        failure ?? `hcn exited ${result.status}; see log for timeout or failure`,
-      );
+    runResolver("merge", prompt, RESOLVER_TIMEOUT_SECONDS);
     if (
       git("merge", "rev-parse", "HEAD") !== before ||
       git("merge", "rev-parse", "MERGE_HEAD") !== upstream
@@ -437,29 +642,86 @@ function resolveConflicts(conflicts: string[]) {
         throw new StepFailed("merge", `resolver left conflict markers in ${file}`);
       }
     }
-    // Install before committing: the pre-commit hook runs knip and the other
-    // staged checks against node_modules, which must match the merged tree.
-    // Everything is staged above, so the install must leave the index, the
-    // tracked files and the untracked set exactly as they are.
-    const index = git("merge", "write-tree");
-    vp("merge", "i");
-    if (
-      git("merge", "write-tree") !== index ||
-      git("merge", "diff", "--name-only") ||
-      git("merge", "ls-files", "--others", "--exclude-standard")
-    )
-      throw new StepFailed("merge", "dependency install changed the merged tree");
+    installForStagedTree("merge");
     git("merge", "-c", "core.editor=true", "commit", "--no-edit");
-    if (git("merge", "status", "--porcelain"))
+    if (git("merge", "status", "--porcelain", "--untracked-files=all"))
       throw new StepFailed("merge", "resolver merge left a dirty working tree");
     vp("merge", "run", "typecheck");
-    if (git("merge", "status", "--porcelain"))
+    if (git("merge", "status", "--porcelain", "--untracked-files=all"))
       throw new StepFailed("merge", "typecheck changed the merged tree");
     say("resolver merge committed cleanly; dependencies and typecheck passed");
   } catch (error) {
     throw new StepFailed(
       "merge",
       `${attempt}\nNot enough to continue: ${String(error)}\nConflict files:\n${conflicts.join("\n")}`,
+    );
+  }
+}
+
+/** The command each repairable step runs, as the repair prompt names it. */
+const REPAIR_COMMANDS: Record<string, string> = {
+  typecheck: "node_modules/.bin/vp run typecheck",
+  build: "node scripts/build-desktop-artifact.ts --platform mac --target zip --arch arm64",
+};
+
+/**
+ * Has the resolver fix a check that failed after tonight's merge, and commits
+ * its change on top of the merge commit. The caller runs the checks again on
+ * the new commit, so a repair that does not fix the step still stops the job.
+ */
+function repairCheck(step: string, failure: string, refs: Refs) {
+  const attempt = `Repair: hcn claude, claude-opus-5-5, high effort, repo write access, ${REPAIR_TIMEOUT_SECONDS}-second limit; the ${step} step failed after the merge.`;
+  try {
+    // Anything already changed in the tree would be committed as part of the
+    // repair, such as manifests a killed build left rewritten.
+    const dirty = git(step, "status", "--porcelain", "--untracked-files=all");
+    if (dirty) throw new StepFailed(step, `the tree was not clean before the repair:\n${dirty}`);
+    const before = git(step, "rev-parse", "HEAD");
+    const prompt = buildRepairPrompt({
+      repo: REPO,
+      step,
+      command: REPAIR_COMMANDS[step] ?? step,
+      mergeCommit: before,
+      originMain: refs.originMain,
+      upstreamMain: refs.upstreamMain,
+      forkCommits: git(
+        step,
+        "log",
+        "--format=%H %s%n%b",
+        `${refs.upstreamMain}..${refs.originMain}`,
+      ).split("\n"),
+      failure,
+    });
+    say(attempt);
+    runResolver(step, prompt, REPAIR_TIMEOUT_SECONDS);
+    if (git(step, "rev-parse", "HEAD") !== before)
+      throw new StepFailed(step, "resolver changed HEAD");
+    if (git(step, "rev-parse", "--abbrev-ref", "HEAD") !== "production")
+      throw new StepFailed(step, "resolver left the production branch");
+    git(step, "add", "--all");
+    const staged = stagedChanges(REPO);
+    const { files } = staged;
+    const rejection = repairRejection(staged);
+    if (rejection) throw new StepFailed(step, rejection);
+    installForStagedTree(step);
+    git(
+      step,
+      "commit",
+      "--quiet",
+      "-m",
+      `fix: repair the ${step} step after merging upstream/main`,
+      "-m",
+      `The nightly fork sync merged upstream/main (${refs.upstreamMain}) as ${before}, and the ${step} step failed on the merged tree. The unattended resolver made this change so the step passes.`,
+    );
+    if (git(step, "status", "--porcelain", "--untracked-files=all"))
+      throw new StepFailed(step, "the repair commit left a dirty working tree");
+    say(
+      `repair committed as ${git(step, "rev-parse", "HEAD")}: ${files.length} file${files.length === 1 ? "" : "s"} changed`,
+    );
+  } catch (error) {
+    throw new StepFailed(
+      step,
+      `${attempt}\nNot enough to continue: ${String(error)}\n\nWhat the ${step} step printed:\n${failure}`,
     );
   }
 }
@@ -796,7 +1058,7 @@ async function main(): Promise<Outcome> {
     refs = fetchRefs();
     commitBefore = prepareCheckout(refs.originMain);
     const merged = mergeUpstream();
-    const commit = git("merge", "rev-parse", "HEAD");
+    let commit = git("merge", "rev-parse", "HEAD");
     say(
       merged
         ? `merged upstream/main into production as ${commit}`
@@ -804,7 +1066,29 @@ async function main(): Promise<Outcome> {
     );
     if (SKIP_INSTALL && !merged) return { kind: "up-to-date" };
 
-    const zipPath = await buildSigned(commit);
+    // A typecheck or build that fails after tonight's merge gets one repair
+    // per step; the loop then checks and builds the repaired commit from the
+    // start, so nothing unverified is ever pushed or installed.
+    const repaired = new Set<string>();
+    let zipPath: string;
+    for (;;) {
+      const mark = logMark();
+      try {
+        zipPath = await buildSigned(commit);
+        break;
+      } catch (error) {
+        if (!(error instanceof StepFailed)) throw error;
+        const decision = decideRepair({ step: error.step, merged, repaired });
+        if (!decision.repair) {
+          if (repaired.size > 0) say(`not repairing again: ${decision.reason}`);
+          throw error;
+        }
+        say(`${error.step} failed after the merge: ${error.message}`);
+        repaired.add(error.step);
+        repairCheck(error.step, checkFailureExcerpt(error.output ?? logSince(mark)), refs);
+        commit = git(error.step, "rev-parse", "HEAD");
+      }
+    }
     say(`signed build ${zipPath}`);
 
     if (merged) {
@@ -848,8 +1132,21 @@ async function main(): Promise<Outcome> {
     say(`${step} failed: ${reason}`);
     if (commitBefore !== undefined) {
       // Never leave production off origin/main: every later night would stop at the checkout.
-      run("cleanup", "git", ["merge", "--abort"], { allowFail: true });
+      // Whatever a resolver left half done would block the branch switch.
+      for (const operation of ["merge", "cherry-pick", "revert", "rebase", "am"])
+        run("cleanup", "git", [operation, "--abort"], { allowFail: true });
       const head = run("cleanup", "git", ["rev-parse", "HEAD"], { allowFail: true }).stdout;
+      // A resolver may have left the branch; the reset below must move
+      // production and nothing else.
+      const onProduction =
+        run(
+          "cleanup",
+          "git",
+          ["checkout", "--force", "--no-guess", "--quiet", "production", "--"],
+          {
+            allowFail: true,
+          },
+        ).status === 0;
       if (head !== commitBefore) {
         const branch = `fork-sync/failed-${runId}`;
         const saved = run("cleanup", "git", ["branch", "--force", branch, head], {
@@ -858,10 +1155,27 @@ async function main(): Promise<Outcome> {
         if (saved.status === 0)
           reason += `\n\nThe merged state that failed is on local branch ${branch}.`;
       }
-      const reset = run("cleanup", "git", ["reset", "--hard", "--quiet", commitBefore], {
-        allowFail: true,
-      });
-      if (reset.status !== 0) reason += "\n\nResetting production to origin/main failed too.";
+      if (!onProduction) {
+        reason += "\n\nReturning to the production branch failed, so production was not reset.";
+      } else {
+        const reset = run("cleanup", "git", ["reset", "--hard", "--quiet", commitBefore], {
+          allowFail: true,
+        });
+        if (reset.status !== 0) {
+          reason += "\n\nResetting production to origin/main failed too.";
+        } else {
+          // The production checkout belongs to this job: prepareCheckout
+          // refuses to run on any change, so it holds only git content and
+          // build output. Files a resolver left behind would stop every later
+          // night at that check, so they go; ignored build output stays.
+          try {
+            const removed = removeUntracked(REPO);
+            if (removed.length > 0) say(`removed untracked paths: ${removed.join(", ")}`);
+          } catch (error) {
+            reason += `\n\nRemoving untracked files failed too: ${String(error)}`;
+          }
+        }
+      }
     }
     handoff(step, reason, `${step}:${refs.originMain}`, refs);
     return { kind: "handoff", reason: step };
@@ -872,7 +1186,7 @@ if (import.meta.main) {
   initializeLog();
   if (DRY_RUN) {
     say(
-      `dry run: would fetch origin/main and upstream/main, prepare production (checking index.lock), merge upstream/main, and on at most ${MAX_CONFLICT_FILES} conflicts run hcn ${RESOLVER_ARGS.join(" ")} with the conflict list and fork commit context on stdin; verify conflicts, vp i, merge commit and vp run typecheck; then build, sign, push and install. Failures would hand off to graybox, re-notifying after ${parseRenotifyDays(process.env.FORK_SYNC_RENOTIFY_DAYS)} days. No commands executed.`,
+      `dry run: would fetch origin/main and upstream/main, prepare production (checking index.lock), merge upstream/main, and on at most ${MAX_CONFLICT_FILES} conflicts run hcn ${resolverArgs(RESOLVER_TIMEOUT_SECONDS).join(" ")} with the conflict list and fork commit context on stdin; verify conflicts, vp i, merge commit and vp run typecheck; then build, sign, push and install. A typecheck or build that fails after the merge would run the same resolver once per step with a ${REPAIR_TIMEOUT_SECONDS}-second limit, commit its change and check again. Failures would hand off to graybox, re-notifying after ${parseRenotifyDays(process.env.FORK_SYNC_RENOTIFY_DAYS)} days. No commands executed.`,
     );
   } else {
     const outcome = await main();
