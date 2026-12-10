@@ -9,7 +9,12 @@ import type * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as NodeCrypto from "node:crypto";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
-import { normalizeHostname } from "@t3tools/shared/hostClassification";
+import {
+  isLocalLoopbackHost,
+  isSharedAddressSpaceHost,
+  isTailnetHost,
+  normalizeHostname,
+} from "@t3tools/shared/hostClassification";
 import * as Mac from "effect/crypto/Mac";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Result from "effect/Result";
@@ -217,6 +222,33 @@ function resolveClientIpAddress(request: HttpServerRequest.HttpServerRequest): s
   }
   const forwarded = normalizeIpAddress(request.headers["x-forwarded-for"]?.split(",").at(-1));
   return forwarded && NodeNet.isIP(forwarded) !== 0 ? forwarded : peer;
+}
+
+/**
+ * Whether the client is on this machine or reaches it over Tailscale, with no tunnel between.
+ * Cloudflare marks every request it carries; without that mark a tunnel looks like loopback.
+ */
+export function isDirectRouteRequest(request: HttpServerRequest.HttpServerRequest): boolean {
+  if (request.headers["cf-ray"] !== undefined) return false;
+  const address = resolveClientIpAddress(request);
+  return (
+    address !== undefined &&
+    (isLocalLoopbackHost(address) || isTailnetHost(address) || isSharedAddressSpaceHost(address))
+  );
+}
+
+/**
+ * Whether the peer itself has a Tailscale address and nothing forwarded the request. The client
+ * is then on a direct Tailscale route whatever host name it dialed, such as a short MagicDNS name.
+ */
+export function isTailscalePeerRequest(request: HttpServerRequest.HttpServerRequest): boolean {
+  const peer = readRemoteAddressFromSource(request.source);
+  return (
+    peer !== undefined &&
+    (isTailnetHost(peer) || isSharedAddressSpaceHost(peer)) &&
+    request.headers["x-forwarded-for"] === undefined &&
+    request.headers["forwarded"] === undefined
+  );
 }
 
 export function deriveAuthClientMetadata(input: {
