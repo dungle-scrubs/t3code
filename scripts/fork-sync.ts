@@ -6,8 +6,8 @@
 // tonight's merge runs the same resolver once per step, to repair the merged
 // tree, and the job then checks and builds the repaired commit. A failure the
 // resolver cannot clear, or any other failed step, changes no machine and hands
-// off to graybox, which reports to the Owner on Telegram - and hands off again
-// every FORK_SYNC_RENOTIFY_DAYS nights while the same failure repeats.
+// off to graybox V3, whose work on it speaks in the Owner's Slack DM - and hands
+// off again every FORK_SYNC_RENOTIFY_DAYS nights while the same failure repeats.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -296,7 +296,12 @@ const STATE_DIR =
 const STATE_FILE = NodePath.join(STATE_DIR, "state.json");
 const APP_NAME = "T3 Code (Beta).app";
 const IDENTITY = "Developer ID Application: Kevin Frilot (LBA643YFCL)";
-const GRAYBOX = NodePath.join(HOME, "dev/graybox/bin/graybox");
+// graybox V3's `handoff`, behind a wrapper that sets its folders (V3 ADR 0100).
+// It takes V2's flags and exit codes; the --push group is accepted and ignored,
+// and a fix ships to origin/main under the Owner's standing grant for t3code.
+const GRAYBOX = NodePath.join(HOME, ".gb3-first/bin/handoff.sh");
+/** `graybox handoff`'s exit code when an open handoff with the same key already covers this one. */
+const HANDOFF_COVERED = 3;
 // The unattended conflict resolver. Write access sandboxes claude to the repo;
 // questions are assumed because nothing is awake to answer them at 01:00.
 const resolverArgs = (timeoutSeconds: number) => [
@@ -1004,7 +1009,7 @@ function handoff(step: string, reason: string, key: string, refs: Refs) {
     step === "install"
       ? "Find out why the install failed on each failed machine from its INSTALL_RESULT in the log, and fix the cause. The next nightly run retries every machine that is not on the new commit."
       : push
-        ? `Merge upstream/main (${refs.upstreamMain}) into origin/main (${refs.originMain}) in the Ticket's worktree and resolve every conflict, keeping each fork commit's behavior; upstream wins only where the fork has no intent of its own. If a fork-sync/failed-* branch is named above, it holds the merged state that failed later; start from it. In the worktree run \`vp i\`, then \`vp run typecheck\` (through \`mise exec node@26 --\` if the default node is refused); both must pass and belong in the Ticket's checks. Commit the result there. Do not push, build or install the app, and do not touch the checkout below: graybox pushes the verified candidate to origin/main, and the next nightly run builds and installs it.`
+        ? `Merge upstream/main (${refs.upstreamMain}) into origin/main (${refs.originMain}) in the Ticket's worktree and resolve every conflict, keeping each fork commit's behavior; upstream wins only where the fork has no intent of its own. If a fork-sync/failed-* branch is named above, it holds the merged state that failed later; start from it. The project's own check installs the dependencies and typechecks the whole repository, so the Ticket's checks need only cover the merge: the candidate contains upstream/main and descends from origin/main. Commit the result there. Do not push, build or install the app, and do not touch the checkout below: graybox pushes the verified candidate to origin/main, and the next nightly run builds and installs it.`
         : "Find out what stopped the sync from the log and fix the cause. If it is in the fork's code, specify the fix as a commit on origin/main; otherwise say what the Owner must do.";
   // graybox refuses a request over 20,000 characters; the log tail below takes up to 8,000.
   const message = `${what}
@@ -1043,6 +1048,11 @@ ${logTail(60).slice(-8_000)}
   );
   if (result.status === 0) {
     say(`handed off to graybox: ${result.stdout}`);
+    writeState({ ...nextState, lastHandoffKey: key, lastHandoffAt: now.toISOString() });
+  } else if (result.status === HANDOFF_COVERED) {
+    // graybox's open handoff with this title is still at work on an earlier
+    // night's failure; it is not sent again until that one ships or stops.
+    say(`graybox already has an open handoff titled "Fork sync stopped: ${step}"; not sent again`);
     writeState({ ...nextState, lastHandoffKey: key, lastHandoffAt: now.toISOString() });
   } else {
     // The key stays unset, so the next night hands off again.
