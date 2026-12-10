@@ -120,7 +120,7 @@ How to work:
 
 - Work only inside this checkout. Do not change configuration, other worktrees, refs, or remotes. Do not delegate to another agent.
 - Resolve by editing the files in ${input.repo}, then stage every resolved file with \`git add\` (\`git rm\` when deleting is the resolution). Keep changes outside the conflicted files minimal, and make them only where the merged tree needs them, for example when code a fork commit changed needs adjusting for an upstream change.
-- Do not commit, push, build or install anything, and do not run pnpm install or vp i: the job owns the merge commit, the build and the install, and it verifies your work itself (no conflict markers, no unmerged paths, \`vp i\`, a clean merge commit, \`vp run typecheck\`) before continuing.
+- Do not commit, push, build or install anything, and do not run pnpm install or vp i: the job owns the merge commit, the build and the install, and it verifies your work itself (no conflict markers, no unmerged paths, \`vp i\`, a clean merge commit), then runs \`vp run typecheck\` and the build on the merge commit.
 - Before you finish, run \`node_modules/.bin/vp run typecheck\` from the repository root (through \`mise exec node@26 --\` if the default node is refused) and fix every error the merge caused. Run it from the root, not inside a package: it covers every package, and the job runs exactly that command. Upstream code that no longer fits a fork change, such as a new object literal missing a field the fork made required, counts as a merge error even outside the conflicted files.
 - If you conclude you cannot resolve without dropping or weakening what a fork commit deliberately does, change nothing and reply with a line starting \`RESOLVER-DECLINED:\` followed by the reason.
 - If every conflict is resolved with all fork behavior preserved, end with a line starting \`RESOLVER-RESOLVED:\` and a short summary of each conflicted file and how you resolved it. Otherwise use RESOLVER-DECLINED.
@@ -587,10 +587,10 @@ function runResolver(step: string, prompt: string, timeoutSeconds: number) {
 }
 
 /**
- * Installs dependencies for a fully staged tree. The pre-commit hook runs knip
- * and the other staged checks against node_modules, which must match the tree
- * about to be committed, and the install must leave the index, the tracked
- * files and the untracked set exactly as they are.
+ * Installs dependencies for a fully staged tree, so the typecheck and build
+ * that follow the commit run against node_modules matching it. The install
+ * must leave the index, the tracked files and the untracked set exactly as
+ * they are.
  */
 function installForStagedTree(step: string) {
   const index = git(step, "write-tree");
@@ -644,8 +644,9 @@ function resolveConflicts(conflicts: string[]) {
     }
     installForStagedTree("merge");
     // The job's own gates are typecheck and build, and they run next with one
-    // repair each. The pre-commit hook would also gate on upstream's own lint
-    // and knip findings, which no merge resolution can fix.
+    // repair each. The pre-commit hook is upstream's to change on any night
+    // (on 2026-12-05 it failed on upstream's own knip finding), and a finding
+    // in upstream's code is not one a merge resolution can fix.
     git("merge", "-c", "core.editor=true", "commit", "--no-edit", "--no-verify");
     if (git("merge", "status", "--porcelain", "--untracked-files=all"))
       throw new StepFailed("merge", "resolver merge left a dirty working tree");
