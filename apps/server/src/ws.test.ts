@@ -2352,6 +2352,7 @@ it.effect("a scratch folder whose Git check recovers after the snapshot reaches 
             subject: "config-scratch-test",
             method: "browser-session-cookie",
             scopes: [],
+            client: { deviceType: "desktop" },
           },
           {},
           yield* ServerBrowser.ServerBrowser,
