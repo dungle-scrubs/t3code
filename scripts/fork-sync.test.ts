@@ -5,6 +5,8 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  handoffArgs,
+  handoffTaken,
   buildRepairPrompt,
   buildResolverPrompt,
   checkFailureExcerpt,
@@ -448,5 +450,47 @@ describe("buildRepairPrompt", () => {
     expect(prompt).toContain("RESOLVER-DECLINED:");
     expect(prompt).toContain("RESOLVER-RESOLVED:");
     expect(prompt).toContain(`more than ${MAX_REPAIR_FILES} files`);
+  });
+});
+
+describe("the handoff to graybox", () => {
+  it("passes no subcommand, since the wrapper supplies it, and keys the failure itself", () => {
+    expect(
+      handoffArgs({ project: "/repo", step: "merge", key: "merge:abc", contains: "def" }),
+    ).toEqual([
+      "--project",
+      "/repo",
+      "--title",
+      "Fork sync stopped: merge",
+      "--key",
+      "merge:abc",
+      "--push",
+      "origin/main",
+      "--contains",
+      "def",
+    ]);
+    expect(
+      handoffArgs({
+        project: "/repo",
+        step: "install",
+        key: "install:abc:pro",
+        contains: undefined,
+      }),
+    ).toEqual([
+      "--project",
+      "/repo",
+      "--title",
+      "Fork sync stopped: install",
+      "--key",
+      "install:abc:pro",
+    ]);
+  });
+
+  it("counts exit 0 as recorded, 3 as covered by the same open handoff, anything else as not taken", () => {
+    expect(handoffTaken(0)).toBe("recorded");
+    expect(handoffTaken(3)).toBe("covered");
+    expect(handoffTaken(1)).toBe("failed");
+    expect(handoffTaken(2)).toBe("failed");
+    expect(handoffTaken(null)).toBe("failed");
   });
 });
