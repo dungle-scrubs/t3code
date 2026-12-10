@@ -120,8 +120,8 @@ How to work:
 
 - Work only inside this checkout. Do not change configuration, other worktrees, refs, or remotes. Do not delegate to another agent.
 - Resolve by editing the files in ${input.repo}, then stage every resolved file with \`git add\` (\`git rm\` when deleting is the resolution). Keep changes outside the conflicted files minimal, and make them only where the merged tree needs them, for example when code a fork commit changed needs adjusting for an upstream change.
-- Do not commit, push, build or install anything, and do not run pnpm install or vp i: the job owns the merge commit, the build and the install, and it verifies your work itself (no conflict markers, no unmerged paths, \`vp i\`, a clean merge commit, \`vp run typecheck\`) before continuing.
-- You may run \`node_modules/.bin/vp run typecheck\` (through \`mise exec node@26 --\` if the default node is refused) to check your work.
+- Do not commit, push, build or install anything, and do not run pnpm install or vp i: the job owns the merge commit, the build and the install, and it verifies your work itself (no conflict markers, no unmerged paths, \`vp i\`, a clean merge commit), then runs \`vp run typecheck\` and the build on the merge commit.
+- Before you finish, run \`node_modules/.bin/vp run typecheck\` from the repository root (through \`mise exec node@26 --\` if the default node is refused) and fix every error the merge caused. Run it from the root, not inside a package: it covers every package, and the job runs exactly that command. Upstream code that no longer fits a fork change, such as a new object literal missing a field the fork made required, counts as a merge error even outside the conflicted files.
 - If you conclude you cannot resolve without dropping or weakening what a fork commit deliberately does, change nothing and reply with a line starting \`RESOLVER-DECLINED:\` followed by the reason.
 - If every conflict is resolved with all fork behavior preserved, end with a line starting \`RESOLVER-RESOLVED:\` and a short summary of each conflicted file and how you resolved it. Otherwise use RESOLVER-DECLINED.
 `;
@@ -282,7 +282,7 @@ How to work:
 - Work only inside this checkout. Do not change configuration, other worktrees, refs, or remotes. Do not delegate to another agent.
 - Fix the code. Do not silence the check: no @ts-ignore, @ts-expect-error, @ts-nocheck or lint-disable comments, no casts to any whose only purpose is to quiet an error, no edits to tsconfig files, and no deleted tests or assertions. Keep the change small, and limited to what the merge broke.
 - Do not commit, push, build or install anything, and do not run pnpm install or vp i: the job commits your change as its own commit on top of the merge, runs \`vp i\`, \`vp run typecheck\` and the build itself, and rejects a repair that changes nothing, changes more than ${MAX_REPAIR_FILES} files or silences a check.
-- You may run \`node_modules/.bin/vp run typecheck\` (through \`mise exec node@26 --\` if the default node is refused) to see the errors and to check your work.
+- Run \`node_modules/.bin/vp run typecheck\` from the repository root, not inside a package (through \`mise exec node@26 --\` if the default node is refused), to see the errors and to check your work.
 - If the cause is not in the merged code (a missing tool, a full disk, a network failure), or you cannot fix it without dropping or weakening what a fork commit deliberately does, change nothing and reply with a line starting \`RESOLVER-DECLINED:\` followed by the reason.
 - If the step should now pass with all fork behavior preserved, end with a line starting \`RESOLVER-RESOLVED:\` and a short summary of each file you changed and why. Otherwise use RESOLVER-DECLINED.
 `;
@@ -587,10 +587,10 @@ function runResolver(step: string, prompt: string, timeoutSeconds: number) {
 }
 
 /**
- * Installs dependencies for a fully staged tree. The pre-commit hook runs knip
- * and the other staged checks against node_modules, which must match the tree
- * about to be committed, and the install must leave the index, the tracked
- * files and the untracked set exactly as they are.
+ * Installs dependencies for a fully staged tree, so the typecheck and build
+ * that follow the commit run against node_modules matching it. The install
+ * must leave the index, the tracked files and the untracked set exactly as
+ * they are.
  */
 function installForStagedTree(step: string) {
   const index = git(step, "write-tree");
@@ -643,13 +643,14 @@ function resolveConflicts(conflicts: string[]) {
       }
     }
     installForStagedTree("merge");
-    git("merge", "-c", "core.editor=true", "commit", "--no-edit");
+    // The job's own gates are typecheck and build, and they run next with one
+    // repair each. The pre-commit hook is upstream's to change on any night
+    // (on 2026-12-05 it failed on upstream's own knip finding), and a finding
+    // in upstream's code is not one a merge resolution can fix.
+    git("merge", "-c", "core.editor=true", "commit", "--no-edit", "--no-verify");
     if (git("merge", "status", "--porcelain", "--untracked-files=all"))
       throw new StepFailed("merge", "resolver merge left a dirty working tree");
-    vp("merge", "run", "typecheck");
-    if (git("merge", "status", "--porcelain", "--untracked-files=all"))
-      throw new StepFailed("merge", "typecheck changed the merged tree");
-    say("resolver merge committed cleanly; dependencies and typecheck passed");
+    say("resolver merge committed cleanly; typecheck and build run next");
   } catch (error) {
     throw new StepFailed(
       "merge",
@@ -708,6 +709,7 @@ function repairCheck(step: string, failure: string, refs: Refs) {
       step,
       "commit",
       "--quiet",
+      "--no-verify",
       "-m",
       `fix: repair the ${step} step after merging upstream/main`,
       "-m",
@@ -1186,7 +1188,7 @@ if (import.meta.main) {
   initializeLog();
   if (DRY_RUN) {
     say(
-      `dry run: would fetch origin/main and upstream/main, prepare production (checking index.lock), merge upstream/main, and on at most ${MAX_CONFLICT_FILES} conflicts run hcn ${resolverArgs(RESOLVER_TIMEOUT_SECONDS).join(" ")} with the conflict list and fork commit context on stdin; verify conflicts, vp i, merge commit and vp run typecheck; then build, sign, push and install. A typecheck or build that fails after the merge would run the same resolver once per step with a ${REPAIR_TIMEOUT_SECONDS}-second limit, commit its change and check again. Failures would hand off to graybox, re-notifying after ${parseRenotifyDays(process.env.FORK_SYNC_RENOTIFY_DAYS)} days. No commands executed.`,
+      `dry run: would fetch origin/main and upstream/main, prepare production (checking index.lock), merge upstream/main, and on at most ${MAX_CONFLICT_FILES} conflicts run hcn ${resolverArgs(RESOLVER_TIMEOUT_SECONDS).join(" ")} with the conflict list and fork commit context on stdin; verify conflicts, vp i and the merge commit (no commit hook); then typecheck, build, sign, push and install. A typecheck or build that fails after the merge would run the same resolver once per step with a ${REPAIR_TIMEOUT_SECONDS}-second limit, commit its change and check again. Failures would hand off to graybox, re-notifying after ${parseRenotifyDays(process.env.FORK_SYNC_RENOTIFY_DAYS)} days. No commands executed.`,
     );
   } else {
     const outcome = await main();

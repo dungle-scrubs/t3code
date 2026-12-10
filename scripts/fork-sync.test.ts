@@ -164,6 +164,13 @@ describe("buildResolverPrompt", () => {
     expect(prompt).toContain("vp run typecheck");
     expect(prompt).toContain("git add");
   });
+
+  it("asks for the whole-repository typecheck, not one package's", () => {
+    // 2026-12-09: the resolver typechecked apps/web only and missed an
+    // apps/server literal that lacked a field the fork made required.
+    expect(prompt).toContain("from the repository root");
+    expect(prompt).toContain("fix every error the merge caused");
+  });
 });
 
 describe("resolverFailure", () => {
