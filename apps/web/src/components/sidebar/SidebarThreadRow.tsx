@@ -569,6 +569,24 @@ export function sidebarCardHeightRem(input: {
  */
 export const SIDEBAR_GROUP_DRAG_OFFSET = "--sidebar-group-drag-y";
 export const SIDEBAR_SORTABLE_DRAG_DISABLED = { draggable: true } as const;
+
+// A rail down the start edge of a shelf's rows, in its header's hue, so a row deep in a long
+// shelf still shows which shelf it is in.
+const shelfRailClassName = {
+  working: "before:bg-info-foreground/45",
+  snoozed: "before:bg-snoozed-foreground/45",
+  settled: "before:bg-success-foreground/45",
+} as const;
+
+function shelfRail(section: SidebarSection | undefined) {
+  if (section !== "working" && section !== "snoozed" && section !== "settled") return null;
+  return cn(
+    // Isolated so the rail can sit above the row surface without rising over sticky sidebar chrome.
+    "relative isolate before:pointer-events-none before:absolute before:z-20 before:inset-y-0.5 before:start-0.5 before:w-0.5 before:rounded-full",
+    shelfRailClassName[section],
+  );
+}
+
 export const SIDEBAR_SORTABLE_DRAG_ENABLED = { draggable: false } as const;
 
 // Takes the row's props rather than a render function: a closure from the
@@ -1780,6 +1798,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           // A dragged row sits at the depth the drop gives it.
           (props.dragInGroup ?? outline) && "ps-5",
           outline && "relative",
+          shelfRail(props.section),
         )}
       >
         {outline && props.dragInGroup !== false ? (
@@ -2073,6 +2092,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         "list-none py-0.5 [content-visibility:auto]",
         sortable?.isDragging && "relative z-20",
         props.dragInGroup && "ps-5",
+        shelfRail(props.section),
       )}
       style={{ ...sortableRootProps.style, containIntrinsicSize: `auto ${cardHeight}` }}
     >
