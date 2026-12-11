@@ -1,0 +1,8 @@
+# Jobs that fleet's queue (fleetq) runs from this folder on the mini.
+# fleet's config/fleetq.yml holds each job's schedule and resources and reads
+# its command from here (fleet ADR 0049). Renaming a script or a subcommand
+# listed below changes a scheduled job.
+queue:
+  jobs:
+    fork-sync:
+      command: [mise, exec, node@26, --, node, scripts/fork-sync.ts]
