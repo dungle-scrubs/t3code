@@ -21,6 +21,7 @@ import {
   repairRejection,
   resolverFailure,
   removeUntracked,
+  restoreTracked,
   STALE_LOCK_MS,
   stagedChanges,
 } from "./fork-sync.ts";
@@ -370,6 +371,39 @@ describe("stagedChanges", () => {
       expect(staged.addedLines).toContain("+// @ts-nocheck");
       expect(staged.addedLines).toContain("+export const b = 2;");
       expect(repairRejection(staged)).toContain("tsconfig.base.json");
+    } finally {
+      NodeFS.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("restoreTracked", () => {
+  const sh = (cwd: string, ...args: string[]) => {
+    const result = NodeChildProcess.spawnSync("git", args, { cwd, encoding: "utf8" });
+    if (result.status !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+    return result.stdout;
+  };
+
+  it("puts back a rewritten tracked file, names it, and leaves untracked files", () => {
+    const repo = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-sync-restore-"));
+    try {
+      sh(repo, "init", "--quiet", "--initial-branch=production");
+      NodeFS.mkdirSync(NodePath.join(repo, "src"));
+      NodeFS.writeFileSync(NodePath.join(repo, "src/styles.generated.ts"), "old\n");
+      NodeFS.writeFileSync(NodePath.join(repo, "a.ts"), "export const a = 1;\n");
+      sh(repo, "add", "--all");
+      sh(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "base");
+
+      expect(restoreTracked(repo)).toEqual([]);
+
+      NodeFS.writeFileSync(NodePath.join(repo, "src/styles.generated.ts"), "rebuilt\n");
+      NodeFS.writeFileSync(NodePath.join(repo, "notes.txt"), "kept\n");
+      expect(restoreTracked(repo)).toEqual(["src/styles.generated.ts"]);
+      expect(NodeFS.readFileSync(NodePath.join(repo, "src/styles.generated.ts"), "utf8")).toBe(
+        "old\n",
+      );
+      expect(NodeFS.existsSync(NodePath.join(repo, "notes.txt"))).toBe(true);
+      expect(sh(repo, "status", "--porcelain", "--untracked-files=no")).toBe("");
     } finally {
       NodeFS.rmSync(repo, { recursive: true, force: true });
     }

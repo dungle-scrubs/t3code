@@ -233,6 +233,28 @@ export function removeUntracked(cwd: string): string[] {
   return removed;
 }
 
+/**
+ * Puts back tracked files at cwd that differ from HEAD and returns their
+ * paths. A build can rewrite a committed generated file, and the next run
+ * refuses a checkout with uncommitted changes.
+ */
+export function restoreTracked(cwd: string): string[] {
+  const git = (...args: string[]) => {
+    const result = NodeChildProcess.spawnSync("git", args, {
+      cwd,
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    if (result.status !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+    return result.stdout;
+  };
+  const files = git("diff", "--name-only", "--no-renames", "-z", "HEAD")
+    .split("\0")
+    .filter(Boolean);
+  if (files.length > 0) git("checkout", "HEAD", "--", ...files);
+  return files;
+}
+
 const SILENCED_CHECK =
   /@ts-(?:ignore|expect-error|nocheck)|(?:eslint|oxlint)-disable|@effect-diagnostics\b.*:off/;
 const CHECK_CONFIG = /(?:^|\/)tsconfig[^/]*\.json$/;
@@ -1121,6 +1143,10 @@ async function main(): Promise<Outcome> {
       const mark = logMark();
       try {
         zipPath = await buildSigned(commit);
+        // The app is built; anything the build rewrote in the checkout would
+        // make tomorrow's run refuse it.
+        const restored = restoreTracked(REPO);
+        if (restored.length > 0) say(`restored files the build rewrote: ${restored.join(", ")}`);
         break;
       } catch (error) {
         if (!(error instanceof StepFailed)) throw error;
