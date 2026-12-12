@@ -5,9 +5,24 @@ import {
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
   t3AcpPromptWithInstructions,
+  t3CodeOrchestrationSections,
   t3OrchestrationPrompt,
   t3OrchestrationSystemPrompt,
 } from "./orchestrationInstructions.ts";
+
+it("keeps the fork's read-only review choice scoped across provider variants", () => {
+  for (const native of [true, false]) {
+    const sections = t3CodeOrchestrationSections(native);
+    const delegation = sections[0] ?? "";
+    assert.include(delegation, "standing user authorization");
+    assert.include(delegation, "hcn run");
+    assert.include(delegation, "--access read");
+    assert.include(delegation, "enforces read-only access");
+    assert.include(delegation, "Never switch unasked");
+    assert.include(delegation, "delegate_task");
+    assert.isBelow(Buffer.byteLength(delegation), 4000);
+  }
+});
 
 describe("T3 device instructions", () => {
   it.each([
