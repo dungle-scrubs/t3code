@@ -11,8 +11,9 @@ name: Clean up relay preview
 on:
   pull_request_target:
     types: [unlabeled, closed]
-  schedule:
-    - cron: "17 7 * * *"
+  # Fork (dungle-scrubs/t3code): no schedule. The sweep runs on
+  # blacksmith-8vcpu-ubuntu-2404, an upstream-only runner, so scheduled runs
+  # here sat queued until GitHub cancelled them. Keep it removed.
   workflow_dispatch:
 
 permissions:
