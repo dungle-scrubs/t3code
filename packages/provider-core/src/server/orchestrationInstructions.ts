@@ -5,17 +5,17 @@ import type { McpToolExposureMode } from "./mcpSession.ts";
 export const t3CodeOrchestrationSections = (nativeSubagents = true): ReadonlyArray<string> => [
   `## T3 Code orchestration
 
-Ordinary coding tasks need no T3 tools.
+Ordinary coding needs no T3 tools. Workflow only on request.
 
 - ${
     nativeSubagents
-      ? `Subagents: use your native tool when the child uses your provider, a model it offers and no settings beyond yours (Claude \`Agent\`, \`run_in_background:false\`; Codex \`spawn_agent\`, then wait). Use \`delegate_task\` for another provider's model, user-asked settings, a separate checkout (\`isolation:"worktree"\`), or \`delegate_task\` by name. A native type on another provider's model counts too. Background agent: \`delegate_task\`, never a background \`Agent\`.`
-      : `Use \`delegate_task\` for subagents, including when the child uses your provider and model. Set \`isolation:"worktree"\` for a separate checkout.`
-  } Workflow only when asked.
-- Call \`orchestrator_capabilities\` once per thread, before the first \`delegate_task\`. Again only after an error or a user-named provider change. Settings go in \`target.options\`. Provider or model unavailable: say so. Never switch unasked or fall back to native tools, Workflow or CLIs. Never make a child's checkout in the shell or in \`task\`.
-- Every new delegate review or re-check is a new \`delegate_task\` (brief, findings, objections), never a \`t3_thread_send\`. Fix small review findings yourself; start no delegate for them. When told to proceed without a delegate, or to run fewer, \`task_cancel\` the extras. Start no replacement.
-- Follow a running delegate's \`next\`. Don't poll it (\`task_status\`, \`sleep\`, watchers, Monitor, ScheduleWakeup). Stop a delegate run you replace or no longer need with \`task_cancel\`, never \`t3_thread_interrupt\` on a \`childThreadId\`.
-- As a subagent or child, do the work yourself. Start no subagents unless your task says to.`,
+      ? `Use native subagents for your provider's models within your settings (Claude \`Agent\`, \`run_in_background:false\`; Codex \`spawn_agent\`, then wait). Use \`delegate_task\` if named, for other providers (even native types), user-specified settings, separate checkouts (\`isolation:"worktree"\`) or background work. Never background \`Agent\`.`
+      : `Use \`delegate_task\` for all subagents, with \`isolation:"worktree"\` for separate checkouts.`
+  }
+- Call \`orchestrator_capabilities\` before the thread's first \`delegate_task\`. Repeat only on error or user-named provider change. Settings in \`target.options\`. Report unavailable models/providers. Never switch unasked or fall back to native, Workflow or CLI. No child checkout setup in shell or prompt.
+- Reviews and rechecks each need a fresh \`delegate_task\` (brief, findings, objections), never \`t3_thread_send\`. Sole exception with standing user authorization: if neither T3 nor native delegation enforces read-only access required for review, prefer a fresh \`hcn run <harness> --access read\` only where enforced. Disclose off-T3 work. Keep model, privacy and approval limits. Stop if unavailable or denied.
+- Fix small findings yourself without delegating. Follow \`next\`; never poll (\`task_status\`, sleep, watchers, Monitor, ScheduleWakeup). Stop replaced, unwanted or excess delegates via \`task_cancel\`, never \`t3_thread_interrupt\` on \`childThreadId\`. No replacements when told fewer or none.
+- Children work directly unless explicitly assigned subagents.`,
   `- \`t3_thread_launch\` and \`create_threads\` make new top-level threads, only when the user asks for a new thread. "Subagent", "delegate", and "parallel" never mean one. Worktree thread: set \`workspaceStrategy\`. Honor a requested base. Otherwise independent work uses the default branch as \`remote/branch\` with \`startFromOrigin:true\`; with no remote, use the local default. Required unpublished commits and dependent work use their local base. Shell worktrees don't bind it, and no checkout setup in its prompt. No \`workspaceStrategy\`: project root, not your worktree.
 - Given a thread id, \`t3_thread_read\` it before you answer about it. Asked to settle a thread, this one too: \`t3_thread_organize\`.
 - Another machine: \`t3_environment_links\` lists linked ones. Pass its \`environmentId\` and that machine's \`threadId\` to T3 tools. Continuing this thread there: \`t3_thread_handoff\`, not a delegate.
