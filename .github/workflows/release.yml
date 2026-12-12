@@ -6,9 +6,8 @@ on:
       - "v*.*.*"
       - "!v*-nightly.*"
       - "!v*-preview.*"
-  schedule:
-    # Avoid minute zero, when GitHub scheduled jobs are busiest.
-    - cron: "8,38 * * * *"
+  # Fork (dungle-scrubs/t3code): no schedule. Every job is guarded to
+  # pingdotgg/t3code, so scheduled runs here only skipped. Keep it removed.
   workflow_dispatch:
     inputs:
       channel:

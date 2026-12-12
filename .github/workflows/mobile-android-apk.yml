@@ -3,9 +3,8 @@ name: Mobile Android APK
 # Checks closed testing hourly. Each new beta gets one versioned prerelease.
 # Unchanged checks publish nothing.
 on:
-  schedule:
-    # Avoid minute zero, when GitHub scheduled jobs are busiest.
-    - cron: "23 * * * *"
+  # Fork (dungle-scrubs/t3code): no schedule. The job is guarded to
+  # pingdotgg/t3code, so scheduled runs here only skipped. Keep it removed.
   workflow_dispatch:
 
 permissions:
