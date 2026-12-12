@@ -233,6 +233,30 @@ export function removeUntracked(cwd: string): string[] {
   return removed;
 }
 
+/**
+ * Resets the index and tracked files at cwd to HEAD and returns the paths
+ * that differed, staged or not, so the next run finds a clean checkout.
+ * Untracked files stay, except a folder put in a tracked file's place.
+ */
+export function restoreTracked(cwd: string): string[] {
+  const git = (...args: string[]) => {
+    const result = NodeChildProcess.spawnSync("git", args, {
+      cwd,
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    if (result.status !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+    return result.stdout;
+  };
+  const names = (...args: string[]) =>
+    git("diff", "--name-only", "--no-renames", "-z", ...args)
+      .split("\0")
+      .filter(Boolean);
+  const files = [...new Set([...names("HEAD"), ...names("--cached", "HEAD")])].sort();
+  if (files.length > 0) git("reset", "--hard", "--quiet", "HEAD");
+  return files;
+}
+
 const SILENCED_CHECK =
   /@ts-(?:ignore|expect-error|nocheck)|(?:eslint|oxlint)-disable|@effect-diagnostics\b.*:off/;
 const CHECK_CONFIG = /(?:^|\/)tsconfig[^/]*\.json$/;
@@ -1121,6 +1145,10 @@ async function main(): Promise<Outcome> {
       const mark = logMark();
       try {
         zipPath = await buildSigned(commit);
+        // The app is built; anything the build rewrote in the checkout would
+        // make tomorrow's run refuse it.
+        const restored = restoreTracked(REPO);
+        if (restored.length > 0) say(`restored files the build rewrote: ${restored.join(", ")}`);
         break;
       } catch (error) {
         if (!(error instanceof StepFailed)) throw error;
