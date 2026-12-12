@@ -414,6 +414,14 @@ describe("restoreTracked", () => {
       expect(NodeFS.existsSync(NodePath.join(repo, "a.ts"))).toBe(true);
       expect(NodeFS.existsSync(NodePath.join(repo, "notes.txt"))).toBe(true);
       expect(sh(repo, "status", "--porcelain", "--untracked-files=no")).toBe("");
+
+      // A folder in a tracked file's place goes, with what it holds.
+      NodeFS.rmSync(NodePath.join(repo, "a.ts"));
+      NodeFS.mkdirSync(NodePath.join(repo, "a.ts"));
+      NodeFS.writeFileSync(NodePath.join(repo, "a.ts/output.json"), "{}\n");
+      expect(restoreTracked(repo)).toEqual(["a.ts"]);
+      expect(NodeFS.statSync(NodePath.join(repo, "a.ts")).isFile()).toBe(true);
+      expect(NodeFS.existsSync(NodePath.join(repo, "notes.txt"))).toBe(true);
     } finally {
       NodeFS.rmSync(repo, { recursive: true, force: true });
     }
