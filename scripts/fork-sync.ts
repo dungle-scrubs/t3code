@@ -234,9 +234,10 @@ export function removeUntracked(cwd: string): string[] {
 }
 
 /**
- * Puts back tracked files at cwd that differ from HEAD and returns their
- * paths. A build can rewrite a committed generated file, and the next run
- * refuses a checkout with uncommitted changes.
+ * Resets the index and tracked files at cwd to HEAD and returns the paths
+ * that differed, staged or not. A build can rewrite a committed generated
+ * file or stage a new one, and the next run refuses a checkout with
+ * uncommitted changes. Untracked files stay.
  */
 export function restoreTracked(cwd: string): string[] {
   const git = (...args: string[]) => {
@@ -248,10 +249,12 @@ export function restoreTracked(cwd: string): string[] {
     if (result.status !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
     return result.stdout;
   };
-  const files = git("diff", "--name-only", "--no-renames", "-z", "HEAD")
-    .split("\0")
-    .filter(Boolean);
-  if (files.length > 0) git("checkout", "HEAD", "--", ...files);
+  const names = (...args: string[]) =>
+    git("diff", "--name-only", "--no-renames", "-z", ...args)
+      .split("\0")
+      .filter(Boolean);
+  const files = [...new Set([...names("HEAD"), ...names("--cached", "HEAD")])].sort();
+  if (files.length > 0) git("reset", "--hard", "--quiet", "HEAD");
   return files;
 }
 

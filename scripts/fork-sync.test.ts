@@ -404,6 +404,16 @@ describe("restoreTracked", () => {
       );
       expect(NodeFS.existsSync(NodePath.join(repo, "notes.txt"))).toBe(true);
       expect(sh(repo, "status", "--porcelain", "--untracked-files=no")).toBe("");
+
+      // A file the build staged is not in HEAD: it leaves the index and the folder.
+      NodeFS.writeFileSync(NodePath.join(repo, "src/new.generated.ts"), "new\n");
+      sh(repo, "add", "src/new.generated.ts");
+      NodeFS.rmSync(NodePath.join(repo, "a.ts"));
+      expect(restoreTracked(repo)).toEqual(["a.ts", "src/new.generated.ts"]);
+      expect(NodeFS.existsSync(NodePath.join(repo, "src/new.generated.ts"))).toBe(false);
+      expect(NodeFS.existsSync(NodePath.join(repo, "a.ts"))).toBe(true);
+      expect(NodeFS.existsSync(NodePath.join(repo, "notes.txt"))).toBe(true);
+      expect(sh(repo, "status", "--porcelain", "--untracked-files=no")).toBe("");
     } finally {
       NodeFS.rmSync(repo, { recursive: true, force: true });
     }
