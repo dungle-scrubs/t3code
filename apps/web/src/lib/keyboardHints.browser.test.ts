@@ -194,11 +194,18 @@ describe("keyboard hint targets", () => {
 });
 
 // Every target sits in a 40px row at (40, 40) with 10px start padding, so a 16px icon spans
-// x 50..66 and y 52..68, and the first text line starts at x 50 and centres on y 60.
+// x 50..66 and y 52..68, and text starts at x 50. Its vertical midpoint depends on the font.
 const PLACEMENT_ROW =
   "display:flex;align-items:center;height:40px;padding:0 10px;border:0;margin:0";
 const ICON = `<svg aria-hidden="true" width="16" height="16" style="display:block;flex:none"></svg>`;
 const placed = (markup: string) => `<div style="position:fixed;left:40px;top:40px">${markup}</div>`;
+
+function textCenter(button: HTMLElement) {
+  const range = document.createRange();
+  range.selectNodeContents(button.firstChild!);
+  const { top, bottom } = range.getBoundingClientRect();
+  return (top + bottom) / 2;
+}
 
 describe("keyboard hint placement", () => {
   it.each([
@@ -215,12 +222,12 @@ describe("keyboard hint placement", () => {
     [
       "starts at the text before a trailing caret",
       placed(`<button id="one" style="${PLACEMENT_ROW}"><span>Title</span>${ICON}</button>`),
-      { placement: "text-start", left: 50, top: 60 },
+      { placement: "text-start", left: 50, top: "text-center" },
     ],
     [
       "starts at plain text",
       placed(`<button id="one" style="${PLACEMENT_ROW}">Text</button>`),
-      { placement: "text-start", left: 50, top: 60 },
+      { placement: "text-start", left: 50, top: "text-center" },
     ],
     [
       "starts at the text inside a padded field",
@@ -251,7 +258,8 @@ describe("keyboard hint placement", () => {
     const target = controller.state.targets.find((candidate) => candidate.element.id === "one")!;
     expect(target.placement).toBe(expected.placement);
     expect(target.left).toBeCloseTo(expected.left, 0);
-    expect(target.top).toBeCloseTo(expected.top, 0);
+    const expectedTop = expected.top === "text-center" ? textCenter(target.element) : expected.top;
+    expect(target.top).toBeCloseTo(expectedTop, 0);
   });
 
   it("puts a hover-only hint above when the viewport has no room below", () => {
