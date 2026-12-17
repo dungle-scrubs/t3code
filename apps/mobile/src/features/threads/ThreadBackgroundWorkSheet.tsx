@@ -293,6 +293,7 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
                   <WatchRow
                     key={item.taskId}
                     link={link}
+                    activeRunId={thread?.runtime?.activeRunId}
                     showRepository={showRepository}
                     onOpen={openPr}
                   />
@@ -356,10 +357,12 @@ function BackgroundCommand({
 }
 
 function WatchRow({
+  activeRunId,
   link,
   showRepository,
   onOpen,
 }: {
+  activeRunId: string | null | undefined;
   link: ThreadPullRequestLink;
   showRepository: boolean;
   onOpen: (url: string) => Promise<boolean>;
@@ -370,7 +373,9 @@ function WatchRow({
   const state = pr ? pullRequestStatus(pr, m) : null;
   const now = useVisibleMinuteClock();
   const wait =
-    link.watch === undefined ? null : resolvePullRequestWaitStatus({ watch: link.watch, now });
+    link.watch === undefined
+      ? null
+      : resolvePullRequestWaitStatus({ watch: link.watch, now, activeRunId });
   const waitEvidence =
     wait === null
       ? null

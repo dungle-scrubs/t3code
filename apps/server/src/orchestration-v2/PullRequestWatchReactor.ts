@@ -47,6 +47,7 @@ import {
 } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
+import { EventSinkV2 } from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { isTerminalRunStatus } from "./ThreadManagementService.ts";
@@ -309,6 +310,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
   pullRequests: PullRequestWatchSource["Service"],
 ) {
   const engine = yield* Orchestrator.OrchestratorV2;
+  const eventSink = yield* EventSinkV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const random = yield* SecureRandom.SecureRandom;
   const bootedAt = yield* Clock.currentTimeMillis;
@@ -1143,9 +1145,11 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
   const start: PullRequestWatchReactor["Service"]["start"] = Effect.fn(
     "PullRequestWatchReactor.start",
   )(function* () {
-    // The run that carries a wake's message is the agent taking that wake up.
+    // The listener stays parked during startup. Replay runs from before the watch scan,
+    // even if that scan fails or an effect worker starts a run before activation.
+    const afterSequence = yield* eventSink.latestSequence().pipe(Effect.orDie);
     yield* forkParked(
-      Stream.runForEach(engine.streamDomainEvents, (event) => {
+      Stream.runForEach(engine.streamDomainEventsFrom(afterSequence), (event) => {
         if (event.type !== "run.updated") return Effect.void;
         return acknowledgeWakes(event.payload).pipe(
           Effect.catchCause(logFailure("pull request watch acknowledgement failed", {})),
