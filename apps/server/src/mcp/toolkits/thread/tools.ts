@@ -170,7 +170,7 @@ const PendingRequestTool = Tool.make("t3_pending_request", {
   .annotate(Tool.OpenWorld, true);
 
 const threadConfiguration = Schema.Struct({
-  purpose: Schema.optional(ThreadPurpose),
+  purpose: Schema.optional(Schema.NullOr(ThreadPurpose)),
   threadId: ThreadId,
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
