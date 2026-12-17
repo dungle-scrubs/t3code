@@ -1,6 +1,6 @@
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
 import { useSortable } from "@dnd-kit/sortable";
-import { CircleCheckIcon, CircleDashedIcon, MoonIcon } from "lucide-react";
+import { InboxIcon, PinIcon, CircleCheckIcon, CircleDashedIcon, MoonIcon } from "lucide-react";
 import { CSS } from "@dnd-kit/utilities";
 import { type ReactNode, useLayoutEffect } from "react";
 import { cn } from "~/lib/utils";
@@ -79,9 +79,28 @@ export function SidebarSectionPlaceholder(props: {
 export function SidebarDragBoundary(props: {
   marker: "pinned-header" | "pinned-divider";
   label: string;
+  count?: number;
   visible: boolean;
   isDropTarget: boolean;
 }) {
+  if (props.count) {
+    return (
+      <SortableSidebarMarker
+        marker={props.marker}
+        data-testid="sidebar-pinned-header"
+        className={cn(
+          "pointer-events-none -mb-px flex h-6 items-center gap-1.5 rounded-t-lg bg-pinned/20 px-2 text-3xs font-semibold uppercase tracking-widest text-sidebar-foreground",
+          props.isDropTarget && "bg-primary/25",
+        )}
+      >
+        <PinIcon aria-hidden className="size-3" />
+        {props.label}
+        <span className="ms-auto text-xs font-medium tracking-normal tabular-nums">
+          {props.count}
+        </span>
+      </SortableSidebarMarker>
+    );
+  }
   return (
     <SortableSidebarMarker
       marker={props.marker}
@@ -112,6 +131,7 @@ export function SidebarDragBoundary(props: {
 }
 
 const shelves = {
+  "ready-header": { shelf: "ready", tone: "ready", Icon: InboxIcon },
   "working-header": { shelf: "working", tone: "info", Icon: CircleDashedIcon },
   "snoozed-header": { shelf: "snoozed", tone: "snoozed", Icon: MoonIcon },
   "settled-header": { shelf: "settled", tone: "success", Icon: CircleCheckIcon },
