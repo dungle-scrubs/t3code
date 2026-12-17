@@ -133,6 +133,10 @@ it("keeps a held side popup in place when its trigger moves as the pointer enter
   );
 
   const trigger = screen.getByRole("button", { name: "Badge" });
+  // Enter the row first so the badge has moved before Playwright targets it.
+  const initialLeft = trigger.element().getBoundingClientRect().left;
+  await userEvent.hover(trigger.element().parentElement!, { position: { x: 10, y: 10 } });
+  expect(trigger.element().getBoundingClientRect().left).toBeLessThan(initialLeft);
   await userEvent.hover(trigger);
   const label = page.getByText("Linked pull request");
   await expect.element(label).toBeVisible();
