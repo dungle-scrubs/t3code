@@ -44,6 +44,8 @@ import {
 import type { EnvironmentThreadSearchMatch } from "@t3tools/client-runtime/state/thread-search";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import { shouldRecedeThreadListRow } from "@t3tools/client-runtime/state/thread-status";
+import { resolveThreadWaitStatus } from "@t3tools/client-runtime/state/thread-wait-status";
+import { pullRequestWaitRowLabel } from "@t3tools/shared/pullRequestWaitStatusCopy";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import {
   isDefaultSidebarRowLayout,
@@ -64,7 +66,7 @@ import type { StackNavigationProp } from "nitro-ui-navigation";
 import { Platform } from "nitro-ui-core";
 import { Text, View } from "nitro-ui-renderer";
 
-import { useSecondClock } from "../../lib/useSecondClock.ts";
+import { useMinuteClockMs, useSecondClock } from "../../lib/useSecondClock.ts";
 import { type MessageResolver, useMessages } from "../../i18n/messages.ts";
 import { selectSplitDetail, useSplitRole } from "../../navigation/splitView.ts";
 import type { DetailRoutes } from "../../routes.ts";
@@ -754,6 +756,24 @@ interface ThreadCardProps {
   readonly live?: ThreadCardLive;
   /** Replaces the project icon in place (multi-select checkbox without shifting titles). */
   readonly projectIconReplacement?: ReactNode;
+  /** What the thread waits for, when a watched pull request holds it. */
+  readonly waitLabel?: string | null | undefined;
+}
+
+/**
+ * What a thread waits for, when a watched pull request holds it.
+ *
+ * The label reads the clock it subscribes to, so it keeps up with the wait on its own.
+ */
+function useThreadWaitLabel(thread: EnvironmentThreadShell): string | null {
+  const now = useMinuteClockMs();
+  const m = useMessages();
+  const wait = resolveThreadWaitStatus({
+    pullRequests: thread.pullRequests,
+    now,
+    activeRunId: thread.runtime?.activeRunId,
+  });
+  return wait === null ? null : pullRequestWaitRowLabel(wait, m);
 }
 
 function threadCardProvider(thread: EnvironmentThreadShell, context: CardContext) {
@@ -907,7 +927,9 @@ export function threadCardLines(props: ThreadCardProps, theme: Theme, m: Message
             >
               {card.showsWoke
                 ? m(msg({ context: "thread came back from snooze" })`Woke`)
-                : m(card.entry!.label)}
+                : card.status === "waiting" && props.waitLabel
+                  ? props.waitLabel
+                  : m(card.entry!.label)}
             </Text>
             {card.showsTimer ? (
               <View layout={MARGIN_LEFT_4_LAYOUT}>
@@ -967,6 +989,8 @@ function renderStatusControl(input: {
   readonly theme: Theme;
   readonly m: MessageResolver;
   readonly onAcknowledgeWoke: () => void;
+  /** What the thread waits for, when a watched pull request holds it. */
+  readonly waitLabel: string | null;
 }) {
   const { card, theme, tone, m } = input;
   const hasStatus = card.showsWoke || card.entry !== undefined;
@@ -997,9 +1021,11 @@ function renderStatusControl(input: {
       >
         {card.showsWoke
           ? m(msg({ context: "thread came back from snooze" })`Woke`)
-          : card.entry === undefined
-            ? input.timeLabel
-            : m(card.entry.label)}
+          : input.waitLabel !== null
+            ? input.waitLabel
+            : card.entry === undefined
+              ? input.timeLabel
+              : m(card.entry.label)}
       </Text>
       {card.showsTimer ? (
         <View layout={MARGIN_LEFT_4_LAYOUT}>
@@ -1104,6 +1130,7 @@ function defaultThreadCard(
             theme,
             m,
             onAcknowledgeWoke: live.onAcknowledgeWoke,
+            waitLabel: card.status === "waiting" ? (props.waitLabel ?? null) : null,
           })}
         </View>
       </View>
@@ -1269,6 +1296,8 @@ function ThreadListRowView(props: ThreadRowData) {
   const splitRole = useSplitRole();
   const { item, context } = props;
   const { thread, variant } = item.item;
+  // A watched pull request can hold the thread, so the row says what it waits for.
+  const waitLabel = useThreadWaitLabel(thread);
   const snoozedRow = item.item.snoozed;
   const project = context.project;
   const canOperate = context.canOperate;
@@ -1673,6 +1702,7 @@ function ThreadListRowView(props: ThreadRowData) {
           {threadCardLines(
             {
               thread,
+              waitLabel,
               wokeAt: item.item.wokeAt,
               pinned: item.item.pinned,
               hasQueuedMessages: item.hasQueuedMessages,
@@ -1695,6 +1725,7 @@ function ThreadListRowView(props: ThreadRowData) {
         (usesCustomLayout ? threadCardLines : defaultThreadCard)(
           {
             thread,
+            waitLabel,
             wokeAt: item.item.wokeAt,
             pinned: item.item.pinned,
             hasQueuedMessages: item.hasQueuedMessages,
@@ -1800,6 +1831,7 @@ function ThreadListRowView(props: ThreadRowData) {
             theme,
             m,
             onAcknowledgeWoke: live.onAcknowledgeWoke,
+            waitLabel: folderCard.status === "waiting" ? waitLabel : null,
           })
         ) : snoozedRow && item.snoozeWakeLabelText !== undefined ? (
           <View layout={SLIM_WAKE_LAYOUT}>

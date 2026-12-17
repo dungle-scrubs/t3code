@@ -1376,4 +1376,192 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
         );
       }),
   );
+
+  it.effect.each(["single", "rejected batch", "lost response"] as const)(
+    "records failed checks without duplicate notifications: %s",
+    (mode) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const name = mode.replaceAll(" ", "-");
+        const threadId = ThreadId.make(`pr-watch-evidence-${name}`);
+        const projectId = ProjectId.make(`${threadId}-project`);
+        yield* seedProject({
+          projectId,
+          title: "Watch evidence",
+          workspaceRoot: "/workspace/watch-evidence",
+          defaultModelSelection: null,
+          createdAt: "2026-10-01T00:00:00.000Z",
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}-create`),
+          threadId,
+          projectId,
+          title: "Watch evidence",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        const key = { host: "github.com", repository: "pingdotgg/t3code", number: 21 };
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make(`${threadId}-start`),
+          threadId,
+          ...key,
+          watching: true,
+          link: { url: "https://github.com/pingdotgg/t3code/pull/21", source: "agent" },
+        });
+        if (mode !== "single")
+          yield* orchestrator.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make(`${threadId}-second`),
+            threadId,
+            ...key,
+            number: 22,
+            watching: true,
+            link: { url: "https://github.com/pingdotgg/t3code/pull/22", source: "agent" },
+          });
+        let batchAttempts = 0;
+        let checks: PullRequestDetail["checks"] = [
+          { name: "lint", status: "pending", description: null, url: null, required: true },
+        ];
+        const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(
+          Effect.provideService(Orchestrator.OrchestratorV2, {
+            ...orchestrator,
+            dispatch: (command) => {
+              if (command.type !== "thread.pull-request-watch.sync" || !command.others?.length)
+                return orchestrator.dispatch(command);
+              batchAttempts++;
+              if (mode === "rejected batch")
+                return orchestrator.dispatch({ ...command, startedAt: "1999-01-01T00:00:00.000Z" });
+              return orchestrator.dispatch(command).pipe(
+                Effect.andThen(
+                  Effect.fail(
+                    new Orchestrator.OrchestratorDispatchError({
+                      commandId: command.commandId,
+                      commandType: command.type,
+                      cause: "lost response",
+                    }),
+                  ),
+                ),
+              );
+            },
+          }),
+          Effect.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              NodeCrypto.layer,
+              layerWatchSource({
+                detail: (ref) =>
+                  Effect.succeed({
+                    ...watchedPullRequestDetail({
+                      projectId,
+                      number: ref.number,
+                      at: "2026-10-02T12:00:00.000Z",
+                    }),
+                    checks,
+                  }),
+                activity: () =>
+                  Effect.succeed({
+                    comments: [],
+                    commentCount: 0,
+                    commentsTruncated: false,
+                    reviewThreads: [],
+                    commits: [],
+                  }),
+              }),
+            ),
+          ),
+        );
+        // The first read is the baseline, so the failure that follows is the news.
+        yield* reactor.sweep;
+        checks = [
+          { name: "lint", status: "failure", description: null, url: null, required: true },
+        ];
+        yield* reactor.sweep;
+
+        const watch = (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch;
+        assert.isDefined(watch?.wake);
+        assert.isDefined(watch?.wake?.key);
+        assert.isDefined(watch?.wake?.queuedAt);
+        assert.isDefined(watch?.lastCheckedAt);
+        assert.isDefined(watch?.lastChangedAt);
+        assert.deepEqual(watch?.checks, { total: 1, passed: 0, failed: 1, pending: 0 });
+
+        const { messages } = yield* orchestrator.getThreadRecords(threadId, ["messages"]);
+        const wake = messages.find((message) => message.notification != null);
+        assert.isDefined(wake);
+        assert.equal(batchAttempts, mode === "single" ? 0 : 1);
+        assert.equal(
+          messages.filter((message) => message.notification != null).length,
+          mode === "rejected batch" ? 2 : 1,
+        );
+        assert.isTrue(messages.some((message) => message.id === watch?.wake?.messageId));
+        yield* reactor.sweep;
+        const after = yield* orchestrator.getThreadRecords(threadId, ["messages"]);
+        assert.equal(after.messages.length, messages.length);
+        for (const number of mode === "single" ? [21] : [21, 22]) {
+          yield* orchestrator.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make(`${threadId}-stop-${number}`),
+            threadId,
+            ...key,
+            number,
+            watching: false,
+          });
+        }
+      }),
+  );
+
+  it.effect("an older read does not take the agent's news back", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { threadId, key, watch } = yield* createWatchedThread("wake-order");
+      const sync = (
+        name: string,
+        wake: { key: string; messageId: string; queuedAt: string; acknowledgedAt?: string },
+      ) =>
+        orchestrator.dispatch({
+          type: "thread.pull-request-watch.sync",
+          commandId: CommandId.make(`${threadId}-${name}`),
+          threadId,
+          ...key,
+          startedAt: watch.startedAt,
+          watch: { ...watch, wake },
+        });
+      const wakeOf = Effect.map(
+        orchestrator.getThreadShell(threadId),
+        (thread) => thread?.pullRequests?.[0]?.watch?.wake,
+      );
+
+      yield* sync("new", {
+        key: "new",
+        messageId: "m-new",
+        queuedAt: "2026-10-02T12:00:00.000Z",
+      });
+      yield* sync("old", {
+        key: "old",
+        messageId: "m-old",
+        queuedAt: "2026-10-02T11:00:00.000Z",
+      });
+      assert.equal((yield* wakeOf)?.key, "new");
+
+      yield* sync("taken", {
+        key: "new",
+        messageId: "m-new",
+        queuedAt: "2026-10-02T12:00:00.000Z",
+        acknowledgedAt: "2026-10-02T12:01:00.000Z",
+      });
+      yield* sync("repeat", {
+        key: "new",
+        messageId: "m-new",
+        queuedAt: "2026-10-02T12:00:00.000Z",
+      });
+      assert.equal((yield* wakeOf)?.acknowledgedAt, "2026-10-02T12:01:00.000Z");
+    }),
+  );
 });
