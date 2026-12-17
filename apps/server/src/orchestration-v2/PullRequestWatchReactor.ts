@@ -90,8 +90,6 @@ const CURSOR_FAILURE_LIMIT = 3;
 const GROUP_READS = 4;
 /** Without fingerprints, reread quiet PRs on snapshot changes or this interval to catch edits. */
 const QUIET_REREAD_MS = 10 * 60_000;
-/** How long a wake the agent never took up is kept before it is forgotten. */
-const WAKE_KEEP_MS = 6 * 60 * 60_000;
 /** Reread despite unchanged fingerprints; they miss review-thread comment edits. */
 const FINGERPRINT_REREAD_MS = 30 * 60_000;
 
@@ -161,20 +159,6 @@ interface Wake {
 /** A wake on its way to the agent, in the message it is delivered in. */
 interface DispatchedWake extends Wake {
   readonly messageId: MessageId;
-}
-
-/** A wake the watch queued, kept until the agent takes it up. */
-interface QueuedWake {
-  /** The unique id of this delivery, shared by every attempt of it. */
-  readonly key: string;
-  /** The message the wake was delivered in; the run that carries it took the wake up. */
-  readonly messageId: string;
-  readonly threadId: ThreadId;
-  readonly pullRequest: string;
-  readonly watchStartedAt: string;
-  readonly queuedAt: number;
-  /** The agent's run for this wake started. */
-  acknowledged: boolean;
 }
 
 /** A wake a pass holds back so each thread gets one for everything the pass found. */
@@ -329,17 +313,6 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
   const random = yield* SecureRandom.SecureRandom;
   const bootedAt = yield* Clock.currentTimeMillis;
   const lives = new Map<string, WatchLife>();
-  /** The wakes this server queued, and what became of them. */
-  const queuedWakes = new Map<string, QueuedWake>();
-  const queuedWakeKey = (threadId: ThreadId, pullRequest: string, startedAt: string) =>
-    `${threadId} ${pullRequest} ${startedAt}`;
-  /** Drops the wakes that are settled or too old to matter. */
-  const pruneWakes = (now: number) => {
-    for (const [key, entry] of queuedWakes) {
-      if (entry.acknowledged || now - entry.queuedAt > WAKE_KEEP_MS) queuedWakes.delete(key);
-    }
-  };
-
   const lifeOf = (target: WatchTarget): WatchLife => {
     const existing = lives.get(lifeKey(target));
     if (existing !== undefined) return existing;
@@ -462,28 +435,6 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       ...(wake === undefined ? {} : { wake }),
     });
   });
-
-  /**
-   * Keeps what became of a wake, so it can be taken up.
-   *
-   * The message is the evidence: the run that carries it is the agent taking the wake up.
-   */
-  const registerWake = (item: HeldWake, messageId: string): QueuedWake | null => {
-    const delivery = item.delivery;
-    if (delivery === undefined) return null;
-    const pullRequest = threadPullRequestKeyOf(item.target.link);
-    const entry: QueuedWake = {
-      key: delivery.key,
-      messageId,
-      threadId: item.target.thread.id,
-      pullRequest,
-      watchStartedAt: item.target.watch.startedAt,
-      queuedAt: Date.parse(delivery.queuedAt),
-      acknowledged: false,
-    };
-    queuedWakes.set(queuedWakeKey(entry.threadId, pullRequest, entry.watchStartedAt), entry);
-    return entry;
-  };
 
   const giveUp = (target: WatchTarget, cause: Cause.Cause<PullRequestService.PullRequestError>) => {
     const error = Option.getOrUndefined(Cause.findErrorOption(cause));
@@ -610,9 +561,6 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     yield* record(item.target, next ?? null, { ...item.wake, messageId }, endedWatch).pipe(
       Effect.tap(() => woke(item.target)),
       Effect.tap(() => (item.reason === undefined ? Effect.void : ended(item.target, item.reason))),
-      Effect.tap(() => Effect.sync(() => registerWake(item, messageId))),
-      // The run that carries the message may have started before the wake was registered.
-      Effect.tap(() => reconcileWakes(item.target.thread.id, messageId)),
       Effect.catchCause((cause) => {
         lastReads.delete(item.groupKey);
         // The wake never landed. The next pass reads the same news again and sends it then.
@@ -635,160 +583,111 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     const endedWatches = items.map((item) =>
       deliveredWatch(item.endedWatch, item.delivery, messageId),
     );
-    yield* engine.dispatch({
-      type: "thread.pull-request-watch.sync",
-      commandId: CommandId.make(`server:pr-watch:${first.target.thread.id}:${uuid}`),
-      threadId: first.target.thread.id,
-      ...identityOf(first.target.link),
-      startedAt: first.target.watch.startedAt,
-      watch: next[0] ?? null,
-      ...checksPendingBeforeOf(first.target),
-      ...(endedWatches[0] === undefined ? {} : { endedWatch: endedWatches[0] }),
-      others: items.slice(1).map((item, index) => ({
-        ...identityOf(item.target.link),
-        startedAt: item.target.watch.startedAt,
-        watch: next[index + 1] ?? null,
-        ...checksPendingBeforeOf(item.target),
-        ...(endedWatches[index + 1] === undefined ? {} : { endedWatch: endedWatches[index + 1] }),
-        ...(item.wake.includesRemarks === true ? { includesRemarks: true } : {}),
-      })),
-      wake: {
-        ...combinePullRequestWatchWakes([first.wake, ...rest.map((item) => item.wake)]),
-        ...(first.wake.includesRemarks === true ? { includesRemarks: true } : {}),
-        sections: items.map(({ wake }) => ({
-          text: wake.text,
-          outcome: wake.notification.outcome,
-          summary: wake.notification.summary,
+    const sent = yield* engine
+      .dispatch({
+        type: "thread.pull-request-watch.sync",
+        commandId: CommandId.make(`server:pr-watch:${first.target.thread.id}:${uuid}`),
+        threadId: first.target.thread.id,
+        ...identityOf(first.target.link),
+        startedAt: first.target.watch.startedAt,
+        watch: next[0] ?? null,
+        ...checksPendingBeforeOf(first.target),
+        ...(endedWatches[0] === undefined ? {} : { endedWatch: endedWatches[0] }),
+        others: items.slice(1).map((item, index) => ({
+          ...identityOf(item.target.link),
+          startedAt: item.target.watch.startedAt,
+          watch: next[index + 1] ?? null,
+          ...checksPendingBeforeOf(item.target),
+          ...(endedWatches[index + 1] === undefined ? {} : { endedWatch: endedWatches[index + 1] }),
+          ...(item.wake.includesRemarks === true ? { includesRemarks: true } : {}),
         })),
-        messageId,
-      },
-    });
+        wake: {
+          ...combinePullRequestWatchWakes([first.wake, ...rest.map((item) => item.wake)]),
+          ...(first.wake.includesRemarks === true ? { includesRemarks: true } : {}),
+          sections: items.map(({ wake }) => ({
+            text: wake.text,
+            outcome: wake.notification.outcome,
+            summary: wake.notification.summary,
+          })),
+          messageId,
+        },
+      })
+      .pipe(
+        Effect.as(true),
+        Effect.catch((error) =>
+          Effect.gen(function* () {
+            if (Orchestrator.watchSyncRejected(error)) {
+              yield* Effect.forEach(items, sendOne, { discard: true });
+            } else {
+              for (const item of items) lastReads.delete(item.groupKey);
+              yield* logFailure("pull request watch batch failed", {})(Cause.fail(error));
+            }
+            return false;
+          }),
+        ),
+      );
+    if (!sent) return;
     yield* Effect.forEach(
       items,
       (item) =>
         woke(item.target).pipe(
           Effect.andThen(item.reason === undefined ? Effect.void : ended(item.target, item.reason)),
-          Effect.andThen(Effect.sync(() => registerWake(item, messageId))),
         ),
       { discard: true },
     );
-    // The run that carries the message may have started before the wakes were registered.
-    yield* reconcileWakes(first.target.thread.id, messageId);
   });
 
-  /**
-   * Marks the wake the agent took up.
-   *
-   * The run carries the message the wake was delivered in, so only that run marks it. A run of
-   * another message, or one that started before the wake was sent, is not the agent picking the
-   * news up.
-   */
+  // The stored message ID survives restarts and long queue delays. Only a run
+  // for that exact message can acknowledge any of the watches in a batch.
   const acknowledgeWakes = Effect.fn("PullRequestWatchReactor.acknowledgeWakes")(function* (run: {
+    readonly id: string;
     readonly threadId: ThreadId;
     readonly userMessageId: string;
     readonly startedAt: DateTime.Utc | null;
   }) {
-    if (run.startedAt === null) return;
-    const startedAt = DateTime.toEpochMillis(run.startedAt);
-    const due = [...queuedWakes.values()].filter(
-      (entry) =>
-        entry.threadId === run.threadId &&
-        entry.messageId === run.userMessageId &&
-        !entry.acknowledged,
-    );
-    yield* Effect.forEach(due, (entry) => acknowledgeWake(entry, startedAt), { discard: true });
+    if (run.startedAt === null || !run.userMessageId.startsWith("message:pr-watch:")) return;
+    const threads = yield* projections.getThreadsWithPullRequests(run.threadId);
+    for (const thread of threads) {
+      if (thread.id !== run.threadId) continue;
+      for (const link of visibleThreadPullRequests(thread.pullRequests ?? [])) {
+        const watch = link.watch;
+        if (
+          !watch?.wake ||
+          watch.wake.messageId !== run.userMessageId ||
+          watch.wake.acknowledgedAt !== undefined
+        )
+          continue;
+        const uuid = yield* random.uuidV4();
+        yield* engine.dispatch({
+          type: "thread.pull-request-watch.acknowledge",
+          commandId: CommandId.make(`server:pr-watch-ack:${thread.id}:${uuid}`),
+          threadId: thread.id,
+          ...identityOf(link),
+          startedAt: watch.startedAt,
+          key: watch.wake.key,
+          acknowledgedAt: DateTime.formatIso(run.startedAt),
+          acknowledgedRunId: run.id,
+        });
+      }
+    }
   });
 
-  /**
-   * Marks a wake the agent already took up, found by the run that carries its message.
-   *
-   * A run can start before the wake is registered, so a wake looks for its own run when it is
-   * registered, and every wake the server knows about is checked again when it starts.
-   */
-  const reconcileWakes = Effect.fn("PullRequestWatchReactor.reconcileWakes")(function* (
-    threadId: ThreadId,
-    messageId: string,
-  ) {
-    const projection = yield* projections.getThreadProjection(threadId);
-    const run = projection.runs.find(
-      (candidate) => candidate.userMessageId === messageId && candidate.startedAt !== null,
-    );
-    if (run?.startedAt == null) return;
-    const startedAt = DateTime.toEpochMillis(run.startedAt);
-    const due = [...queuedWakes.values()].filter(
-      (entry) =>
-        entry.threadId === threadId && entry.messageId === messageId && !entry.acknowledged,
-    );
-    yield* Effect.forEach(due, (entry) => acknowledgeWake(entry, startedAt), { discard: true });
-  });
-
-  /**
-   * Marks the wakes a server that restarted left behind.
-   *
-   * The watch keeps the message its wake was delivered in, so the run that carries it is found
-   * again and the wake is marked as taken up.
-   */
   const reconcileRestartedWakes = Effect.fn("PullRequestWatchReactor.reconcileRestartedWakes")(
     function* () {
-      const threads = yield* projections.getThreadsWithPullRequests();
-      for (const thread of threads) {
-        const pending = visibleThreadPullRequests(thread.pullRequests ?? []).flatMap((link) => {
-          const wake = link.watch?.wake;
-          if (wake === undefined || wake.acknowledgedAt !== undefined) return [];
-          return [{ link, wake }];
-        });
-        if (pending.length === 0) continue;
+      for (const thread of yield* projections.getThreadsWithPullRequests()) {
+        const pending = new Set(
+          visibleThreadPullRequests(thread.pullRequests ?? []).flatMap(({ watch }) =>
+            watch?.wake && watch.wake.acknowledgedAt === undefined ? [watch.wake.messageId] : [],
+          ),
+        );
+        if (pending.size === 0) continue;
         const projection = yield* projections.getThreadProjection(thread.id);
-        for (const { link, wake } of pending) {
-          const run = projection.runs.find(
-            (candidate) =>
-              candidate.userMessageId === wake.messageId && candidate.startedAt !== null,
-          );
-          const entry = {
-            key: wake.key,
-            messageId: wake.messageId,
-            threadId: thread.id,
-            pullRequest: threadPullRequestKeyOf(link),
-            watchStartedAt: link.watch!.startedAt,
-            queuedAt: Date.parse(wake.queuedAt),
-            acknowledged: false,
-          };
-          queuedWakes.set(
-            queuedWakeKey(entry.threadId, entry.pullRequest, entry.watchStartedAt),
-            entry,
-          );
-          if (run?.startedAt != null)
-            yield* acknowledgeWake(entry, DateTime.toEpochMillis(run.startedAt));
+        for (const run of projection.runs) {
+          if (pending.has(run.userMessageId)) yield* acknowledgeWakes(run);
         }
       }
     },
   );
-
-  const acknowledgeWake = Effect.fn("PullRequestWatchReactor.acknowledgeWake")(function* (
-    entry: QueuedWake,
-    acknowledgedAt: number,
-  ) {
-    const threads = yield* projections.getThreadsWithPullRequests(entry.threadId);
-    const link = threads
-      .flatMap((thread) => visibleThreadPullRequests(thread.pullRequests ?? []))
-      .find(
-        (candidate) =>
-          threadPullRequestKeyOf(candidate) === entry.pullRequest &&
-          candidate.watch?.startedAt === entry.watchStartedAt,
-      );
-    if (link === undefined) return;
-    const uuid = yield* random.uuidV4();
-    yield* engine.dispatch({
-      type: "thread.pull-request-watch.acknowledge",
-      commandId: CommandId.make(`server:pr-watch-ack:${entry.threadId}:${uuid}`),
-      threadId: entry.threadId,
-      ...identityOf(link),
-      startedAt: entry.watchStartedAt,
-      key: entry.key,
-      acknowledgedAt: DateTime.formatIso(DateTime.makeUnsafe(acknowledgedAt)),
-    });
-    entry.acknowledged = true;
-  });
 
   const sendHeld = Effect.suspend(() => {
     const byThread = new Map<string, Array<HeldWake>>();
@@ -798,17 +697,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     held = [];
     return Effect.forEach(
       byThread.values(),
-      ([first, ...rest]) =>
-        rest.length === 0
-          ? sendOne(first!)
-          : // A watch that ended or moved during the pass fails the whole command; each then
-            // goes on its own, as the orchestrator decides for it alone.
-            sendTogether([first!, ...rest]).pipe(
-              Effect.catchCauseIf(
-                (cause) => !Cause.hasInterruptsOnly(cause),
-                () => Effect.forEach([first!, ...rest], sendOne, { discard: true }),
-              ),
-            ),
+      ([first, ...rest]) => (rest.length === 0 ? sendOne(first!) : sendTogether([first!, ...rest])),
       { discard: true },
     );
   });
@@ -1215,7 +1104,6 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       { concurrency: "unbounded", discard: true },
     );
     yield* sendHeld;
-    pruneWakes(yield* Clock.currentTimeMillis);
   }, passes.withPermit);
 
   const sweep = pass(undefined).pipe(

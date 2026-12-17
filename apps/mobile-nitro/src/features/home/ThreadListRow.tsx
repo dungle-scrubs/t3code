@@ -5,7 +5,6 @@ import {
   formatWorkingDurationLabel,
   resolveThreadWorkingStartedAt,
   threadRuntimeCanArchive,
-  threadRuntimeIsActive,
   workingDurationShownMs,
 } from "@t3tools/client-runtime/state/models";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
@@ -772,7 +771,7 @@ function useThreadWaitLabel(thread: EnvironmentThreadShell): string | null {
   const wait = resolveThreadWaitStatus({
     pullRequests: thread.pullRequests,
     now,
-    agentRunning: threadRuntimeIsActive(thread.runtime),
+    activeRunId: thread.runtime?.activeRunId,
   });
   return wait === null ? null : pullRequestWaitRowLabel(wait, m);
 }
@@ -928,7 +927,9 @@ export function threadCardLines(props: ThreadCardProps, theme: Theme, m: Message
             >
               {card.showsWoke
                 ? m(msg({ context: "thread came back from snooze" })`Woke`)
-                : m(card.entry!.label)}
+                : card.status === "waiting" && props.waitLabel
+                  ? props.waitLabel
+                  : m(card.entry!.label)}
             </Text>
             {card.showsTimer ? (
               <View layout={MARGIN_LEFT_4_LAYOUT}>
@@ -1701,6 +1702,7 @@ function ThreadListRowView(props: ThreadRowData) {
           {threadCardLines(
             {
               thread,
+              waitLabel,
               wokeAt: item.item.wokeAt,
               pinned: item.item.pinned,
               hasQueuedMessages: item.hasQueuedMessages,
@@ -1723,6 +1725,7 @@ function ThreadListRowView(props: ThreadRowData) {
         (usesCustomLayout ? threadCardLines : defaultThreadCard)(
           {
             thread,
+            waitLabel,
             wokeAt: item.item.wokeAt,
             pinned: item.item.pinned,
             hasQueuedMessages: item.hasQueuedMessages,

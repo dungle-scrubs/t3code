@@ -28,7 +28,6 @@ import { type EnvironmentThreadSearchMatch } from "@t3tools/client-runtime/state
 import {
   formatWorkingDurationLabel,
   resolveThreadProviderStack,
-  threadRuntimeIsActive,
   workingDurationShownMs,
 } from "@t3tools/client-runtime/state/models";
 import { resolveThreadWaitStatus } from "@t3tools/client-runtime/state/thread-wait-status";
@@ -916,7 +915,7 @@ function SidebarThreadWaitLabel({
   const wait = resolveThreadWaitStatus({
     pullRequests: thread.pullRequests,
     now: Date.parse(`${nowMinute}:00.000Z`),
-    agentRunning: threadRuntimeIsActive(thread.runtime),
+    activeRunId: thread.runtime?.activeRunId,
   });
   return <>{wait === null ? fallback : pullRequestWaitRowLabel(wait, messages)}</>;
 }

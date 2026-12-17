@@ -1,5 +1,4 @@
 import { pullRequestAuthorPriority } from "@t3tools/client-runtime/thread-pull-requests";
-import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
 import { useAtomValue } from "@effect/atom-react";
 import type {
   EnvironmentId,
@@ -84,7 +83,7 @@ function WatchedPullRequest({
   link,
   reference,
   pr,
-  agentRunning,
+  activeRunId,
   showRepository,
   onOpen,
 }: {
@@ -92,7 +91,7 @@ function WatchedPullRequest({
   link: ThreadPullRequestLink;
   reference: PullRequestRef | null;
   pr: ReturnType<typeof watchDetails>;
-  agentRunning: boolean;
+  activeRunId: string | null | undefined;
   showRepository: boolean;
   onOpen: (event: MouseEvent<HTMLElement>) => void;
 }) {
@@ -180,7 +179,7 @@ function WatchedPullRequest({
         ) : null}
       </div>
       {link.watch === undefined ? null : (
-        <WatchedPullRequestWait watch={link.watch} agentRunning={agentRunning} />
+        <WatchedPullRequestWait watch={link.watch} activeRunId={activeRunId} />
       )}
     </>
   );
@@ -189,15 +188,15 @@ function WatchedPullRequest({
 /** Who acts next on the watch, and the evidence behind it. */
 function WatchedPullRequestWait({
   watch,
-  agentRunning,
+  activeRunId,
 }: {
   watch: ThreadPullRequestWatch;
-  agentRunning: boolean;
+  activeRunId: string | null | undefined;
 }) {
-  const gt = useGT();
+  const gt = useMessages();
   const nowMinute = useNowMinute();
   const now = Date.parse(`${nowMinute}:00.000Z`);
-  const status = resolvePullRequestWaitStatus({ watch, now, agentRunning });
+  const status = resolvePullRequestWaitStatus({ watch, now, activeRunId });
   const evidence = pullRequestWaitEvidence(
     status,
     { formatAge: (at) => formatRelativeTimeLabel(at, now, gt) },
@@ -290,7 +289,7 @@ export function WatchedPullRequests({
             link={link}
             reference={reference}
             pr={pr}
-            agentRunning={threadRuntimeIsActive(thread?.runtime)}
+            activeRunId={thread?.runtime?.activeRunId}
             showRepository={showRepository}
             onOpen={(event) => {
               if (openLink(event, link.url)) onClose();

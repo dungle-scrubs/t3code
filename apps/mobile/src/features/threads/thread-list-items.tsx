@@ -30,7 +30,6 @@ import type { EnvironmentThreadSearchMatch } from "@t3tools/client-runtime/state
 import {
   formatWorkingDurationLabel,
   resolveThreadWorkingStartedAt,
-  threadRuntimeIsActive,
   workingDurationShownMs,
 } from "@t3tools/client-runtime/state/models";
 import {
@@ -313,7 +312,7 @@ function useThreadWaitLabel(thread: EnvironmentThreadShell): string | null {
   const wait = resolveThreadWaitStatus({
     pullRequests: thread.pullRequests,
     now,
-    agentRunning: threadRuntimeIsActive(thread.runtime),
+    activeRunId: thread.runtime?.activeRunId,
   });
   return wait === null ? null : pullRequestWaitRowLabel(wait, m);
 }

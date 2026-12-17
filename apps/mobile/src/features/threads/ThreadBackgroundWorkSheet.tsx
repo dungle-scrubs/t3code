@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { secondTick } from "@t3tools/client-runtime/clock";
+import { useVisibleMinuteClock } from "./use-visible-second-clock";
 import { subagentCardDetail } from "@t3tools/client-runtime/state/subagent-display";
 import { presentPendingBackgroundWork } from "@t3tools/client-runtime/state/thread-execution";
 import {
@@ -368,7 +368,7 @@ function WatchRow({
   const gt = useGT();
   const pr = link.snapshot;
   const state = pr ? pullRequestStatus(pr, m) : null;
-  const now = secondTick.getSnapshot();
+  const now = useVisibleMinuteClock();
   const wait =
     link.watch === undefined ? null : resolvePullRequestWaitStatus({ watch: link.watch, now });
   const waitEvidence =

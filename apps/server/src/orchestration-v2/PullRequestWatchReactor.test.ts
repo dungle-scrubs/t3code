@@ -1377,90 +1377,144 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
       }),
   );
 
-  it.effect("a failed check queues a wake and records the evidence behind it", () =>
-    Effect.gen(function* () {
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const threadId = ThreadId.make("pr-watch-evidence");
-      const projectId = ProjectId.make("pr-watch-evidence-project");
-      yield* seedProject({
-        projectId,
-        title: "Watch evidence",
-        workspaceRoot: "/workspace/watch-evidence",
-        defaultModelSelection: null,
-        createdAt: "2026-10-01T00:00:00.000Z",
-      });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("pr-watch-evidence-create"),
-        threadId,
-        projectId,
-        title: "Watch evidence",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
-      const key = { host: "github.com", repository: "pingdotgg/t3code", number: 21 };
-      yield* orchestrator.dispatch({
-        type: "thread.pull-request.watch",
-        commandId: CommandId.make("pr-watch-evidence-start"),
-        threadId,
-        ...key,
-        watching: true,
-        link: { url: "https://github.com/pingdotgg/t3code/pull/21", source: "agent" },
-      });
-      let checks: PullRequestDetail["checks"] = [
-        { name: "lint", status: "pending", description: null, url: null, required: true },
-      ];
-      const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            NodeServices.layer,
-            NodeCrypto.layer,
-            layerWatchSource({
-              detail: () =>
-                Effect.succeed({
-                  ...watchedPullRequestDetail({
-                    projectId,
-                    number: key.number,
-                    at: "2026-10-02T12:00:00.000Z",
+  it.effect.each(["single", "rejected batch", "lost response"] as const)(
+    "records failed checks without duplicate notifications: %s",
+    (mode) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const name = mode.replaceAll(" ", "-");
+        const threadId = ThreadId.make(`pr-watch-evidence-${name}`);
+        const projectId = ProjectId.make(`${threadId}-project`);
+        yield* seedProject({
+          projectId,
+          title: "Watch evidence",
+          workspaceRoot: "/workspace/watch-evidence",
+          defaultModelSelection: null,
+          createdAt: "2026-10-01T00:00:00.000Z",
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}-create`),
+          threadId,
+          projectId,
+          title: "Watch evidence",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        const key = { host: "github.com", repository: "pingdotgg/t3code", number: 21 };
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make(`${threadId}-start`),
+          threadId,
+          ...key,
+          watching: true,
+          link: { url: "https://github.com/pingdotgg/t3code/pull/21", source: "agent" },
+        });
+        if (mode !== "single")
+          yield* orchestrator.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make(`${threadId}-second`),
+            threadId,
+            ...key,
+            number: 22,
+            watching: true,
+            link: { url: "https://github.com/pingdotgg/t3code/pull/22", source: "agent" },
+          });
+        let batchAttempts = 0;
+        let checks: PullRequestDetail["checks"] = [
+          { name: "lint", status: "pending", description: null, url: null, required: true },
+        ];
+        const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(
+          Effect.provideService(Orchestrator.OrchestratorV2, {
+            ...orchestrator,
+            dispatch: (command) => {
+              if (command.type !== "thread.pull-request-watch.sync" || !command.others?.length)
+                return orchestrator.dispatch(command);
+              batchAttempts++;
+              if (mode === "rejected batch")
+                return orchestrator.dispatch({ ...command, startedAt: "1999-01-01T00:00:00.000Z" });
+              return orchestrator.dispatch(command).pipe(
+                Effect.andThen(
+                  Effect.fail(
+                    new Orchestrator.OrchestratorDispatchError({
+                      commandId: command.commandId,
+                      commandType: command.type,
+                      cause: "lost response",
+                    }),
+                  ),
+                ),
+              );
+            },
+          }),
+          Effect.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              NodeCrypto.layer,
+              layerWatchSource({
+                detail: (ref) =>
+                  Effect.succeed({
+                    ...watchedPullRequestDetail({
+                      projectId,
+                      number: ref.number,
+                      at: "2026-10-02T12:00:00.000Z",
+                    }),
+                    checks,
                   }),
-                  checks,
-                }),
-              activity: () =>
-                Effect.succeed({
-                  comments: [],
-                  commentCount: 0,
-                  commentsTruncated: false,
-                  reviewThreads: [],
-                  commits: [],
-                }),
-            }),
+                activity: () =>
+                  Effect.succeed({
+                    comments: [],
+                    commentCount: 0,
+                    commentsTruncated: false,
+                    reviewThreads: [],
+                    commits: [],
+                  }),
+              }),
+            ),
           ),
-        ),
-      );
-      // The first read is the baseline, so the failure that follows is the news.
-      yield* reactor.sweep;
-      checks = [{ name: "lint", status: "failure", description: null, url: null, required: true }];
-      yield* reactor.sweep;
+        );
+        // The first read is the baseline, so the failure that follows is the news.
+        yield* reactor.sweep;
+        checks = [
+          { name: "lint", status: "failure", description: null, url: null, required: true },
+        ];
+        yield* reactor.sweep;
 
-      const watch = (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch;
-      assert.isDefined(watch?.wake);
-      assert.isDefined(watch?.wake?.key);
-      assert.isDefined(watch?.wake?.queuedAt);
-      assert.isDefined(watch?.lastCheckedAt);
-      assert.isDefined(watch?.lastChangedAt);
-      assert.deepEqual(watch?.checks, { total: 1, passed: 0, failed: 1, pending: 0 });
+        const watch = (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch;
+        assert.isDefined(watch?.wake);
+        assert.isDefined(watch?.wake?.key);
+        assert.isDefined(watch?.wake?.queuedAt);
+        assert.isDefined(watch?.lastCheckedAt);
+        assert.isDefined(watch?.lastChangedAt);
+        assert.deepEqual(watch?.checks, { total: 1, passed: 0, failed: 1, pending: 0 });
 
-      const { messages } = yield* orchestrator.getThreadRecords(threadId, ["messages"]);
-      const wake = messages.find((message) => message.notification != null);
-      assert.isDefined(wake);
-      // The wake is delivered in a message named by the wake, so a retry is the same message.
-      assert.include(wake!.id, watch!.wake!.key.replace(/[^A-Za-z0-9._-]+/g, "-"));
-    }),
+        const { messages } = yield* orchestrator.getThreadRecords(threadId, ["messages"]);
+        const wake = messages.find((message) => message.notification != null);
+        assert.isDefined(wake);
+        assert.equal(batchAttempts, mode === "single" ? 0 : 1);
+        assert.equal(
+          messages.filter((message) => message.notification != null).length,
+          mode === "rejected batch" ? 2 : 1,
+        );
+        assert.isTrue(messages.some((message) => message.id === watch?.wake?.messageId));
+        yield* reactor.sweep;
+        const after = yield* orchestrator.getThreadRecords(threadId, ["messages"]);
+        assert.equal(after.messages.length, messages.length);
+        for (const number of mode === "single" ? [21] : [21, 22]) {
+          yield* orchestrator.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make(`${threadId}-stop-${number}`),
+            threadId,
+            ...key,
+            number,
+            watching: false,
+          });
+        }
+      }),
   );
 
   it.effect("an older read does not take the agent's news back", () =>

@@ -106,7 +106,7 @@ export const ThreadPullRequestWatchWake = Schema.Struct({
   /** The message the wake was delivered in. */
   messageId: TrimmedNonEmptyString,
   queuedAt: IsoDateTime,
-  /** When the agent's run for this wake started. */
+  acknowledgedRunId: Schema.optional(TrimmedNonEmptyString),
   acknowledgedAt: Schema.optional(IsoDateTime),
 });
 export type ThreadPullRequestWatchWake = typeof ThreadPullRequestWatchWake.Type;

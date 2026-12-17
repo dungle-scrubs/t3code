@@ -71,6 +71,7 @@ export function pullRequestWatchWakeEqual(
     left.key === right.key &&
     left.messageId === right.messageId &&
     left.queuedAt === right.queuedAt &&
+    left.acknowledgedRunId === right.acknowledgedRunId &&
     left.acknowledgedAt === right.acknowledgedAt
   );
 }

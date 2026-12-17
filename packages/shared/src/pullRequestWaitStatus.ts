@@ -109,7 +109,7 @@ export function resolvePullRequestWaitStatus(input: {
    * arrives, so the thread goes back to waiting on the pull request itself. A caller that does
    * not know leaves it out, and the watch then never claims the agent is at work.
    */
-  readonly agentRunning?: boolean | undefined;
+  readonly activeRunId?: string | null | undefined;
 }): PullRequestWaitStatus {
   const { watch } = input;
   const staleMs = input.staleMs ?? PULL_REQUEST_WAIT_STALE_MS;
@@ -147,7 +147,12 @@ export function resolvePullRequestWaitStatus(input: {
     return status("working", "t3", delayed ? "wake-delayed" : "wake-queued");
   }
   // The agent took the wake up and is still at it, so it is the one working now.
-  if (wake !== undefined && acknowledgedAt !== null && input.agentRunning === true) {
+  if (
+    wake !== undefined &&
+    acknowledgedAt !== null &&
+    input.activeRunId != null &&
+    input.activeRunId === wake.acknowledgedRunId
+  ) {
     return status("working", "agent", "agent-running");
   }
   // Without a fresh host read the watch cannot say who acts next, so T3 has to look again.

@@ -276,6 +276,9 @@ function formatQuestionReplyText(
   return (typeof answer === "string" ? resolve(answer) : answer.map(resolve).join(", ")).trim();
 }
 
+const WATCH_SYNC_REJECTED =
+  "The pull request watch ended, its thread settled or a push replaced its head while it was read.";
+
 export class OrchestratorDispatchError extends Schema.TaggedError<OrchestratorDispatchError>()(
   "OrchestratorDispatchError",
   {
@@ -406,6 +409,12 @@ export class OrchestratorSteerBlockedByQuestionError extends Schema.TaggedError<
 }
 
 const isOrchestratorDispatchError = Schema.is(OrchestratorDispatchError);
+
+export function watchSyncRejected(error: unknown): boolean {
+  let cause = error;
+  while (isOrchestratorDispatchError(cause)) cause = cause.cause;
+  return cause === WATCH_SYNC_REJECTED;
+}
 
 /** The ceiling refusal under however many dispatch errors wrapped it on the way out. */
 function runtimePolicyCeilingCause(error: unknown) {
@@ -1073,7 +1082,11 @@ function withNewerWake(
   if (current.key === incoming.key) {
     return current.acknowledgedAt === undefined
       ? incoming
-      : { ...incoming, acknowledgedAt: current.acknowledgedAt };
+      : {
+          ...incoming,
+          acknowledgedAt: current.acknowledgedAt,
+          acknowledgedRunId: current.acknowledgedRunId,
+        };
   }
   return Date.parse(current.queuedAt) > Date.parse(incoming.queuedAt) ? current : incoming;
 }
@@ -4848,8 +4861,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause:
-            "The pull request watch ended, its thread settled or a push replaced its head while it was read.",
+          cause: WATCH_SYNC_REJECTED,
         });
       }
       for (const { entry } of entries) {
@@ -6195,7 +6207,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ...link,
               watch: {
                 ...watch,
-                wake: { ...watch.wake, acknowledgedAt: command.acknowledgedAt },
+                wake: {
+                  ...watch.wake,
+                  acknowledgedAt: command.acknowledgedAt,
+                  acknowledgedRunId: command.acknowledgedRunId,
+                },
               },
             };
           });

@@ -4232,6 +4232,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     startedAt: IsoDateTime,
     /** The wake this acknowledgement is about; another wake is left alone. */
     key: TrimmedNonEmptyString,
+    acknowledgedRunId: Schema.optional(TrimmedNonEmptyString),
     acknowledgedAt: IsoDateTime,
   }),
   /**

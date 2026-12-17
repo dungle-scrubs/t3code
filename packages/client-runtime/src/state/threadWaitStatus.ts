@@ -25,7 +25,7 @@ export function resolveThreadWaitStatus(input: {
   readonly pullRequests: ReadonlyArray<ThreadPullRequestLink> | undefined;
   readonly now: number;
   /** Whether the thread's agent is running right now. */
-  readonly agentRunning?: boolean | undefined;
+  readonly activeRunId?: string | null | undefined;
 }): ThreadWaitStatus | null {
   const links = visibleThreadPullRequests(input.pullRequests ?? []);
   let best: ThreadWaitStatus | null = null;
@@ -36,7 +36,7 @@ export function resolveThreadWaitStatus(input: {
     const status = resolvePullRequestWaitStatus({
       watch,
       now: input.now,
-      agentRunning: input.agentRunning,
+      activeRunId: input.activeRunId,
     });
     // A watch with nothing pending is not a wait, so it never shows.
     if (status.group === "idle") continue;

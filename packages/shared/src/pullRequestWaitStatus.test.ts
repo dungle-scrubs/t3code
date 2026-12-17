@@ -28,11 +28,11 @@ const watch = (overrides: Partial<WatchFacts> = {}): WatchFacts => ({
   ...overrides,
 });
 
-const status = (overrides: Partial<WatchFacts>, now = NOW, agentRunning?: boolean) =>
+const status = (overrides: Partial<WatchFacts>, now = NOW, activeRunId?: string | null) =>
   resolvePullRequestWaitStatus({
     watch: watch(overrides),
     now,
-    ...(agentRunning === undefined ? {} : { agentRunning }),
+    ...(activeRunId === undefined ? {} : { activeRunId }),
   });
 
 describe("resolvePullRequestWaitStatus", () => {
@@ -82,14 +82,33 @@ describe("resolvePullRequestWaitStatus", () => {
           key: "k1",
           messageId: "m1",
           queuedAt: iso(NOW - 60_000),
+          acknowledgedRunId: "run1",
           acknowledgedAt: iso(NOW - 30_000),
         },
       },
       NOW,
-      true,
+      "run1",
     );
     expect(taken.actor).toBe("agent");
     expect(taken.reason).toBe("agent-running");
+  });
+
+  it("does not attribute another turn to a previous wake", () => {
+    expect(
+      status(
+        {
+          wake: {
+            key: "k",
+            messageId: "m",
+            queuedAt: iso(NOW),
+            acknowledgedRunId: "run1",
+            acknowledgedAt: iso(NOW),
+          },
+        },
+        NOW,
+        "run2",
+      ).reason,
+    ).not.toBe("agent-running");
   });
 
   it("never says the agent is at work when that is not known", () => {
@@ -98,6 +117,7 @@ describe("resolvePullRequestWaitStatus", () => {
         key: "k1",
         messageId: "m1",
         queuedAt: iso(NOW - 60_000),
+        acknowledgedRunId: "run1",
         acknowledgedAt: iso(NOW - 30_000),
       },
     });
@@ -111,12 +131,13 @@ describe("resolvePullRequestWaitStatus", () => {
           key: "k1",
           messageId: "m1",
           queuedAt: iso(NOW - 60_000),
+          acknowledgedRunId: "run1",
           acknowledgedAt: iso(NOW - 30_000),
         },
         checksPending: true,
       },
       NOW,
-      false,
+      null,
     );
     expect(taken.actor).toBe("ci");
     expect(taken.reason).toBe("checks-running");
@@ -183,9 +204,17 @@ describe("resolvePullRequestWaitStatus", () => {
 describe("pullRequestWaitPriority", () => {
   it("puts the agent's own work first and the external pulls last", () => {
     const agent = status(
-      { wake: { key: "k1", messageId: "m1", queuedAt: iso(NOW), acknowledgedAt: iso(NOW) } },
+      {
+        wake: {
+          key: "k1",
+          messageId: "m1",
+          queuedAt: iso(NOW),
+          acknowledgedRunId: "run1",
+          acknowledgedAt: iso(NOW),
+        },
+      },
       NOW,
-      true,
+      "run1",
     );
     const queued = status({ wake: { key: "k2", messageId: "m2", queuedAt: iso(NOW) } });
     const review = status({ review: { decision: "review-required", requested: 1 } });
