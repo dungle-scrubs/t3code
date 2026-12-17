@@ -862,13 +862,13 @@ describe("sidebar thread card layout", () => {
   const RUNNING_TERMINALS = ["term-1"];
   // Heights per thread state, in the order above, including the li's py-0.5.
   it.each([
-    { name: "default", layout: {}, heights: [82, 82, 82, 82, 82] },
+    { name: "default", layout: {}, heights: [82, 82, 82, 82, 64] },
     // Heights are measured back at the 16px default, so the card must scale with its contents.
     {
       name: "default, 20px interface font",
       layout: {},
       fontSize: 20,
-      heights: [82, 82, 82, 82, 82],
+      heights: [82, 82, 82, 82, 64],
     },
     {
       name: "everything on one line",
@@ -1250,6 +1250,101 @@ describe("sidebar thread card layout", () => {
       await userEvent.hover(card);
       expect(overflowingParts(card), `${state} hovered`).toEqual([]);
     }
+  });
+
+  it("keeps pinned completions on top and returns a read completion to the main list", async () => {
+    await using _viewport = await useDesktopViewport();
+    using stack = new DisposableStack();
+    const previous = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previous));
+    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    stack.defer(() => style.remove());
+    const proj = project("Partners");
+    const before = "2026-01-01T00:00:00.000Z";
+    const after = "2026-01-01T00:05:00.000Z";
+    const completed = {
+      lastVisitedAt: before,
+      latestRun: {
+        runId: RunId.make("finished"),
+        status: "completed" as const,
+        requestedAt: before,
+        startedAt: before,
+        completedAt: after,
+        assistantMessageId: null,
+      },
+    };
+    const waiting = { ...threadShell(proj.id, 4), title: "Review the release notes", ...completed };
+    const running = {
+      runtime: {
+        status: "running" as const,
+        activeRunId: null,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        lastError: null,
+        updatedAt: before,
+      },
+    };
+    const rows = [
+      {
+        ...threadShell(proj.id, 1),
+        title: "Product decisions and next steps",
+        pinnedAt: before,
+        ...running,
+      },
+      { ...threadShell(proj.id, 2), title: "Graybox test chat", pinnedAt: before, ...completed },
+      { ...threadShell(proj.id, 3), title: "Sidebar layout", pinnedAt: before },
+      { ...threadShell(proj.id, 5), title: "Inventory", ...running },
+      { ...threadShell(proj.id, 6), title: "eCommerce migration" },
+    ];
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([...rows, waiting]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: null,
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn(),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+    const view = () => (
+      <SidebarProvider>
+        <div className="flex w-80 min-w-0 flex-col overflow-hidden">
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </div>
+      </SidebarProvider>
+    );
+    await using screen = await render(view());
+    const ready = screen.getByRole("button", { name: /^Ready\s*1$/ });
+    const working = screen.getByRole("button", { name: /^Working\s*1$/ });
+    await expect.element(ready).toBeVisible();
+    expect(ready.element().getBoundingClientRect().top).toBeLessThan(
+      working.element().getBoundingClientRect().top,
+    );
+    expect(screen.container.querySelectorAll('[data-sidebar-section="pinned"]')).toHaveLength(3);
+    expect(screen.getByTestId("sidebar-pinned-header").element().textContent).toMatch(/Pinned\s*3/);
+    expect(screen.container.querySelector('[data-thread-item$="thread-2"]')?.textContent).toContain(
+      "Ready",
+    );
+    if (ready.element().getAttribute("aria-expanded") === "true") await userEvent.click(ready);
+    await expect.element(screen.getByText(waiting.title)).not.toBeInTheDocument();
+    await userEvent.click(ready);
+    await expect.element(screen.getByText(waiting.title)).toBeVisible();
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      ...rows,
+      { ...waiting, lastVisitedAt: after },
+    ]);
+    await screen.rerender(view());
+    await expect.element(ready).not.toBeInTheDocument();
+    expect(
+      screen.container
+        .querySelector('[data-thread-item$="thread-4"]')
+        ?.getAttribute("data-sidebar-section"),
+    ).toBe("active");
   });
 
   it("shows live progress, both watched PRs and the next retry in narrow Working rows", async () => {

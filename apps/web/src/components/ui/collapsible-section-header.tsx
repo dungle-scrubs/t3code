@@ -18,6 +18,12 @@ const tones = {
     surface: "",
   },
   accent: { label: "text-primary", icon: "", line: "bg-primary/50", surface: "" },
+  ready: {
+    label: "text-sidebar-foreground",
+    icon: "text-ready-foreground",
+    line: "bg-ready-foreground/40",
+    surface: "bg-ready-foreground/15",
+  },
   info: {
     label: "text-sidebar-foreground",
     icon: "text-info-foreground",

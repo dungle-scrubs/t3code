@@ -26,7 +26,8 @@ type Row = Exclude<SidebarListItem, { kind: "marker" }>;
 type Layout = Parameters<SortingStrategy>[0];
 const isShelfHeader = (item: SidebarListItem | undefined) =>
   item?.kind === "marker" &&
-  (item.marker === "working-header" ||
+  (item.marker === "ready-header" ||
+    item.marker === "working-header" ||
     item.marker === "snoozed-header" ||
     item.marker === "settled-header");
 
@@ -185,6 +186,7 @@ export function createSidebarSortingStrategy(input: {
   settledVisibleCount?: number;
   routeThreadKey?: string | null;
   snoozedThreadCount?: number;
+  compactPins?: boolean;
   cardHeight?: number;
   slimHeight?: number;
 }): SortingStrategy {
@@ -211,10 +213,12 @@ export function createSidebarSortingStrategy(input: {
     const groups: Record<SidebarSection, Row[]> = {
       pinned: [],
       active: [],
+      ready: [],
       working: [],
       snoozed: [],
       settled: [],
     };
+    let pinHeight: number | undefined;
     let cardHeight = input.cardHeight;
     let slimHeight = input.slimHeight;
     let headerScale: number | undefined;
@@ -229,7 +233,13 @@ export function createSidebarSortingStrategy(input: {
       if (item.kind === "thread" && item.hidden) continue;
       // Rows under a group heading have their own height.
       if (item.kind === "thread" && item.group === undefined) {
-        if (item.section === "pinned" || item.section === "active" || item.section === "working")
+        if (input.compactPins && item.section === "pinned") pinHeight ??= rects[index]?.height;
+        else if (
+          item.section === "pinned" ||
+          item.section === "active" ||
+          item.section === "ready" ||
+          item.section === "working"
+        )
           cardHeight ??= rects[index]?.height;
         else slimHeight ??= rects[index]?.height;
       }
@@ -252,6 +262,7 @@ export function createSidebarSortingStrategy(input: {
     const scale =
       slimHeight !== undefined ? slimHeight / 36 : (headerScale ?? (cardHeight ?? 82) / 82);
     cardHeight ??= 82 * scale;
+    pinHeight ??= input.compactPins ? 64 * scale : cardHeight;
     slimHeight ??= 36 * scale;
     const group = groups[target.section];
     const order = target.section === "settled" ? input.settledOrder : target.rows;
@@ -296,9 +307,12 @@ export function createSidebarSortingStrategy(input: {
     projected.push(...groups.pinned);
     marker("pinned-divider");
     section("active");
-    if (items.some((item) => item.kind === "marker" && item.marker === "working-header")) {
-      marker("working-header");
-      projected.push(...groups.working);
+    for (const shelf of ["ready", "working"] as const) {
+      const header = `${shelf}-header` as const;
+      if (items.some((item) => item.kind === "marker" && item.marker === header)) {
+        marker(header);
+        projected.push(...groups[shelf]);
+      }
     }
     if (
       groups.snoozed.length > 0 ||
@@ -314,11 +328,13 @@ export function createSidebarSortingStrategy(input: {
       const index = indices.get(sidebarListItemId(item));
       const rect = index === undefined ? undefined : rects[index];
       const fallback =
-        item.kind === "thread" &&
-        item.group === undefined &&
-        (item.section === "pinned" || item.section === "active" || item.section === "working")
-          ? cardHeight
-          : slimHeight;
+        item.kind === "thread" && item.group === undefined && item.section === "pinned"
+          ? pinHeight
+          : item.kind === "thread" &&
+              item.group === undefined &&
+              (item.section === "active" || item.section === "ready" || item.section === "working")
+            ? cardHeight
+            : slimHeight;
       const moved =
         item.kind === "thread" && item.key === active.key && active.section !== item.section;
       if (

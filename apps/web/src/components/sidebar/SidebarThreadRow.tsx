@@ -627,13 +627,22 @@ export const SIDEBAR_SORTABLE_DRAG_DISABLED = { draggable: true } as const;
 // A rail down the start edge of a shelf's rows, in its header's hue, so a row deep in a long
 // shelf still shows which shelf it is in.
 const shelfRailClassName = {
+  ready: "before:bg-ready-foreground/55",
   working: "before:bg-info-foreground/45",
   snoozed: "before:bg-snoozed-foreground/45",
   settled: "before:bg-success-foreground/45",
 } as const;
 
 function shelfRail(section: SidebarSection | undefined) {
-  if (section !== "working" && section !== "snoozed" && section !== "settled") return null;
+  if (section === "pinned")
+    return "bg-pinned/10 has-[+li[data-testid=sidebar-pinned-divider]]:rounded-b-lg";
+  if (
+    section !== "ready" &&
+    section !== "working" &&
+    section !== "snoozed" &&
+    section !== "settled"
+  )
+    return null;
   return cn(
     // Isolated so the rail can sit above the row surface without rising over sticky sidebar chrome.
     "relative isolate before:pointer-events-none before:absolute before:z-20 before:inset-y-0.5 before:start-0.5 before:w-0.5 before:rounded-full",
@@ -1166,13 +1175,20 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     ? resolveThreadCurrentPullRequestLink(thread.pullRequests)
     : null;
 
-  // A watched pull request can hold the thread, so the row says what it waits for.
-  const { isUnread, status, isWoke, topStatus } = resolveSidebarThreadStatus(
-    thread,
-    lastVisitedAt,
-    props.wokeAt,
-    gt,
-  );
+  const {
+    isUnread,
+    status,
+    isWoke,
+    topStatus: originalStatus,
+  } = resolveSidebarThreadStatus(thread, lastVisitedAt, props.wokeAt, gt);
+  const topStatus =
+    originalStatus?.icon === "done" && (props.section === "ready" || props.section === "pinned")
+      ? {
+          ...originalStatus,
+          label: gt({ context: "sidebar section for unread completions" })`Ready`,
+          className: "text-ready-foreground",
+        }
+      : originalStatus;
   const activity = sidebarBackgroundActivity(
     status,
     thread.pendingBackgroundTasks,
@@ -1618,7 +1634,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             type="button"
             aria-label={gt`Unpin thread`}
             onClick={handleUnpinClick}
-            className="group/unpin inline-flex cursor-pointer items-center rounded-sm text-muted-foreground/65 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            className="group/unpin inline-flex opacity-0 group-any-hover/sidebar-row:opacity-100 focus-visible:opacity-100 cursor-pointer items-center rounded-sm text-muted-foreground/65 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           />
         }
         label={

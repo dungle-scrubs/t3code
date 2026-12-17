@@ -33,6 +33,7 @@ function layout(
   over: string,
   scale = 1,
   cardHeight = 82,
+  pinHeight = cardHeight,
 ) {
   let top = 100;
   const rects = items.map((item) => {
@@ -43,7 +44,8 @@ function layout(
       item.kind === "group" || (item.kind === "thread" && item.group !== undefined)
         ? 36 * scale
         : item.kind === "thread"
-          ? (item.section === "pinned" || item.section === "active" ? cardHeight : 36) * scale
+          ? (item.section === "pinned" ? pinHeight : item.section === "active" ? cardHeight : 36) *
+            scale
           : boundary
             ? 24 * scale
             : (item.marker.endsWith("placeholder") ? 0 : 32) * scale;
@@ -296,6 +298,25 @@ describe("sidebar drag projection", () => {
     settledHeader,
     thread("s1", "settled"),
   ];
+
+  it("reserves a full active row when a compact pin leaves the pinned band", () => {
+    const items = [
+      pinnedHeader,
+      thread("p", "pinned"),
+      divider,
+      thread("a1", "active"),
+      thread("a2", "active"),
+      settledHeader,
+    ];
+    const args = layout(items, "p", "a1", 1, 82, 64);
+    const strategy = createSidebarSortingStrategy({
+      items,
+      compactPins: true,
+      settledOrder: [],
+      settledExpanded: true,
+    });
+    expect(strategy({ ...args, index: 4 })?.y).toBe(18);
+  });
 
   it("keeps the pinned header above the gap when a lower pin moves to the top", () => {
     const result = preview(
