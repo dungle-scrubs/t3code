@@ -24,6 +24,7 @@ import * as Ref from "effect/Ref";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import { evaluatePullRequestWatch } from "../orchestration-v2/pullRequestWatch.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import { makePullRequestServiceHarness } from "../../testkit/PullRequestServiceHarness.ts";
@@ -211,8 +212,8 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
   return {
     commands,
     getThread: () => engine.getThreadShell(THREAD_ID),
-    setWatching: (watching: boolean, target: PullRequestTarget) =>
-      service.setWatching({ threadId: THREAD_ID, target, watching }),
+    setWatching: (watching: boolean, target: PullRequestTarget, until?: "merged") =>
+      service.setWatching({ threadId: THREAD_ID, target, watching, until }),
   };
 });
 
@@ -259,6 +260,45 @@ describe("PullRequestWatchService", () => {
           expect(persisted?.pullRequests?.some((link) => link.number === 9 && link.watch)).toBe(
             true,
           );
+        }
+      }),
+    ),
+  );
+
+  it.effect("wakes the merge owner once when registration could not report CI", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const green = {
+          capabilities: fakePullRequestProvider("github").capabilities,
+          headSha: "aaaaaaaaaa",
+          checks: [{ name: "ci", status: "success", description: null, url: null }],
+          mergeability: "mergeable",
+          reviewers: [],
+          author: null,
+        } as const;
+        for (const options of [
+          {},
+          {
+            readFailure: new PullRequestProviderError({
+              provider: SourceControlProviderKind.make("github"),
+              operation: "getChangeRequestSummary",
+              reason: "failed",
+              detail: "The host is temporarily unavailable.",
+            }),
+          },
+          { readChecksState: "passing" as const },
+        ]) {
+          const harness = yield* makeHarness(options);
+          const result = yield* harness.setWatching(true, { number: 9 }, "merged");
+          const watch = (yield* harness.getThread())?.pullRequests?.find(
+            (link) => link.number === 9,
+          )?.watch;
+          if (!watch) throw new Error("Expected an active watch");
+          const first = evaluatePullRequestWatch(watch, green, [], 0);
+          expect(first.changes.map((change) => change.kind)).toEqual(
+            result.checksState === "passing" ? [] : ["checks-passed"],
+          );
+          expect(evaluatePullRequestWatch(first.next, green, [], 1).changes).toEqual([]);
         }
       }),
     ),

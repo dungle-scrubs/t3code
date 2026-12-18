@@ -9,7 +9,8 @@ export default Effect.gen(function* () {
     SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'orchestration_v2_projection_threads_active_group_idx'
   `;
   if (groupIndex.length === 0) yield* activeThreadGroupIndex;
-  const column = yield* sql`SELECT 1 FROM pragma_table_info('scheduled_tasks') WHERE name = 'awaited_retry'`;
+  const column =
+    yield* sql`SELECT 1 FROM pragma_table_info('scheduled_tasks') WHERE name = 'awaited_retry'`;
   if (column.length > 0) return;
   yield* sql`ALTER TABLE scheduled_tasks ADD COLUMN awaited_retry INTEGER NOT NULL DEFAULT 0`;
   yield* sql`CREATE INDEX scheduled_task_awaited_retries ON scheduled_tasks(thread_id, task_id)
