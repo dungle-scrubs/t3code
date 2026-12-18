@@ -1776,7 +1776,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const saveComposerImageEditStable = useStableCallback(saveComposerImageEdit);
   // Stable after the callbacks it reads, so the compiler can cache the actions every chip reads.
   const expandImageStable = useStableCallback(expandComposerImage);
-  const composerContextActions = { ...composerContextActionsBase, expandImage: expandImageStable };
   const buildContextClipboardFragmentStable = useStableCallback(buildContextClipboardFragment);
   const {
     loadThreadTranscript,
@@ -3765,6 +3764,24 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       createLocalFileFallbackPathResolver,
       insertLocalFileFallbackPaths: insertLocalFileFallbackPathsStable,
     });
+
+  const attachCitationImages = useStableCallback((files: File[]) => {
+    if (!activeThreadId || speechInput.freezesEditor || isRevertingCheckpointRef.current)
+      return false;
+    let reserved = false;
+    void stageComposerAttachments(files, {
+      skipImageInlineChip: true,
+      onImageBatchReserved: () => {
+        reserved = true;
+      },
+    });
+    return reserved;
+  });
+  const composerContextActions = {
+    ...composerContextActionsBase,
+    expandImage: expandImageStable,
+    attachCitationImages,
+  };
 
   const addComposerAttachmentsAndFocus = (files: File[]) => {
     if (speechInput.freezesEditor) return;

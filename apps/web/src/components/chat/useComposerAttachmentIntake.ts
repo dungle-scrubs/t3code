@@ -174,6 +174,8 @@ export function useComposerAttachmentIntake(input: {
       readonly source?: ChatFileAttachment["source"];
       readonly selection?: { start: number; end: number };
       readonly skipImageInlineChip?: boolean;
+      /** Citation Save needs the whole batch reserved before it closes or sends. */
+      readonly onImageBatchReserved?: () => void;
       readonly focus?: boolean;
     },
   ): Promise<{ readonly inserted: boolean; readonly staged: number }> => {
@@ -329,6 +331,10 @@ export function useComposerAttachmentIntake(input: {
         reservedCount += 1;
       }
     }
+    if (options?.onImageBatchReserved && acceptedImages.length !== files.length) {
+      setThreadError(threadId, error ?? localPathFallbacks[0]?.fallbackError ?? null);
+      return notStaged;
+    }
     setThreadError(threadId, error);
     let insertedAny = false;
     let stagedCount = 0;
@@ -475,6 +481,7 @@ export function useComposerAttachmentIntake(input: {
       return { id: randomUUID(), name: file.name.trim() ? file.name : "image", file, hidden };
     });
     addPreparingComposerImages(attachmentTargetKey, preparingImages);
+    options?.onImageBatchReserved?.();
     if (questionAttachmentTarget)
       changeQuestionAttachmentPreparation(questionAttachmentTarget, acceptedImages.length);
     // Capture before awaiting WSL path conversion so a failed conversion keeps the paste-time range,

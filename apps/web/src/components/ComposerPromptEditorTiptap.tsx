@@ -657,12 +657,14 @@ function ComposerCitationNodeView({ node, editor, getPos }: NodeViewProps) {
     return typeof pos === "number" ? pos : null;
   };
 
-  const onSaveComment = (comment: string): boolean => {
+  const { attachCitationImages } = use(ComposerContextActionsContext);
+  const onSaveComment = (comment: string, images?: File[]): boolean => {
     if (!editor.isEditable) return false;
     const pos = nodePos();
     if (pos === null) return false;
     const current = editor.state.doc.nodeAt(pos);
     if (!current || current.type.name !== "composer-citation") return false;
+    if (images?.length && !attachCitationImages?.(images)) return false;
     const currentCitation = current.attrs.citation as AssistantCitation;
     const next = withAssistantCitationComment(currentCitation, comment);
     // An unchanged comment would still record an undo step that does nothing.
@@ -755,10 +757,8 @@ function ComposerCitationNodeView({ node, editor, getPos }: NodeViewProps) {
           ...(removeOnCancel ? { onCancel: onRemove } : {}),
           onSave: onSaveComment,
           onDraftChange: (comment) => commentContext.onDraftChange(citeKey, comment),
-          onSaveAndSend: (comment) => {
-            if (!onSaveComment(comment)) return false;
+          onSend: () => {
             sentRef.current = commentContext.onSubmitAndSend();
-            return true;
           },
           onRestoreFocus,
         }}
@@ -2135,6 +2135,8 @@ function ComposerPromptEditorTiptapInner(
   );
 
   const onClipboardPasteCapture = (event: React.ClipboardEvent<HTMLElement>) => {
+    if (event.target instanceof Element && event.target.closest("[data-citation-comment-editor]"))
+      return;
     onPaste(event, (plainTextOnly) => {
       const paste = readPastedComposerClipboard(
         event.clipboardData,

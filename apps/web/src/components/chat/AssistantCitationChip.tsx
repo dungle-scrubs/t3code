@@ -202,8 +202,8 @@ export function AssistantCitationChip({
     speechTarget?: AssistantCitationSpeechTarget | undefined;
     onOpenChange: (open: boolean) => void;
     onCancel?: () => void;
-    onSave: (comment: string) => boolean;
-    onSaveAndSend?: (comment: string) => boolean;
+    onSave: (comment: string, images?: File[]) => boolean;
+    onSend?: () => void;
     onDraftChange?: (comment: string) => void;
     onRestoreFocus?: () => void;
   };
@@ -225,13 +225,21 @@ export function AssistantCitationChip({
   useEffect(() => {
     if (!commentOpen) draftCommentRef.current = null;
   }, [commentOpen]);
+  const save = (comment: string) => {
+    if (!commentEditor) return false;
+    const images = editorRef.current?.images;
+    return images?.length ? commentEditor.onSave(comment, images) : commentEditor.onSave(comment);
+  };
   const settleDraft = (reason: string): boolean => {
     const dismissal = resolveAssistantCitationCommentDismissal({
       reason,
       draft: draftCommentRef.current,
       savedComment: citation.comment,
     });
-    if (dismissal.kind === "commit") return commentEditor?.onSave(dismissal.comment) ?? true;
+    if (dismissal.kind === "commit") return save(dismissal.comment);
+    if (dismissal.kind === "close" && reason !== "escape-key" && editorRef.current?.images.length) {
+      return save(citation.comment ?? "");
+    }
     return dismissal.kind !== "keep-open";
   };
   // Closing unmounts the editor, which would discard its dictation, so it stays open until that lands.
@@ -383,14 +391,15 @@ export function AssistantCitationChip({
                   commentEditor.onDraftChange?.(comment);
                 }}
                 onSubmit={(comment) => {
-                  if (!commentEditor.onSave(comment)) return false;
+                  if (!save(comment)) return false;
                   commentEditor.onOpenChange(false);
                   return true;
                 }}
-                {...(commentEditor.onSaveAndSend
+                {...(commentEditor.onSend
                   ? {
                       onSubmitAndSend: (comment: string) => {
-                        if (!commentEditor.onSaveAndSend?.(comment)) return false;
+                        if (!save(comment)) return false;
+                        commentEditor.onSend?.();
                         commentEditor.onOpenChange(false);
                         return true;
                       },
