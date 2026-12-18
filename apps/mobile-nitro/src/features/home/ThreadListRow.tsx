@@ -1,3 +1,4 @@
+import { ThreadGroupTint } from "./ThreadGroupEditSheet.tsx";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import { canShareWithGuest } from "@t3tools/client-runtime/state/guest-share";
@@ -8,6 +9,7 @@ import {
   workingDurationShownMs,
 } from "@t3tools/client-runtime/state/models";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
+import { canMarkThreadUnread } from "@t3tools/client-runtime/state/thread-selection";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -1877,6 +1879,13 @@ function ThreadListRowView(props: ThreadRowData) {
       : rowStyles.screenBg;
   const rowContent = (
     <>
+      {outline?.color ? (
+        <ThreadGroupTint
+          color={outline.color}
+          end={item.item.groupEnd === true}
+          inset={sidebarPane ? 0 : 8}
+        />
+      ) : null}
       {grouped ? (
         <ThreadGroupRail
           end={item.item.groupEnd === true}
@@ -2078,7 +2087,7 @@ function threadRowMenu(input: {
       ]
     : [];
   const secondaryMeta: RowMenuAction[] = [
-    ...(thread.latestRun?.completedAt != null && threadRuntimeCanArchive(thread.runtime)
+    ...(canMarkThreadUnread(thread)
       ? [{ id: "mark-unread", title: m(msg("Mark unread")), image: "envelope.badge" }]
       : []),
     ...(context.titleRegenerationSupported

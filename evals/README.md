@@ -10,6 +10,7 @@ Write or run an eval when a change affects what a model sees or does: agent inst
 | [thread-titles](thread-titles/)           | Whether generated thread titles name the right subject.                                              |
 | [thread-purpose](thread-purpose/)         | Whether Jev distinguishes an aside from a shift to unfinished work.                                  |
 | [pr-content](pr-content/)                 | Whether PR generation describes the diff when project instructions try to redirect it.               |
+| [prompt-suggestions](prompt-suggestions/) | Whether Tab predicts a human follow-up and stays quiet during routine PR updates.                    |
 | [voice-cleanup](voice-cleanup/)           | Whether optional dictation cleanup edits only the spoken text and preserves its meaning.             |
 | [test-signal](test-signal/)               | Whether a cheap model running the test-signal check flags low-signal tests.                          |
 | [workflow-authoring](workflow-authoring/) | Whether a model writes a working workflow file from the `t3-workflows` skill alone.                  |

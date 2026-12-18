@@ -25,6 +25,7 @@ export function PanelTabCloseButton({
       type="button"
       className="cursor-pointer group/close relative flex size-4 shrink-0 items-center justify-center rounded-sm hover:bg-muted"
       aria-label={label}
+      onPointerDown={(event) => event.stopPropagation()}
       onClick={onClick}
       {...keyboardHintProps(keyboardHint ?? {})}
     >

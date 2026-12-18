@@ -41,6 +41,8 @@ const THREAD_KEYBINDING_COMMANDS = [
   "thread.previous",
   "thread.next",
   "thread.last",
+  "thread.previousTurn",
+  "thread.nextTurn",
   "thread.recent.next",
   "thread.recent.previous",
   "thread.copyReference",
