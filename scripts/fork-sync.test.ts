@@ -21,6 +21,7 @@ import {
   parseRenotifyDays,
   repairRejection,
   resolverFailure,
+  runResolver,
   removeUntracked,
   restoreTracked,
   STALE_LOCK_MS,
@@ -212,6 +213,53 @@ describe("resolverFailure", () => {
       JSON.stringify({ kind: "message", role: "assistant", text }),
       JSON.stringify({ kind: "done", cause, exitCode: 0 }),
     ].join("\n");
+  const limited = {
+    status: 1,
+    stdout: JSON.stringify({
+      kind: "done",
+      cause: "limit",
+      exitCode: 1,
+      failure: { class: "rate-limit", message: "limit hit" },
+    }),
+  };
+
+  it("falls back once to Astra within the original resolver budget", () => {
+    const calls: string[] = [];
+    runResolver("merge", "resolve", 3600, (step, prompt, seconds, route) => {
+      expect([step, prompt]).toEqual(["merge", "resolve"]);
+      expect(seconds).toBeGreaterThan(0);
+      expect(seconds).toBeLessThanOrEqual(3600);
+      calls.push(route.harness + "/" + route.model + "/" + route.effort);
+      return calls.length === 1
+        ? limited
+        : { status: 0, stdout: output("RESOLVER-RESOLVED: kept fork behavior") };
+    });
+    expect(calls).toEqual(["claude/claude-opus-5-5/high", "codex/gpt-6.3-astra/medium"]);
+  });
+
+  it("propagates a second limit and never retries a decline", () => {
+    let calls = 0;
+    expect(() =>
+      runResolver("typecheck", "repair", 300, () => {
+        calls++;
+        return limited;
+      }),
+    ).toThrow("limit hit");
+    expect(calls).toBe(2);
+    const decline = JSON.stringify({
+      kind: "message",
+      role: "assistant",
+      text: "RESOLVER-DECLINED: unsafe",
+    });
+    expect(() =>
+      runResolver("merge", "resolve", 300, () => {
+        calls++;
+        return { status: 1, stdout: decline + "\n" + limited.stdout };
+      }),
+    ).toThrow("RESOLVER-DECLINED");
+    expect(calls).toBe(3);
+  });
+
   it("requires an explicit preserved-behavior attestation and a clean terminal event", () => {
     expect(resolverFailure(output("RESOLVER-RESOLVED: kept fork behavior"))).toBeUndefined();
     for (const text of ["", "done", "RESOLVER-DECLINED: must drop shortcut hints"]) {

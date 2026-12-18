@@ -2,7 +2,7 @@
 // Nightly fork sync, run by fleetq on the mini: merge upstream/main into
 // production, typecheck, build, sign with the Developer ID, push, and install
 // on every machine. A merge conflict runs an unattended resolver (hcn, claude
-// opus at high effort) before giving up. A typecheck or build that fails after
+// opus with Astra on rate limits). A typecheck or build that fails after
 // tonight's merge runs the same resolver once per step, to repair the merged
 // tree, and the job then checks and builds the repaired commit. A failure the
 // resolver cannot clear, or any other failed step, changes no machine and hands
@@ -338,16 +338,16 @@ const IDENTITY = "Developer ID Application: Kevin Frilot (LBA643YFCL)";
 // and a fix ships to origin/main under the Owner's standing grant for t3code.
 const GRAYBOX = NodePath.join(HOME, ".gb3-first/bin/handoff.sh");
 
-// The unattended conflict resolver. Write access sandboxes claude to the repo;
-// questions are assumed because nothing is awake to answer them at 01:00.
-const resolverArgs = (timeoutSeconds: number) => [
+const opus = { harness: "claude", model: "claude-opus-5-5", effort: "high" };
+const astra = { harness: "codex", model: "gpt-6.3-astra", effort: "medium" };
+const resolverArgs = (timeoutSeconds: number, route = opus) => [
   "run",
-  "claude",
+  route.harness,
   "--json",
   "--model",
-  "claude-opus-5-5",
+  route.model,
   "--effort",
-  "high",
+  route.effort,
   "--access",
   "write",
   "--timeout",
@@ -629,6 +629,8 @@ export function resolverFailure(
       clean =
         "cause" in event && event.cause === "clean" && "exitCode" in event && event.exitCode === 0;
   }
+  // A provider limit must not turn an explicit refusal into a retry.
+  if (stopped && failed?.cause === "hcn-rate-limit") return stopped;
   if (failed) return failed;
   if (stopped) return stopped;
   return clean && accepted
@@ -639,9 +641,8 @@ export function resolverFailure(
       };
 }
 
-/** Runs the unattended resolver on a prompt and throws unless it attests a clean result. */
-function runResolver(step: string, prompt: string, timeoutSeconds: number) {
-  const result = run(step, "hcn", resolverArgs(timeoutSeconds), {
+function invokeResolver(step: string, prompt: string, timeoutSeconds: number, route: typeof opus) {
+  return run(step, "hcn", resolverArgs(timeoutSeconds, route), {
     input: prompt,
     allowFail: true,
     timeoutMs: (timeoutSeconds + 30) * 1000,
@@ -651,7 +652,23 @@ function runResolver(step: string, prompt: string, timeoutSeconds: number) {
         "Nightly fork-sync requires the hcn conflict resolver and its strict write access preset",
     },
   });
-  const failure = resolverFailure(result.stdout);
+}
+
+// Both providers share one deadline and the same checkout, including any partial edits.
+export function runResolver(
+  step: string,
+  prompt: string,
+  timeoutSeconds: number,
+  invoke = invokeResolver,
+) {
+  const deadline = performance.now() + timeoutSeconds * 1000;
+  let result = invoke(step, prompt, timeoutSeconds, opus);
+  let failure = resolverFailure(result.stdout);
+  const remaining = Math.floor((deadline - performance.now()) / 1000);
+  if (failure?.cause === "hcn-rate-limit" && remaining > 0) {
+    result = invoke(step, prompt, remaining, astra);
+    failure = resolverFailure(result.stdout);
+  }
   // A nonzero exit that left no hcn verdict is named by its exit status.
   if (failure && (result.status === 0 || failure.cause !== "unattested"))
     throw new StepFailed(step, failure.message, undefined, failure.cause);
@@ -682,7 +699,7 @@ function installForStagedTree(step: string) {
 }
 
 function resolveConflicts(conflicts: string[]) {
-  const attempt = `Resolver: hcn claude, claude-opus-5-5, high effort, repo write access, ${RESOLVER_TIMEOUT_SECONDS}-second limit; ${conflicts.length} conflicted files.`;
+  const attempt = `Resolver: ${opus.model} with ${astra.model} on rate limits, repo write access, ${RESOLVER_TIMEOUT_SECONDS}-second limit; ${conflicts.length} conflicted files.`;
   try {
     if (conflictsTooBreaking(conflicts.length)) {
       throw new StepFailed(
@@ -751,7 +768,7 @@ const REPAIR_COMMANDS: Record<string, string> = {
  * the new commit, so a repair that does not fix the step still stops the job.
  */
 function repairCheck(step: string, failure: string, refs: Refs) {
-  const attempt = `Repair: hcn claude, claude-opus-5-5, high effort, repo write access, ${REPAIR_TIMEOUT_SECONDS}-second limit; the ${step} step failed after the merge.`;
+  const attempt = `Repair: ${opus.model} with ${astra.model} on rate limits, repo write access, ${REPAIR_TIMEOUT_SECONDS}-second limit; the ${step} step failed after the merge.`;
   try {
     // Anything already changed in the tree would be committed as part of the
     // repair, such as manifests a killed build left rewritten.
@@ -1323,7 +1340,7 @@ if (import.meta.main) {
   initializeLog();
   if (DRY_RUN) {
     say(
-      `dry run: would fetch origin/main and upstream/main, prepare production (checking index.lock), merge upstream/main, and on at most ${MAX_CONFLICT_FILES} conflicts run hcn ${resolverArgs(RESOLVER_TIMEOUT_SECONDS).join(" ")} with the conflict list and fork commit context on stdin; verify conflicts, vp i and the merge commit (no commit hook); then typecheck, build, sign, push and install. A typecheck or build that fails after the merge would run the same resolver once per step with a ${REPAIR_TIMEOUT_SECONDS}-second limit, commit its change and check again. Failures would hand off to graybox, re-notifying after ${parseRenotifyDays(process.env.FORK_SYNC_RENOTIFY_DAYS)} days. No commands executed.`,
+      `dry run: would fetch origin/main and upstream/main, prepare production (checking index.lock), merge upstream/main, and on at most ${MAX_CONFLICT_FILES} conflicts run hcn ${resolverArgs(RESOLVER_TIMEOUT_SECONDS).join(" ")} with the conflict list and fork commit context on stdin, falling back to ${astra.model} on rate limits; verify conflicts, vp i and the merge commit (no commit hook); then typecheck, build, sign, push and install. A typecheck or build that fails after the merge would run the same resolver once per step with a ${REPAIR_TIMEOUT_SECONDS}-second limit, commit its change and check again. Failures would hand off to graybox, re-notifying after ${parseRenotifyDays(process.env.FORK_SYNC_RENOTIFY_DAYS)} days. No commands executed.`,
     );
   } else {
     const outcome = await main();
