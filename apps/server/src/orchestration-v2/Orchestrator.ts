@@ -1177,7 +1177,7 @@ function delegatedCompletionWakeDetail(
   tasks: ReadonlyArray<OrchestrationV2Subagent>,
 ): string {
   let remainingBytes = DELEGATED_RESULT_INLINE_BYTES;
-  return taskIds
+  const results = taskIds
     .map((taskId) => {
       const task = tasks.find((candidate) => candidate.id === taskId);
       // A follow-up gets a fresh task id; the child thread links it to the task delegate_task returned.
@@ -1194,6 +1194,7 @@ function delegatedCompletionWakeDetail(
       return `${label}. Use task_status with taskId ${taskId} to read the result.`;
     })
     .join("\n\n");
+  return `${results}\n\nT3 coordinator reminder: Check the results against the user's latest instructions. If the request is still active, integrate verified work within scope and take the next authorized step now. Respect pauses, cancellations and approval requirements.`;
 }
 
 // Startup recovery settles whatever is still missed after this window.
