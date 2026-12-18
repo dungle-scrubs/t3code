@@ -184,13 +184,17 @@ const make = Effect.gen(function* () {
         .pipe(
           Effect.catchTags({
             // Host and transport errors can recover while the watch is active.
-            // A failed read leaves the seed to the link's last sync.
             PullRequestOperationError: () => Effect.undefined,
           }),
         );
       if (read?.state === "merged" || read?.state === "closed") return alreadyEnded(read.state);
-      checksPendingAtStart = read === undefined ? undefined : read.checksState === "pending";
       checksStateAtStart = read?.checksState ?? undefined;
+      // A merge owner who received no CI result still needs the first settled result.
+      if (input.until === "merged" && checksStateAtStart === undefined) {
+        checksPendingAtStart = true;
+      } else {
+        checksPendingAtStart = read === undefined ? undefined : read.checksState === "pending";
+      }
     }
     if (watching && (stoppedBy.get(callKey) ?? 0) > call) {
       const current = yield* requireThread(thread.id);
