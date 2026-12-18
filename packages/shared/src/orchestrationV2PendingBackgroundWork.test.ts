@@ -163,7 +163,7 @@ describe("derivePendingBackgroundWork", () => {
     ]);
   });
 
-  it("includes nonterminal turn items and excludes completed ones", () => {
+  it("keeps wake-on-completion commands awaited only while running", () => {
     const tasks = derivePendingBackgroundWork({
       latestRun: { id: "run-1" as never, ordinal: 1, status: "completed" },
       providerThreads: [{ id: "pt-1" as never }],
@@ -171,6 +171,7 @@ describe("derivePendingBackgroundWork", () => {
         {
           id: "item-1" as never,
           type: "command_execution",
+          completionWake: "always",
           status: "running",
           title: "npm test",
           nativeItemRef: { nativeId: "cmd-1" },
@@ -179,6 +180,7 @@ describe("derivePendingBackgroundWork", () => {
         {
           id: "item-2" as never,
           type: "command_execution",
+          completionWake: "always",
           status: "completed",
           title: "done",
           nativeItemRef: { nativeId: "cmd-2" },
@@ -186,7 +188,9 @@ describe("derivePendingBackgroundWork", () => {
         },
       ],
     });
-    expect(tasks).toEqual([{ taskId: "cmd-1", description: "npm test", kind: "command" }]);
+    expect(tasks).toEqual([
+      { taskId: "cmd-1", description: "npm test", kind: "command", awaited: true },
+    ]);
   });
 
   it("excludes Grok persistent monitors", () => {
