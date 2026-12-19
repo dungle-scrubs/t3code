@@ -366,8 +366,10 @@ const LOCAL_MACHINE = "mini";
 const FORK_ONLY = process.argv.includes("--fork-only");
 const BAD_UPGRADE = "68216e51eaa9d95ee726d07bc120eeae64d1c844";
 
-function installed(result: string) {
-  return result === "installed" || result === "already";
+// Only the initial SSH probe can report unreachable. Once installation starts,
+// a disconnect leaves the outcome unknown and must stop the rollout.
+function canContinueRollout(result: string) {
+  return result === "installed" || result === "already" || result === "unreachable";
 }
 
 export function rollout(
@@ -395,7 +397,7 @@ export function rollout(
   for (const machine of ["air", "pro", "mini"]) {
     const result = install(machine);
     results[machine] = result;
-    if (installed(result)) continue;
+    if (canContinueRollout(result)) continue;
     // A transport failure with an unknown outcome is stopped by the target's
     // own rejection marker if it reached the swap.
     if (
@@ -1183,7 +1185,8 @@ function installOn(machine: string, commit: string, zipPath: string): string {
         allowFail: true,
       },
     );
-    if (reach.status !== 0) return "unreachable";
+    if (reach.status === 255) return "unreachable";
+    if (reach.status !== 0) return "prepare-failed";
     zip = `.local/share/t3-updates/${commit}-${runId}.zip`;
     const copied = run("install", "scp", ["-q", ...SSH_OPTIONS, zipPath, `${machine}:${zip}`], {
       allowFail: true,
@@ -1300,7 +1303,7 @@ function handoff(step: string, reason: string, key: string, refs: Refs) {
       : `The nightly fork sync stopped at the ${step} step. It pushed nothing and changed no machine.`;
   const todo =
     step === "install"
-      ? "Find out why the install failed on each failed machine from its INSTALL_RESULT in the log, and fix the cause. A rejected build is quarantined. Diagnose it and ship a corrected commit. An unreachable machine blocks all later machines until the next run."
+      ? "Find out why the install failed on each failed machine from its INSTALL_RESULT in the log, and fix the cause. A rejected build is quarantined. Diagnose it and ship a corrected commit. Unreachable Macs are skipped and retried on the next run."
       : push
         ? `Merge upstream/main (${refs.upstreamMain}) into origin/main (${refs.originMain}) in the Ticket's worktree and resolve every conflict, keeping each fork commit's behavior; upstream wins only where the fork has no intent of its own. upstream/main is the main branch of github.com/pingdotgg/t3code, the repository dungle-scrubs/t3code is a fork of. The project's own check installs the dependencies and typechecks the whole repository, so the Ticket's checks need only cover the merge: the candidate contains upstream/main and descends from origin/main. Commit the result there. Do not push, build or install the app, and do not touch the checkout below: graybox pushes the verified candidate to origin/main, and the next nightly run builds and installs it.`
         : "Find out what stopped the sync from the log and fix the cause. If it is in the fork's code, specify the fix as a commit on origin/main; otherwise say what the Owner must do.";
@@ -1443,7 +1446,7 @@ async function main(): Promise<Outcome> {
         return !SKIP_INSTALL;
       },
     );
-    const failed = Object.entries(results).filter(([, result]) => !installed(result));
+    const failed = Object.entries(results).filter(([, result]) => !canContinueRollout(result));
     if (failed.length > 0) {
       handoff(
         "install",
@@ -1527,8 +1530,8 @@ if (import.meta.main) {
   if (DRY_RUN) {
     say(
       FORK_ONLY
-        ? "dry run: build origin/main without upstream, run signed trial, verify Air before Pro and Mini"
-        : `dry run: would fetch origin/main and upstream/main, prepare production (checking index.lock), merge upstream/main, and on at most ${MAX_CONFLICT_FILES} conflicts run hcn ${resolverArgs(RESOLVER_TIMEOUT_SECONDS).join(" ")} with the conflict list and fork commit context on stdin, falling back to ${astra.model} on rate limits; verify conflicts, vp i and the merge commit (no commit hook); then typecheck, build, sign, push and install. A typecheck or build that fails after the merge would run the same resolver once per step with a ${REPAIR_TIMEOUT_SECONDS}-second limit, commit its change and check again. Failures would hand off to graybox, re-notifying after ${parseRenotifyDays(process.env.FORK_SYNC_RENOTIFY_DAYS)} days. No commands executed.`,
+        ? "dry run: build origin/main without upstream, run signed trial, verify Air, Pro and Mini in order, skipping unreachable Macs"
+        : `dry run: would fetch origin/main and upstream/main, prepare production (checking index.lock), merge upstream/main, and on at most ${MAX_CONFLICT_FILES} conflicts run hcn ${resolverArgs(RESOLVER_TIMEOUT_SECONDS).join(" ")} with the conflict list and fork commit context on stdin, falling back to ${astra.model} on rate limits; verify conflicts, vp i and the merge commit (no commit hook); then typecheck, build, sign, run the signed trial, push and install on Air, Pro and Mini in order, skipping unreachable Macs. A typecheck or build that fails after the merge would run the same resolver once per step with a ${REPAIR_TIMEOUT_SECONDS}-second limit, commit its change and check again. Failures would hand off to graybox, re-notifying after ${parseRenotifyDays(process.env.FORK_SYNC_RENOTIFY_DAYS)} days. No commands executed.`,
     );
   } else {
     const outcome = await main();

@@ -715,7 +715,42 @@ exit ${code}
 });
 
 describe("signed fork rollout", () => {
-  it("holds the other Macs until Air passes, including on retries", () => {
+  it("falls back to Mini, retries skipped Macs and stops if the first reachable Mac fails", () => {
+    const state = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rollout-"));
+    try {
+      const attempt = (air: string, pro: string) =>
+        rollout(
+          "fallback",
+          state,
+          () => {},
+          (machine) => (machine === "air" ? air : machine === "pro" ? pro : "installed"),
+        );
+      expect(attempt("unreachable", "unreachable")).toEqual({
+        air: "unreachable",
+        pro: "unreachable",
+        mini: "installed",
+      });
+      expect(attempt("installed", "unreachable")).toEqual({
+        air: "installed",
+        pro: "unreachable",
+        mini: "installed",
+      });
+      for (const pro of [
+        "no-result (exit 255)",
+        "prepare-failed",
+        "copy-failed",
+        "busy",
+        "rolled-back",
+      ]) {
+        expect(attempt("unreachable", pro)).toEqual({ air: "unreachable", pro });
+      }
+      expect(() => attempt("installed", "installed")).toThrow("previously rejected");
+    } finally {
+      NodeFS.rmSync(state, { recursive: true, force: true });
+    }
+  });
+
+  it("verifies reachable Macs in order and stops on failed upgrades", () => {
     const state = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rollout-"));
     try {
       const calls: string[] = [];
@@ -755,7 +790,11 @@ describe("signed fork rollout", () => {
       );
       expect(stages).toEqual(["trial", "publish", "air", "pro", "mini"]);
       expect(attempt("app-closed")).toEqual({ air: "app-closed" });
-      expect(attempt("unreachable")).toEqual({ air: "unreachable" });
+      expect(attempt("unreachable")).toEqual({
+        air: "unreachable",
+        pro: "installed",
+        mini: "installed",
+      });
       expect(attempt("already")).toEqual({ air: "already", pro: "installed", mini: "installed" });
       expect(attempt("rolled-back")).toEqual({ air: "rolled-back" });
       expect(() => attempt("installed")).toThrow("previously rejected");
@@ -764,6 +803,8 @@ describe("signed fork rollout", () => {
         "air",
         "trial",
         "air",
+        "pro",
+        "mini",
         "trial",
         "air",
         "pro",
