@@ -4,15 +4,13 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 type MigrationRow = { readonly id: number; readonly name: string };
 
-// Fork builds shipped ScheduledTaskAwaitedRetry at 150, then renumbered it to 162 as upstream
-// claimed each id for ActiveThreadGroupIndex and LegacyCommandReceiptsIndex. Databases from
-// those builds end on the retry row where this build records an upstream migration, so startup
-// drops that one ledger row, replays the upstream migration, and 166 repairs the retry schema.
-const forkRetryIds: ReadonlySet<number> = new Set([150, 162]);
+// Each id once ended a fork release with ScheduledTaskAwaitedRetry. Replay the displaced
+// upstream migration before the current retry migration checks the existing schema.
+const forkRetryIds: ReadonlySet<number> = new Set([150, 162, 166]);
 
 /**
  * The exact terminal retry ledger row this build reconciles, or undefined when the history is
- * not one of the two known fork shapes: every earlier row must match the manifest in id order
+ * not one of the known fork shapes: every earlier row must match the manifest in id order
  * with no gaps, and the retry row must be the final one recorded.
  */
 export function forkRetryLedgerRow(

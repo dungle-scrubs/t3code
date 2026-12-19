@@ -273,7 +273,7 @@ describe("runMigrations", () => {
 
 // Fork builds shipped ScheduledTaskAwaitedRetry at 150 (df2902771b), renumbered to 162
 // (310d957f0f) as upstream claimed each id. The SQL below is what those migrations ran on a
-// database seeded one migration short, never the current 166, which would create upstream indexes.
+// database seeded one migration short, never the current 169, which would create upstream indexes.
 const retrySchema = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`ALTER TABLE scheduled_tasks ADD COLUMN awaited_retry INTEGER NOT NULL DEFAULT 0`;
@@ -297,11 +297,11 @@ const retrySchemaAt162 = Effect.gen(function* () {
 });
 
 const seedForkRetry = (
-  id: 150 | 162,
+  id: 150 | 162 | 166,
   effect: Effect.Effect<void, SqlError.SqlError, SqlClient.SqlClient>,
 ) =>
   Effect.gen(function* () {
-    yield* runMigrations({ toMigrationInclusive: id === 150 ? 149 : 161 });
+    yield* runMigrations({ toMigrationInclusive: id - 1 });
     yield* Migrator.make({})({
       loader: Migrator.fromRecord({ [`${id}_ScheduledTaskAwaitedRetry`]: effect }),
     });
@@ -339,6 +339,7 @@ describe("fork ScheduledTaskAwaitedRetry ledger upgrade", () => {
   it.effect.each([
     { retryId: 150, schema: retrySchema },
     { retryId: 162, schema: retrySchemaAt162 },
+    { retryId: 166, schema: retrySchema },
   ] as const)("repairs a database that recorded the retry at $retryId", ({ retryId, schema }) =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -368,6 +369,7 @@ describe("fork ScheduledTaskAwaitedRetry ledger upgrade", () => {
       assert.deepStrictEqual(
         (yield* sql<{ readonly name: string }>`
           SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (
+            'orchestration_v2_projection_context_transfers_pending_merge_back_idx',
             'orchestration_v2_projection_threads_active_group_idx',
             'orchestration_command_receipts_legacy_thread_idx',
             'scheduled_task_awaited_retries',
@@ -376,6 +378,7 @@ describe("fork ScheduledTaskAwaitedRetry ledger upgrade", () => {
         `).map((row) => row.name),
         [
           "orchestration_command_receipts_legacy_thread_idx",
+          "orchestration_v2_projection_context_transfers_pending_merge_back_idx",
           "orchestration_v2_projection_threads_active_group_idx",
           "scheduled_task_awaited_retries",
           "thread_awaited_retries",
@@ -384,7 +387,7 @@ describe("fork ScheduledTaskAwaitedRetry ledger upgrade", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it.effect.each([150, 162])("keeps upstream migration %i unchanged", (id) =>
+  it.effect.each([150, 162, 166])("keeps upstream migration %i unchanged", (id) =>
     Effect.gen(function* () {
       yield* runMigrations({ toMigrationInclusive: id });
       const before = yield* history;
