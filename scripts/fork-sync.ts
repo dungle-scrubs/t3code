@@ -8,6 +8,7 @@
 // resolver cannot clear, or any other failed step, changes no machine and hands
 // off to graybox V3, whose work on it speaks in the Owner's Slack DM - and hands
 // off again every FORK_SYNC_RENOTIFY_DAYS nights while the same failure repeats.
+import { SERVICE_LAUNCHER_PROTOCOL } from "../apps/server/src/cloud/serviceProtocol.ts";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -876,6 +877,14 @@ async function buildSigned(commit: string): Promise<string> {
   vp("deps", "i");
   say("typechecking");
   vp("typecheck", "run", "typecheck");
+  say("checking fork database upgrades and installer safety");
+  vp(
+    "build",
+    "test",
+    "run",
+    "apps/server/src/persistence/Migrations.test.ts",
+    "scripts/fork-sync.test.ts",
+  );
   say("building the desktop app");
   run(
     "build",
@@ -955,7 +964,7 @@ function pruneBuilds(keep: string) {
 
 // Runs on the target Mac. Matches processes by the literal bundle path: the
 // parentheses in the app name are special in a regex.
-const INSTALL_SCRIPT = String.raw`
+export const INSTALL_SCRIPT = String.raw`
 set -u
 commit="$1"; zip="$2"; identity="$3"
 app="/Applications/T3 Code (Beta).app"
@@ -978,6 +987,22 @@ ditto -x -k "$zip" "$staged" || { echo "INSTALL_RESULT unpack-failed"; exit 1; }
 new="$staged/T3 Code (Beta).app"
 codesign --verify --deep --strict "$new" || { echo "INSTALL_RESULT signature-invalid"; exit 1; }
 codesign -dvv "$new" 2>&1 | grep -F -- "Authority=$identity" >/dev/null || { echo "INSTALL_RESULT wrong-signer"; exit 1; }
+
+# Existing fork installs must have a database. An absent path would pass as an empty profile.
+database="${"${T3CODE_HOME:-$HOME/.t3}"}/userdata/statev2.sqlite"
+if [ ! -f "$database" ]; then echo "INSTALL_RESULT database-missing"; exit 1; fi
+preflight="$staged/database-preflight.json"
+if ! ELECTRON_RUN_AS_NODE=1 "$new/Contents/MacOS/T3 Code (Beta)" \
+  "$new/Contents/Resources/app.asar/apps/server/dist/bin.mjs" \
+  __service-preflight --database-path "$database" \
+  --launcher-protocol ${SERVICE_LAUNCHER_PROTOCOL} > "$preflight" 2> "$staged/database-preflight.err"; then
+  echo "INSTALL_RESULT database-preflight-failed"; exit 1
+fi
+if ! ELECTRON_RUN_AS_NODE=1 "$new/Contents/MacOS/T3 Code (Beta)" \
+  -e 'const result = JSON.parse(require("node:fs").readFileSync(0, "utf8")); process.exitCode = result.status === "ready" && result.launcherProtocol === ${SERVICE_LAUNCHER_PROTOCOL} && typeof result.version === "string" ? 0 : 1' \
+  < "$preflight" 2>> "$staged/database-preflight.err"; then
+  echo "INSTALL_RESULT database-incompatible"; exit 1
+fi
 
 # Any failure after the quit reopens what was running, so a failed install never leaves T3 closed.
 reopen_old() {
