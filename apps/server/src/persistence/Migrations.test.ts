@@ -25,6 +25,8 @@ import {
   migrationManifest,
   runMigrations,
 } from "./Migrations.ts";
+import { runServicePreflight } from "../cloud/servicePreflight.ts";
+import { SERVICE_LAUNCHER_PROTOCOL } from "../cloud/serviceProtocol.ts";
 import activeThreadGroupIndex from "./Migrations/150_ActiveThreadGroupIndex.ts";
 
 const v2Migrations = migrationManifest.filter(([id]) => id >= 55);
@@ -382,6 +384,28 @@ describe("fork ScheduledTaskAwaitedRetry ledger upgrade", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect.each([150, 162])("keeps upstream migration %i unchanged", (id) =>
+    Effect.gen(function* () {
+      yield* runMigrations({ toMigrationInclusive: id });
+      const before = yield* history;
+      assert.deepStrictEqual(yield* runMigrations({ toMigrationInclusive: id }), []);
+      assert.deepStrictEqual(yield* history, before);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("rejects a gap immediately before a terminal fork retry", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* seedForkRetry(150, retrySchema);
+      yield* sql`UPDATE effect_sql_migrations SET migration_id = 162 WHERE migration_id = 150`;
+      const before = yield* history;
+      const exit = yield* Effect.exit(runMigrations());
+      assert.isTrue(Exit.isFailure(exit));
+      assert.include(String(exit), "150_ActiveThreadGroupIndex (recorded: nothing)");
+      assert.deepStrictEqual(yield* history, before);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("still rejects a retry row that is not the final recorded migration", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -470,6 +494,11 @@ describe("fork ScheduledTaskAwaitedRetry ledger upgrade", () => {
 
       // The check simulates the reconciliation without taking a write lock.
       yield* checkDatabaseFile(dbPath);
+      assert.strictEqual(
+        runServicePreflight({ databasePath: dbPath, launcherProtocol: SERVICE_LAUNCHER_PROTOCOL })
+          .status,
+        "ready",
+      );
 
       assert.deepStrictEqual(yield* ledger, before);
     }).pipe(Effect.provide(NodeServices.layer)),

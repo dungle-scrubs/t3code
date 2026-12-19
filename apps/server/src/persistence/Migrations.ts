@@ -602,7 +602,7 @@ export function checkMigrationHistory(
       };
     }
   }
-  return { history, latest, preview: previewHistory !== recorded, forkRetry };
+  return { forkRetry, history, latest, preview: previewHistory !== recorded };
 }
 
 export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId?: number) {
@@ -610,7 +610,7 @@ export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId
   const tables = yield* sql`
     SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
   `;
-  if (tables.length === 0) return { latest: 0, preview: false, forkRetry: undefined };
+  if (tables.length === 0) return { forkRetry: undefined, latest: 0, preview: false };
   const recorded = yield* sql<MigrationRow>`
     SELECT migration_id AS id, name FROM effect_sql_migrations ORDER BY migration_id
   `;
@@ -627,7 +627,7 @@ export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId
       "Database migration history diverges from this build; recorded migration ids are skipped, not reconciled by name.",
     ).pipe(Effect.annotateLogs({ divergent }));
   }
-  return { latest: result.latest, preview: result.preview, forkRetry: result.forkRetry };
+  return { forkRetry: result.forkRetry, latest: result.latest, preview: result.preview };
 });
 
 export const isDatabaseBusy = (cause: unknown) =>
