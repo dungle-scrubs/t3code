@@ -362,8 +362,59 @@ const resolverArgs = (timeoutSeconds: number, route = opus) => [
 ];
 // Failures a code change can fix: graybox resolves, verifies and pushes these itself.
 const PUSH_STEPS = new Set(["merge", "deps", "typecheck", "build"]);
-const LOCAL_MACHINE = process.env.FORK_SYNC_LOCAL ?? "mini";
-const MACHINES = (process.env.FORK_SYNC_MACHINES ?? "air,pro,mini").split(",").map((m) => m.trim());
+const LOCAL_MACHINE = "mini";
+const FORK_ONLY = process.argv.includes("--fork-only");
+const BAD_UPGRADE = "68216e51eaa9d95ee726d07bc120eeae64d1c844";
+
+function installed(result: string) {
+  return result === "installed" || result === "already";
+}
+
+export function rollout(
+  commit: string,
+  state: string,
+  trial: () => void,
+  install: (machine: string) => string,
+  publish: () => boolean = () => true,
+) {
+  const rejected = NodePath.join(state, "quarantine", commit);
+  const results: Record<string, string> = {};
+  if (commit === BAD_UPGRADE || NodeFS.existsSync(rejected))
+    throw new StepFailed("quarantine", "Refusing previously rejected commit " + commit);
+  const reject = (reason: string) => {
+    NodeFS.mkdirSync(NodePath.dirname(rejected), { recursive: true });
+    NodeFS.writeFileSync(rejected, reason + "\n", { flag: "wx" });
+  };
+  try {
+    trial();
+  } catch (error) {
+    reject("packaged trial failed");
+    throw error;
+  }
+  if (!publish()) return results;
+  for (const machine of ["air", "pro", "mini"]) {
+    const result = install(machine);
+    results[machine] = result;
+    if (installed(result)) continue;
+    // A transport failure with an unknown outcome is stopped by the target's
+    // own rejection marker if it reached the swap.
+    if (
+      [
+        "database-incompatible",
+        "database-preflight-failed",
+        "signature-invalid",
+        "wrong-signer",
+        "rolled-back",
+        "quarantined",
+        "restore-failed",
+        "restore-busy",
+      ].includes(result)
+    )
+      reject(machine + ": " + result);
+    break;
+  }
+  return results;
+}
 const DRY_RUN = process.argv.includes("--dry-run");
 const SKIP_INSTALL = process.argv.includes("--skip-install");
 const SSH_OPTIONS = [
@@ -504,10 +555,10 @@ function writeState(state: State) {
 
 function fetchRefs(): Refs {
   git("fetch", "fetch", "--quiet", "origin", "main");
-  git("fetch", "fetch", "--quiet", "upstream", "main");
+  if (!FORK_ONLY) git("fetch", "fetch", "--quiet", "upstream", "main");
   return {
     originMain: git("fetch", "rev-parse", "origin/main"),
-    upstreamMain: git("fetch", "rev-parse", "upstream/main"),
+    upstreamMain: FORK_ONLY ? "skipped" : git("fetch", "rev-parse", "upstream/main"),
   };
 }
 
@@ -962,34 +1013,10 @@ function pruneBuilds(keep: string) {
   }
 }
 
-// Runs on the target Mac. Matches processes by the literal bundle path: the
-// parentheses in the app name are special in a regex.
-export const INSTALL_SCRIPT = String.raw`
-set -u
-commit="$1"; zip="$2"; identity="$3"
-app="/Applications/T3 Code (Beta).app"
-root="$HOME/.local/share/t3-updates"
-staged="$root/$commit/staged"
-previous="$root/previous"
-marker="$root/installed-commit"
-# Pro ran the app from the production worktree before installs moved to /Applications.
-legacy="$HOME/.local/share/worktrees/t3code/production/release/mac-arm64/T3 Code (Beta).app"
-# Processes whose executable lies inside the bundle, matched from the start of the path.
-bundle_pids() { ps -axo pid=,comm= | awk -v p="$1/Contents/" '{ pid = $1; sub(/^ *[0-9]+ /, ""); if (index($0, p) == 1) print pid }'; }
-running_at() { [ -n "$(bundle_pids "$1")" ]; }
-running() { running_at "$app" || running_at "$legacy"; }
-# The app's window process runs the executable bare; helpers and servers run it with a script or flags.
-gui_running_at() { ps -axo args= | awk -v e="$1/Contents/MacOS/T3 Code (Beta)" '$0 == e || index($0, e " -psn_") == 1 { found = 1 } END { exit !found }'; }
-
-if [ "$(cat "$marker" 2>/dev/null)" = "$commit" ]; then echo "INSTALL_RESULT already"; exit 0; fi
-rm -rf "$staged"; mkdir -p "$staged" "$previous"
-ditto -x -k "$zip" "$staged" || { echo "INSTALL_RESULT unpack-failed"; exit 1; }
-new="$staged/T3 Code (Beta).app"
-codesign --verify --deep --strict "$new" || { echo "INSTALL_RESULT signature-invalid"; exit 1; }
-codesign -dvv "$new" 2>&1 | grep -F -- "Authority=$identity" >/dev/null || { echo "INSTALL_RESULT wrong-signer"; exit 1; }
-
+// Reuse the server's read-only upgrade check before stopping the installed app.
+export const DATABASE_PREFLIGHT_SCRIPT = String.raw`
 # Existing fork installs must have a database. An absent path would pass as an empty profile.
-database="${"${T3CODE_HOME:-$HOME/.t3}"}/userdata/statev2.sqlite"
+database="$db"
 if [ ! -f "$database" ]; then echo "INSTALL_RESULT database-missing"; exit 1; fi
 preflight="$staged/database-preflight.json"
 if ! ELECTRON_RUN_AS_NODE=1 "$new/Contents/MacOS/T3 Code (Beta)" \
@@ -1003,59 +1030,145 @@ if ! ELECTRON_RUN_AS_NODE=1 "$new/Contents/MacOS/T3 Code (Beta)" \
   < "$preflight" 2>> "$staged/database-preflight.err"; then
   echo "INSTALL_RESULT database-incompatible"; exit 1
 fi
+`;
 
-# Any failure after the quit reopens what was running, so a failed install never leaves T3 closed.
-reopen_old() {
-  if [ "$was_running" = 1 ] && [ -e "$app" ]; then open "$app"
-  elif [ "$legacy_was_running" = 1 ]; then open "$legacy"; fi
+// Runs on the target Mac. Matches processes by the literal bundle path: the
+// parentheses in the app name are special in a regex.
+export const INSTALL_SCRIPT = String.raw`
+set -u -o pipefail
+umask 077
+commit="$1"; zip="$2"; identity="$3"
+app="/Applications/T3 Code (Beta).app"
+root="$HOME/.local/share/t3-updates"
+marker="$root/installed-commit"
+# Pro ran the app from the production worktree before installs moved to /Applications.
+legacy="$HOME/.local/share/worktrees/t3code/production/release/mac-arm64/T3 Code (Beta).app"
+# Processes whose executable lies inside the bundle, matched from the start of the path.
+bundle_pids() { ps -axo pid=,comm= | awk -v p="$1/Contents/" '{ pid = $1; sub(/^ *[0-9]+ /, ""); if (index($0, p) == 1) print pid }'; }
+running_at() { [ -n "$(bundle_pids "$1")" ]; }
+running() { running_at "$app" || running_at "$legacy"; }
+# The app's window process runs the executable bare; helpers and servers run it with a script or flags.
+gui_running_at() { ps -axo args= | awk -v e="$1/Contents/MacOS/T3 Code (Beta)" '$0 == e || index($0, e " -psn_") == 1 { found = 1 } END { exit !found }'; }
+
+profile="${"${T3CODE_HOME:-$HOME/.t3}"}"
+data="$profile/userdata"
+db="$data/statev2.sqlite"
+healthy() {
+  gui_running_at "$app" || return 1
+  local runtime="$data/server-runtime.json" pid port
+  pid=$(plutil -extract pid raw -expect integer "$runtime" 2>/dev/null) || return 1
+  port=$(plutil -extract port raw -expect integer "$runtime" 2>/dev/null) || return 1
+  [ "$(ps -p "$pid" -o comm=)" = "$app/Contents/MacOS/T3 Code (Beta)" ] || return 1
+  lsof -nP -a -p "$pid" -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1 || return 1
+  curl -qfsS --noproxy '*' --max-time 3 "http://127.0.0.1:$port/.well-known/t3/environment" 2>/dev/null |
+    plutil -extract environmentId raw -expect string - 2>/dev/null | grep -q .
 }
+wait_ready() {
+  local deadline=$((SECONDS + 120))
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    if healthy; then sleep 15; healthy && return 0; fi
+    sleep 2
+  done
+  return 1
+}
+fail() { echo "INSTALL_RESULT $1"; exit 1; }
+mkdir -p "$root" || fail busy
+staged=""
+cleanup() {
+  if [ -n "$staged" ]; then rm -rf "$staged"; fi
+}
+trap cleanup EXIT
+[ ! -e "$root/rejected-$commit" ] || fail quarantined
+if [ "$(cat "$marker" 2>/dev/null)" = "$commit" ]; then
+  gui_running_at "$app" || fail app-closed
+  healthy || fail already-unhealthy
+  echo "INSTALL_RESULT already"; exit 0
+fi
+[ -d "$app" ] && [ ! -L "$db" ] || fail missing-installation
+staged=$(mktemp -d "$root/stage.XXXXXXXX") || fail backup-failed
+ditto -x -k "$zip" "$staged" || { echo "INSTALL_RESULT unpack-failed"; exit 1; }
+new="$staged/T3 Code (Beta).app"
+codesign --verify --deep --strict "$new" || { echo "INSTALL_RESULT signature-invalid"; exit 1; }
+codesign -dvv "$new" 2>&1 | grep -F -- "Authority=$identity" >/dev/null || { echo "INSTALL_RESULT wrong-signer"; exit 1; }
 
-was_running=0
-legacy_was_running=0
-if gui_running_at "$app"; then was_running=1; fi
-if gui_running_at "$legacy"; then legacy_was_running=1; fi
-if running; then
-  # Telling an app that is not running to quit would launch it first.
+${DATABASE_PREFLIGHT_SCRIPT}
+
+stop_app() {
+  local path
   for path in "$app" "$legacy"; do
     if gui_running_at "$path"; then
-      osascript -e "tell application (POSIX file \"$path\" as text) to quit" >/dev/null 2>&1
+      osascript -e "tell application (POSIX file \"$path\" as text) to quit" >/dev/null 2>&1 || return 1
     fi
   done
-  for _ in $(seq 1 30); do gui_running_at "$app" || gui_running_at "$legacy" || break; sleep 1; done
-  # Helpers (device tools, the resource monitor) and orphaned servers outlive the app's quit.
-  for signal in TERM KILL; do
-    for path in "$app" "$legacy"; do
-      for pid in $(bundle_pids "$path"); do kill -"$signal" "$pid" 2>/dev/null; done
-    done
-    for _ in $(seq 1 10); do running || break; sleep 1; done
-    running || break
-  done
-  if running; then reopen_old; echo "INSTALL_RESULT old-app-still-running"; exit 1; fi
-fi
-
-# Puts the old app back, then reopens whichever app was running before.
-restore() {
-  if [ -e "$previous/T3 Code (Beta).app" ]; then
-    mv "$previous/T3 Code (Beta).app" "$app" || return 1
-  fi
-  reopen_old
-  rm -rf "$staged"
+  for _ in $(seq 1 45); do running || break; sleep 1; done
+  if running || lsof -t "$db" >/dev/null 2>&1; then return 1; fi
 }
-
-rm -rf "$previous/T3 Code (Beta).app"
-if [ -e "$app" ]; then mv "$app" "$previous/" || { reopen_old; echo "INSTALL_RESULT move-old-failed"; exit 1; }; fi
-mv "$new" "$app" || { restore; echo "INSTALL_RESULT move-new-failed"; exit 1; }
-open "$app"
-for _ in $(seq 1 60); do gui_running_at "$app" && break; sleep 1; done
-sleep 15
-if ! gui_running_at "$app"; then
-  rm -rf "$root/$commit/failed.app"; mv "$app" "$root/$commit/failed.app"
-  if restore; then echo "INSTALL_RESULT new-app-did-not-start-rolled-back"; else echo "INSTALL_RESULT new-app-did-not-start-restore-failed"; fi
-  exit 1
+# The shell remains in charge even when Electron never starts its backend.
+previous=$(mktemp -d "$root/rollback-$commit.XXXXXXXX") || fail backup-failed
+saved="$previous/T3 Code (Beta).app"
+failed="$previous/rejected"
+mkdir "$failed" || fail backup-failed
+# All rollback moves must be renames. A cross-volume move would need space for another copy.
+device=$(stat -f %d "$previous") || fail backup-failed
+[ "$(stat -f %d "$data")" = "$device" ] && [ "$(stat -f %d "$app")" = "$device" ] || fail backup-failed
+reopen() { env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/open --env "T3CODE_HOME=$profile" "$app" && wait_ready; }
+before_swap_failed() {
+  trap '' HUP INT TERM
+  if ! gui_running_at "$app"; then
+    if running || lsof -t "$db" >/dev/null 2>&1; then fail busy; fi
+    reopen || fail restore-failed
+  fi
+  fail "$1"
+}
+# Parse the whole transaction from SSH stdin before taking the old app offline.
+{
+trap 'before_swap_failed interrupted' HUP INT TERM
+stop_app || before_swap_failed busy
+# Clone the quiescent SQLite set together. Keep rejected writes for recovery.
+for file in "$db" "$db-wal" "$db-shm" "$db-journal"; do
+  if [ -e "$file" ]; then
+    [ -f "$file" ] && [ ! -L "$file" ] && cp -cp "$file" "$previous/" || before_swap_failed backup-failed
+  fi
+done
+[ -f "$previous/statev2.sqlite" ] || before_swap_failed backup-failed
+if [ -f "$marker" ]; then cp "$marker" "$previous/" || before_swap_failed backup-failed; fi
+if running || lsof -t "$db" >/dev/null 2>&1; then before_swap_failed busy; fi
+rollback() {
+  trap '' HUP INT TERM
+  if [ ! -d "$saved" ]; then before_swap_failed interrupted; fi
+  # Never replace an open database, even after a failed launch.
+  stop_app || stop_app || fail restore-busy
+  [ -d "$saved" ] && [ -f "$previous/statev2.sqlite" ] || fail restore-failed
+  if [ -e "$app" ]; then mv "$app" "$failed/" || fail restore-failed; fi
+  for file in "$db" "$db-wal" "$db-shm" "$db-journal"; do
+    if [ -e "$file" ]; then mv "$file" "$failed/" || fail restore-failed; fi
+  done
+  for file in "$previous"/statev2.sqlite*; do mv "$file" "$data/" || fail restore-failed; done
+  mv "$saved" "$app" || fail restore-failed
+  if [ -f "$previous/installed-commit" ]; then mv "$previous/installed-commit" "$marker" || fail restore-failed
+  elif [ -e "$marker" ]; then mv "$marker" "$failed/" || fail restore-failed; fi
+  reopen || fail restore-failed
+  fail rolled-back
+}
+# A lost SSH connection must not make the same candidate eligible for another swap.
+touch "$root/rejected-$commit" || before_swap_failed backup-failed
+trap rollback HUP INT TERM
+mv "$app" "$saved" || before_swap_failed move-old-failed
+mv "$new" "$app" || rollback
+reopen || rollback
+echo "$commit" > "$staged/marker" && mv "$staged/marker" "$marker" || rollback
+trap - HUP INT TERM
+unlink "$root/rejected-$commit" || fail marker-failed
+# Rotate only snapshots of successful upgrades. Rejected state stays in its own folder.
+verified="$root/verified-previous"
+if [ -f "$verified/.fork-sync-backup" ] && [ ! -L "$verified" ]; then
+  rm -rf "$verified" || fail backup-rotation-failed
 fi
-echo "$commit" > "$marker"
-rm -rf "$root/$commit"
+if [ ! -e "$verified" ]; then
+  touch "$previous/.fork-sync-backup" && mv "$previous" "$verified" || fail backup-rotation-failed
+fi
 echo "INSTALL_RESULT installed"
+}
 `;
 
 function installOn(machine: string, commit: string, zipPath: string): string {
@@ -1071,27 +1184,48 @@ function installOn(machine: string, commit: string, zipPath: string): string {
       },
     );
     if (reach.status !== 0) return "unreachable";
-    zip = `.local/share/t3-updates/${commit}.zip`;
+    zip = `.local/share/t3-updates/${commit}-${runId}.zip`;
     const copied = run("install", "scp", ["-q", ...SSH_OPTIONS, zipPath, `${machine}:${zip}`], {
       allowFail: true,
       timeoutMs: 20 * MINUTE,
     });
-    if (copied.status !== 0) return "copy-failed";
+    if (copied.status !== 0) {
+      run("install", "ssh", [...SSH_OPTIONS, machine, `rm -f "$HOME/${zip}"`], { allowFail: true });
+      return "copy-failed";
+    }
     zip = `$HOME/${zip}`;
   }
-  const args = ["-s", "--", commit, zip, IDENTITY];
+  // The kernel releases this lock even if the SSH process dies.
+  const lock = ".local/share/t3-updates/install.lock";
+  if (local) NodeFS.mkdirSync(NodePath.dirname(NodePath.join(HOME, lock)), { recursive: true });
+  const args = [
+    "-t",
+    "0",
+    NodePath.join(HOME, lock),
+    "/bin/bash",
+    "-s",
+    "--",
+    commit,
+    zip,
+    IDENTITY,
+  ];
   const result = local
-    ? run("install", "bash", args, { input: INSTALL_SCRIPT, allowFail: true })
+    ? run("install", "/usr/bin/lockf", args, { input: INSTALL_SCRIPT, allowFail: true })
     : run(
         "install",
         "ssh",
-        [...SSH_OPTIONS, machine, `bash -s -- ${commit} "${zip}" '${IDENTITY}'`],
+        [
+          ...SSH_OPTIONS,
+          machine,
+          `/usr/bin/lockf -t 0 "$HOME/${lock}" /bin/bash -s -- ${commit} "${zip}" '${IDENTITY}' || { code=$?; if [ "$code" = 75 ]; then echo "INSTALL_RESULT busy"; fi; exit "$code"; }`,
+        ],
         { input: INSTALL_SCRIPT, allowFail: true },
       );
   const marker = result.stdout.split("\n").find((line) => line.startsWith("INSTALL_RESULT "));
   if (!local)
     run("install", "ssh", [...SSH_OPTIONS, machine, `rm -f "${zip}"`], { allowFail: true });
-  return marker
+  if (result.status === 75) return "busy";
+  return marker && (result.status === 0 || !/^INSTALL_RESULT (installed|already)$/.test(marker))
     ? marker.slice("INSTALL_RESULT ".length)
     : `no-result (exit ${String(result.status)})`;
 }
@@ -1132,6 +1266,10 @@ export function handoffTaken(status: number | null): "recorded" | "covered" | "f
   return "failed";
 }
 
+export function canHandOffMerge(step: string, upstream: string, forkOnly: boolean) {
+  return !forkOnly && PUSH_STEPS.has(step) && upstream !== "unknown";
+}
+
 function handoff(step: string, reason: string, key: string, refs: Refs) {
   const state = readState();
   const now = new Date();
@@ -1155,14 +1293,14 @@ function handoff(step: string, reason: string, key: string, refs: Refs) {
     );
     return;
   }
-  const push = PUSH_STEPS.has(step) && refs.upstreamMain !== "unknown";
+  const push = canHandOffMerge(step, refs.upstreamMain, FORK_ONLY);
   const what =
     step === "install"
       ? "The nightly fork sync built and pushed production, but installing it failed on some machines. Machines that report installed or already are fine; a failed machine was rolled back where it could be."
       : `The nightly fork sync stopped at the ${step} step. It pushed nothing and changed no machine.`;
   const todo =
     step === "install"
-      ? "Find out why the install failed on each failed machine from its INSTALL_RESULT in the log, and fix the cause. The next nightly run retries every machine that is not on the new commit."
+      ? "Find out why the install failed on each failed machine from its INSTALL_RESULT in the log, and fix the cause. A rejected build is quarantined. Diagnose it and ship a corrected commit. An unreachable machine blocks all later machines until the next run."
       : push
         ? `Merge upstream/main (${refs.upstreamMain}) into origin/main (${refs.originMain}) in the Ticket's worktree and resolve every conflict, keeping each fork commit's behavior; upstream wins only where the fork has no intent of its own. upstream/main is the main branch of github.com/pingdotgg/t3code, the repository dungle-scrubs/t3code is a fork of. The project's own check installs the dependencies and typechecks the whole repository, so the Ticket's checks need only cover the merge: the candidate contains upstream/main and descends from origin/main. Commit the result there. Do not push, build or install the app, and do not touch the checkout below: graybox pushes the verified candidate to origin/main, and the next nightly run builds and installs it.`
         : "Find out what stopped the sync from the log and fix the cause. If it is in the fork's code, specify the fix as a commit on origin/main; otherwise say what the Owner must do.";
@@ -1223,12 +1361,14 @@ async function main(): Promise<Outcome> {
   try {
     refs = fetchRefs();
     commitBefore = prepareCheckout(refs.originMain);
-    const merged = mergeUpstream();
+    const merged = !FORK_ONLY && mergeUpstream();
     let commit = git("merge", "rev-parse", "HEAD");
     say(
       merged
         ? `merged upstream/main into production as ${commit}`
-        : `production ${commit} already has upstream/main`,
+        : FORK_ONLY
+          ? `fork-only build of ${commit}`
+          : `production ${commit} already has upstream/main`,
     );
     if (SKIP_INSTALL && !merged) return { kind: "up-to-date" };
 
@@ -1261,28 +1401,49 @@ async function main(): Promise<Outcome> {
     }
     say(`signed build ${zipPath}`);
 
-    if (merged) {
-      if (DRY_RUN) {
-        say("dry run: not pushing; resetting production to origin/main");
-        git("checkout", "reset", "--hard", "--quiet", commitBefore);
-      } else {
-        git("push", "push", "--quiet", "origin", "production:main");
-        say("pushed production to origin/main");
-      }
-    }
-    if (SKIP_INSTALL || DRY_RUN) return { kind: "installed", commit, results: {} };
-
-    const results: Record<string, string> = {};
-    for (const machine of MACHINES) {
-      say(`installing on ${machine}`);
-      results[machine] = installOn(machine, commit, zipPath);
-      say(`${machine}: ${results[machine]}`);
-      // One failed machine stops the rest, so a broken installer takes down at most one Mac.
-      if (!["installed", "already", "unreachable"].includes(results[machine] ?? "")) break;
-    }
-    const failed = Object.entries(results).filter(
-      ([, result]) => !["installed", "already", "unreachable"].includes(result),
+    const results = rollout(
+      commit,
+      STATE_DIR,
+      () => {
+        const stage = NodeFS.mkdtempSync(NodePath.join(STATE_DIR, "trial-"));
+        try {
+          say("checking the signed desktop with an isolated project and replay agent");
+          run("trial", "ditto", ["-x", "-k", zipPath, stage]);
+          const app = NodePath.join(stage, APP_NAME);
+          run("trial", "codesign", ["--verify", "--deep", "--strict", app]);
+          const signer = NodeChildProcess.spawnSync("codesign", ["-dvv", app], {
+            encoding: "utf8",
+          });
+          if (signer.status !== 0 || !signer.stderr.includes("Authority=" + IDENTITY))
+            throw new StepFailed("trial", "unexpected signer");
+          run("trial", process.execPath, [
+            "scripts/smoke-desktop-app.ts",
+            "--fork-sync",
+            "--executable",
+            NodePath.join(app, "Contents/MacOS/T3 Code (Beta)"),
+            "--artifacts-dir",
+            NodePath.join(STATE_DIR, "runs", runId),
+          ]);
+        } finally {
+          NodeFS.rmSync(stage, { recursive: true, force: true });
+        }
+      },
+      (machine) => {
+        say(`checking ${machine}`);
+        const result = installOn(machine, commit, zipPath);
+        say(`${machine}: ${result}`);
+        return result;
+      },
+      () => {
+        if (merged) {
+          git("push", "push", "--quiet", "origin", "production:main");
+          say("pushed production to origin/main");
+        }
+        commitBefore = undefined;
+        return !SKIP_INSTALL;
+      },
     );
+    const failed = Object.entries(results).filter(([, result]) => !installed(result));
     if (failed.length > 0) {
       handoff(
         "install",
@@ -1365,7 +1526,9 @@ if (import.meta.main) {
   initializeLog();
   if (DRY_RUN) {
     say(
-      `dry run: would fetch origin/main and upstream/main, prepare production (checking index.lock), merge upstream/main, and on at most ${MAX_CONFLICT_FILES} conflicts run hcn ${resolverArgs(RESOLVER_TIMEOUT_SECONDS).join(" ")} with the conflict list and fork commit context on stdin, falling back to ${astra.model} on rate limits; verify conflicts, vp i and the merge commit (no commit hook); then typecheck, build, sign, push and install. A typecheck or build that fails after the merge would run the same resolver once per step with a ${REPAIR_TIMEOUT_SECONDS}-second limit, commit its change and check again. Failures would hand off to graybox, re-notifying after ${parseRenotifyDays(process.env.FORK_SYNC_RENOTIFY_DAYS)} days. No commands executed.`,
+      FORK_ONLY
+        ? "dry run: build origin/main without upstream, run signed trial, verify Air before Pro and Mini"
+        : `dry run: would fetch origin/main and upstream/main, prepare production (checking index.lock), merge upstream/main, and on at most ${MAX_CONFLICT_FILES} conflicts run hcn ${resolverArgs(RESOLVER_TIMEOUT_SECONDS).join(" ")} with the conflict list and fork commit context on stdin, falling back to ${astra.model} on rate limits; verify conflicts, vp i and the merge commit (no commit hook); then typecheck, build, sign, push and install. A typecheck or build that fails after the merge would run the same resolver once per step with a ${REPAIR_TIMEOUT_SECONDS}-second limit, commit its change and check again. Failures would hand off to graybox, re-notifying after ${parseRenotifyDays(process.env.FORK_SYNC_RENOTIFY_DAYS)} days. No commands executed.`,
     );
   } else {
     const outcome = await main();

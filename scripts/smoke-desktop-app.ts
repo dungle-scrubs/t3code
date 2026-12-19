@@ -20,6 +20,7 @@ const STEP_TIMEOUT_MS = 60_000;
 const { values } = NodeUtil.parseArgs({
   options: {
     executable: { type: "string" },
+    "fork-sync": { type: "boolean" },
     // An unpackaged app directory for a plain Electron executable, as PR CI runs it.
     app: { type: "string" },
     "artifacts-dir": { type: "string" },
@@ -36,6 +37,31 @@ const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-desktop-launc
 const t3Home = NodePath.join(home, "t3");
 NodeFS.mkdirSync(NodePath.join(t3Home, "userdata"), { recursive: true });
 NodeFS.copyFileSync(FIXTURE_DB, NodePath.join(t3Home, "userdata/statev2.sqlite"));
+
+const forkSync = values["fork-sync"];
+const workspace = NodePath.join(home, "workspace");
+if (forkSync) {
+  NodeFS.mkdirSync(workspace);
+  NodeFS.writeFileSync(
+    NodePath.join(t3Home, "userdata/settings.json"),
+    JSON.stringify({
+      providerInstances: {
+        devReplay: {
+          driver: "acpRegistry",
+          displayName: "Replay (dev)",
+          enabled: true,
+          config: {
+            source: "local",
+            commandPath: process.execPath,
+            commandArgs: [
+              NodePath.resolve(import.meta.dirname, "../apps/server/scripts/dev-replay-agent.ts"),
+            ],
+          },
+        },
+      },
+    }),
+  );
+}
 
 // Packaged builds turn off Electron's Node inspector fuse, so Playwright's `_electron.launch`
 // (which attaches through `--inspect`) never connects. Chromium's DevTools port still works.
@@ -79,15 +105,17 @@ try {
     [
       ...(values.app ? [NodePath.resolve(values.app)] : []),
       // Linux CI runners do not allow the Chromium sandbox's user namespaces.
-      "--no-sandbox",
+      ...(forkSync ? [] : ["--no-sandbox"]),
+      ...(forkSync
+        ? ["--use-mock-keychain", "--user-data-dir=" + NodePath.join(home, "electron")]
+        : []),
       "--remote-debugging-port=0",
     ],
     {
       stdio: ["ignore", "inherit", "pipe"],
-      // HOME stays real: on macOS a fake HOME has no login keychain, and safeStorage blocks the
-      // main process on a keychain dialog. macOS keeps its Electron profile in the runner's HOME.
+      // The fork trial runs alongside the installed Mac app with its own profile and mock keychain.
       env: {
-        ...process.env,
+        ...(forkSync ? { HOME: home, PATH: "/usr/bin:/bin:/usr/sbin:/sbin" } : process.env),
         XDG_CONFIG_HOME: NodePath.join(home, ".config"),
         XDG_DATA_HOME: NodePath.join(home, ".local/share"),
         T3CODE_HOME: t3Home,
@@ -106,12 +134,77 @@ try {
   const page =
     context.pages()[0] ?? (await context.waitForEvent("page", { timeout: STEP_TIMEOUT_MS }));
   try {
+    // A tiled desktop can open in compact mode with the thread list hidden.
+    if (forkSync) await page.setViewportSize({ width: 1280, height: 800 });
     step = `finding "${THREAD_TITLE}" in the sidebar`;
     const thread = page.locator("li[data-thread-item]", { hasText: THREAD_TITLE });
     await thread.waitFor({ timeout: STEP_TIMEOUT_MS });
     step = "opening the thread";
     await thread.click();
     await page.getByText(THREAD_MESSAGE).waitFor({ timeout: STEP_TIMEOUT_MS });
+    if (forkSync) {
+      const cli = (...args: string[]) => {
+        const result = NodeChildProcess.spawnSync(
+          executable,
+          [
+            NodePath.resolve(executable, "../../Resources/app.asar/apps/server/dist/bin.mjs"),
+            ...args,
+            "--base-dir",
+            t3Home,
+          ],
+          {
+            env: {
+              HOME: home,
+              PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+              ELECTRON_RUN_AS_NODE: "1",
+              T3CODE_HOME: t3Home,
+            },
+            timeout: STEP_TIMEOUT_MS,
+            encoding: "utf8",
+          },
+        );
+        if (result.status !== 0)
+          throw new Error(
+            "Replay check failed: " +
+              String(result.status) +
+              " " +
+              (result.stderr || result.stdout).slice(-500),
+          );
+        return result.stdout;
+      };
+      step = "creating the disposable replay project";
+      cli("project", "add", workspace);
+      step = "sending a local replay message";
+      // Like scenarios/t3.ts, wait only for the first ACP capability advertisement.
+      for (let attempt = 0; ; attempt++) {
+        try {
+          const response = cli(
+            "thread",
+            "start",
+            workspace,
+            "Check the update",
+            "--title",
+            "Fork replay check",
+            "--provider",
+            "devReplay",
+            "--model",
+            "multi-turn",
+            "--wait",
+            "--json",
+          );
+          const turn = JSON.parse(response);
+          if (turn.status !== "completed" || turn.reply?.trim() !== "first fixture turn complete") {
+            throw new Error("Replay did not return the expected reply");
+          }
+          break;
+        } catch (error) {
+          if (attempt >= 10 || !String(error).includes("is not advertised by provider devReplay"))
+            throw error;
+          await NodeTimersPromises.setTimeout(250);
+        }
+      }
+      console.log("Replay check passed with the expected reply.");
+    }
   } catch (error) {
     try {
       NodeFS.mkdirSync(artifactsDir, { recursive: true });

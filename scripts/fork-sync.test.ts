@@ -1,12 +1,15 @@
-// oxlint-disable effecttsgo/node-builtin-import -- The tests run git and a staged installer in temporary directories.
+// oxlint-disable effecttsgo/node-builtin-import -- The staged-changes test drives real git in a temporary repository.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import {
-  INSTALL_SCRIPT,
+  DATABASE_PREFLIGHT_SCRIPT,
   handoffArgs,
+  canHandOffMerge,
+  rollout,
+  INSTALL_SCRIPT,
   handoffKey,
   handoffTaken,
   buildRepairPrompt,
@@ -679,11 +682,15 @@ exit ${code}
       );
       // Run only the signed-candidate checks. Never execute the real install or quit commands.
       const start = INSTALL_SCRIPT.indexOf("codesign --verify");
-      const end = INSTALL_SCRIPT.indexOf("was_running=0");
+      const end = INSTALL_SCRIPT.indexOf("stop_app() {");
       expect(start).toBeGreaterThan(0);
       expect(end).toBeGreaterThan(start);
       expect(INSTALL_SCRIPT.indexOf("osascript")).toBeGreaterThan(end);
-      const check = INSTALL_SCRIPT.slice(start, end);
+      const check =
+        INSTALL_SCRIPT.slice(
+          INSTALL_SCRIPT.indexOf('profile="'),
+          INSTALL_SCRIPT.indexOf("healthy() {"),
+        ) + INSTALL_SCRIPT.slice(start, end);
       const result = NodeChildProcess.spawnSync(
         "/bin/bash",
         [
@@ -705,4 +712,190 @@ exit ${code}
       NodeFS.rmSync(root, { recursive: true, force: true });
     }
   });
+});
+
+describe("signed fork rollout", () => {
+  it("holds the other Macs until Air passes, including on retries", () => {
+    const state = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rollout-"));
+    try {
+      const calls: string[] = [];
+      const trial = () => {
+        calls.push("trial");
+      };
+      const attempt = (air: string) =>
+        rollout("a", state, trial, (machine) => {
+          calls.push(machine);
+          return machine === "air" ? air : "installed";
+        });
+      for (const condition of ["missing-installation", "already-unhealthy", "no-result (exit 1)"]) {
+        expect(
+          rollout(
+            "transient",
+            state,
+            () => {},
+            () => condition,
+          ),
+        ).toEqual({ air: condition });
+      }
+      const stages: string[] = [];
+      rollout(
+        "safe",
+        state,
+        () => {
+          stages.push("trial");
+        },
+        (machine) => {
+          stages.push(machine);
+          return "installed";
+        },
+        () => {
+          stages.push("publish");
+          return true;
+        },
+      );
+      expect(stages).toEqual(["trial", "publish", "air", "pro", "mini"]);
+      expect(attempt("app-closed")).toEqual({ air: "app-closed" });
+      expect(attempt("unreachable")).toEqual({ air: "unreachable" });
+      expect(attempt("already")).toEqual({ air: "already", pro: "installed", mini: "installed" });
+      expect(attempt("rolled-back")).toEqual({ air: "rolled-back" });
+      expect(() => attempt("installed")).toThrow("previously rejected");
+      expect(calls).toEqual([
+        "trial",
+        "air",
+        "trial",
+        "air",
+        "trial",
+        "air",
+        "pro",
+        "mini",
+        "trial",
+        "air",
+      ]);
+      expect(() =>
+        rollout(
+          "b",
+          state,
+          () => {
+            throw new Error("trial failed");
+          },
+          () => "installed",
+        ),
+      ).toThrow("trial failed");
+      for (const commit of ["b", "68216e51eaa9d95ee726d07bc120eeae64d1c844"]) {
+        expect(() =>
+          rollout(
+            commit,
+            state,
+            () => {
+              throw new Error("unexpected retry");
+            },
+            () => "installed",
+          ),
+        ).toThrow("previously rejected");
+      }
+    } finally {
+      NodeFS.rmSync(state, { recursive: true, force: true });
+    }
+  });
+
+  it("never hands an urgent build failure to an upstream merge resolver", () => {
+    expect(canHandOffMerge("build", "skipped", true)).toBe(false);
+    expect(canHandOffMerge("build", "abc", false)).toBe(true);
+  });
+
+  it.each(["dead-backend", "hangup", "ready", "backup-failed", "database-incompatible"])(
+    "runs the installer against disposable files: %s",
+    (mode) => {
+      const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-rollback-"));
+      try {
+        const app = NodePath.join(home, "test.app");
+        const data = NodePath.join(home, ".t3/userdata");
+        const root = NodePath.join(home, ".local/share/t3-updates");
+        for (const dir of [app, data, root]) NodeFS.mkdirSync(dir, { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(app, "version"), "old");
+        NodeFS.writeFileSync(NodePath.join(root, "installed-commit"), "old\n");
+        NodeFS.writeFileSync(NodePath.join(data, "statev2.sqlite"), "original");
+        NodeFS.writeFileSync(NodePath.join(data, "statev2.sqlite-wal"), "pending");
+        const script = INSTALL_SCRIPT.replace(
+          'app="/Applications/T3 Code (Beta).app"',
+          'app="$HOME/test.app"',
+        )
+          .replace(
+            DATABASE_PREFLIGHT_SCRIPT,
+            'if [ "$mode" = database-incompatible ]; then fail database-incompatible; fi',
+          )
+          .replace(
+            'env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/open --env "T3CODE_HOME=$profile"',
+            "open",
+          )
+          .replace(
+            "fail() {",
+            () => String.raw`
+ditto() { mkdir "$staged/T3 Code (Beta).app"; echo candidate > "$staged/T3 Code (Beta).app/version"; }
+codesign() { echo "Authority=test" >&2; }
+mv() {
+  command mv "$@" || return 1
+  if [ "$mode" = hangup ] && [ "$2" = "$saved" ]; then kill -HUP $$; fi
+}
+stat() { echo 1; }
+running() { return 1; }
+lsof() { return 1; }
+
+cp() { if [ "$mode" = backup-failed ]; then return 1; fi; if [ "$1" = -cp ]; then shift; fi; command cp "$@"; }
+open() {
+  if grep -q candidate "$app/version"; then
+    echo migrated > "$db"; echo changed > "$db-wal"; echo new > "$db-shm"
+  fi
+}
+gui_running_at() { return 0; }
+sleep() { :; }
+healthy() { [ "$mode" = ready ] || grep -q old "$app/version"; }
+fail() {`,
+          )
+          .replace(
+            "# The shell remains in charge",
+            'stop_app() { touch "$HOME/quit"; return 0; }\n# The shell remains in charge',
+          )
+          .replace("SECONDS + 120", "SECONDS + 1");
+        expect(script).not.toContain("/Applications/");
+        expect(script).not.toContain("/usr/bin/open");
+        const result = NodeChildProcess.spawnSync(
+          "/bin/bash",
+          ["-s", "--", "new", "unused", "test"],
+          {
+            input: script,
+            env: { HOME: home, PATH: "/usr/bin:/bin", mode },
+            encoding: "utf8",
+            timeout: 10000,
+          },
+        );
+        expect(result.error).toBeUndefined();
+        expect(NodeFS.existsSync(NodePath.join(home, "quit"))).toBe(
+          mode !== "database-incompatible",
+        );
+        const ok = mode === "ready";
+        expect(result.stdout.trim()).toBe(
+          "INSTALL_RESULT " +
+            (ok
+              ? "installed"
+              : mode === "dead-backend" || mode === "hangup"
+                ? "rolled-back"
+                : mode),
+        );
+        const read = (file: string) => NodeFS.readFileSync(file, "utf8").trim();
+        if (ok) {
+          const backup = NodePath.join(root, "verified-previous");
+          expect(read(NodePath.join(backup, "T3 Code (Beta).app/version"))).toBe("old");
+          expect(read(NodePath.join(backup, "statev2.sqlite"))).toBe("original");
+        }
+        expect(read(NodePath.join(app, "version"))).toBe(ok ? "candidate" : "old");
+        expect(read(NodePath.join(root, "installed-commit"))).toBe(ok ? "new" : "old");
+        expect(read(NodePath.join(data, "statev2.sqlite"))).toBe(ok ? "migrated" : "original");
+        expect(read(NodePath.join(data, "statev2.sqlite-wal"))).toBe(ok ? "changed" : "pending");
+        expect(NodeFS.existsSync(NodePath.join(data, "statev2.sqlite-shm"))).toBe(ok);
+      } finally {
+        NodeFS.rmSync(home, { recursive: true, force: true });
+      }
+    },
+  );
 });

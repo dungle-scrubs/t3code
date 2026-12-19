@@ -6,3 +6,6 @@ queue:
   jobs:
     fork-sync:
       command: [mise, exec, node@26, --, node, scripts/fork-sync.ts]
+    # Urgent fork fixes use the same trial and rollout without merging upstream.
+    fork-only:
+      command: [mise, exec, node@26, --, node, scripts/fork-sync.ts, --fork-only]
