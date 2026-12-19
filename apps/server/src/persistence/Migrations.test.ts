@@ -334,38 +334,37 @@ const seedAwaitedRetryRows = Effect.gen(function* () {
 });
 
 describe("fork ScheduledTaskAwaitedRetry ledger upgrade", () => {
-  for (const [retryId, schema] of [
-    [150, retrySchema],
-    [162, retrySchemaAt162],
-  ] as const) {
-    it.effect(`repairs a database that recorded the retry at ${retryId}`, () =>
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* seedForkRetry(retryId, schema);
-        const before = yield* history;
-        assert.deepStrictEqual(yield* runMigrations({ toMigrationInclusive: retryId - 1 }), []);
-        assert.deepStrictEqual(yield* history, before);
-        yield* seedAwaitedRetryRows;
-        const task = yield* sql`SELECT * FROM scheduled_tasks WHERE task_id = 'retry-task'`;
-        const thread =
-          yield* sql`SELECT * FROM orchestration_v2_projection_threads WHERE thread_id = 'retry-thread'`;
+  it.effect.each([
+    { retryId: 150, schema: retrySchema },
+    { retryId: 162, schema: retrySchemaAt162 },
+  ] as const)("repairs a database that recorded the retry at $retryId", ({ retryId, schema }) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* seedForkRetry(retryId, schema);
+      const before = yield* history;
+      assert.deepStrictEqual(yield* runMigrations({ toMigrationInclusive: retryId - 1 }), []);
+      assert.deepStrictEqual(yield* history, before);
+      yield* seedAwaitedRetryRows;
+      const task = yield* sql`SELECT * FROM scheduled_tasks WHERE task_id = 'retry-task'`;
+      const thread =
+        yield* sql`SELECT * FROM orchestration_v2_projection_threads WHERE thread_id = 'retry-thread'`;
 
-        assert.deepStrictEqual(
-          yield* runMigrations(),
-          migrationManifest.filter(([id]) => id >= retryId),
-        );
-        assert.deepStrictEqual(yield* runMigrations(), []);
-        assert.deepStrictEqual(
-          yield* sql`SELECT * FROM scheduled_tasks WHERE task_id = 'retry-task'`,
-          task,
-        );
-        assert.deepStrictEqual(
-          yield* sql`SELECT * FROM orchestration_v2_projection_threads WHERE thread_id = 'retry-thread'`,
-          thread,
-        );
-        assert.deepStrictEqual(yield* history, migrationManifest);
-        assert.deepStrictEqual(
-          (yield* sql<{ readonly name: string }>`
+      assert.deepStrictEqual(
+        yield* runMigrations(),
+        migrationManifest.filter(([id]) => id >= retryId),
+      );
+      assert.deepStrictEqual(yield* runMigrations(), []);
+      assert.deepStrictEqual(
+        yield* sql`SELECT * FROM scheduled_tasks WHERE task_id = 'retry-task'`,
+        task,
+      );
+      assert.deepStrictEqual(
+        yield* sql`SELECT * FROM orchestration_v2_projection_threads WHERE thread_id = 'retry-thread'`,
+        thread,
+      );
+      assert.deepStrictEqual(yield* history, migrationManifest);
+      assert.deepStrictEqual(
+        (yield* sql<{ readonly name: string }>`
           SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (
             'orchestration_v2_projection_threads_active_group_idx',
             'orchestration_command_receipts_legacy_thread_idx',
@@ -373,16 +372,16 @@ describe("fork ScheduledTaskAwaitedRetry ledger upgrade", () => {
             'thread_awaited_retries'
           ) ORDER BY name
         `).map((row) => row.name),
-          [
-            "orchestration_command_receipts_legacy_thread_idx",
-            "orchestration_v2_projection_threads_active_group_idx",
-            "scheduled_task_awaited_retries",
-            "thread_awaited_retries",
-          ],
-        );
-      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
-    );
-  }
+        [
+          "orchestration_command_receipts_legacy_thread_idx",
+          "orchestration_v2_projection_threads_active_group_idx",
+          "scheduled_task_awaited_retries",
+          "thread_awaited_retries",
+        ],
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("still rejects a retry row that is not the final recorded migration", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
