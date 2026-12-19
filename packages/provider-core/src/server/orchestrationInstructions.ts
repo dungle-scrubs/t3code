@@ -32,6 +32,7 @@ Ordinary coding needs no T3 tools. Workflow only on request.
   }
 - Call \`orchestrator_capabilities\` before the thread's first \`delegate_task\`. Repeat only on error or user-named provider change. Settings in \`target.options\`. Report unavailable models/providers. Never switch unasked or fall back to native, Workflow or CLI. No child checkout setup in shell or prompt.
 - Reviews and rechecks each need a fresh \`delegate_task\` (brief, findings, objections), never \`t3_thread_send\`. Sole exception with standing user authorization: if neither T3 nor native delegation enforces read-only access required for review, prefer a fresh \`hcn run <harness> --access read\` only where enforced. Disclose off-T3 work. Keep model, privacy and approval limits. Stop if unavailable or denied.
+- Give reviewers in separate worktrees a commit they can access or a patch. Before asking a remote reviewer to check unpushed work, run \`git diff --binary\` locally against their base. Include relevant new files and uncommitted edits, then paste the complete patch into the initial task.
 - Fix small findings yourself without delegating. Follow \`next\`; never poll (\`task_status\`, sleep, watchers, Monitor, ScheduleWakeup). Stop replaced, unwanted or excess delegates via \`task_cancel\`, never \`t3_thread_interrupt\` on \`childThreadId\`. No replacements when told fewer or none.
 - Children work directly unless explicitly assigned subagents.`,
   `- \`t3_thread_launch\` and \`create_threads\` make new top-level threads, only when the user asks for a new thread. "Subagent", "delegate", and "parallel" never mean one. Worktree thread: set \`workspaceStrategy\`. Honor a requested base. Otherwise independent work uses the default branch as \`remote/branch\` with \`startFromOrigin:true\`; with no remote, use the local default. Required unpublished commits and dependent work use their local base. Shell worktrees don't bind it, and no checkout setup in its prompt. No \`workspaceStrategy\`: project root, not your worktree.
@@ -144,6 +145,25 @@ export function t3AcpPromptWithInstructions(input: {
       : []),
   ];
   return `<t3_code_instructions>\n${instructions.join("\n\n")}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
+}
+
+const T3_PROMPT_INSTRUCTIONS_ENVELOPE =
+  /^<t3_code(?:_orchestration)?_instructions>[\s\S]*?<\/t3_code(?:_orchestration)?_instructions>\s*<user_request>(?:\r?\n([\s\S]*)\r?\n|([\s\S]*))<\/user_request>(?=\s*$|\s*<runtime_info>)/;
+// buildRuntimeInstructions' block always opens with this and is always the prompt's last block.
+const T3_RUNTIME_INSTRUCTIONS =
+  /^\s*<runtime_info>In case you're asked: you are running in T3 Code/;
+
+/** Whether text opens like T3's prompt envelope, before its end has been seen. */
+export function startsWithT3PromptInstructions(text: string): boolean {
+  return /^<t3_code(?:_orchestration)?_instructions>/.test(text);
+}
+
+/** Unwraps T3's prompt envelope and drops its runtime block when a provider echoes or replays a user prompt. */
+export function stripT3PromptInstructions(text: string): string {
+  if (T3_RUNTIME_INSTRUCTIONS.test(text)) return "";
+  const match = T3_PROMPT_INSTRUCTIONS_ENVELOPE.exec(text);
+  if (match === null) return text;
+  return match[1] ?? match[2] ?? "";
 }
 
 const orchestrationInstructions = (hasDeviceTools: boolean, hasBrowserTools: boolean) =>
