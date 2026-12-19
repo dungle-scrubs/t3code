@@ -6,6 +6,8 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as SqlError from "effect/sql/SqlError";
+import * as Migrator from "effect/sql/Migrator";
 import * as Ref from "effect/Ref";
 import * as Logger from "effect/Logger";
 import * as Console from "effect/Console";
@@ -17,7 +19,13 @@ import {
 } from "@t3tools/shared/databaseMigrationLog";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 
-import { BUILD_MIGRATION_HEAD, migrationManifest, runMigrations } from "./Migrations.ts";
+import {
+  BUILD_MIGRATION_HEAD,
+  checkDatabaseFile,
+  migrationManifest,
+  runMigrations,
+} from "./Migrations.ts";
+import activeThreadGroupIndex from "./Migrations/150_ActiveThreadGroupIndex.ts";
 
 const v2Migrations = migrationManifest.filter(([id]) => id >= 55);
 const newerMigrationId = BUILD_MIGRATION_HEAD + 1;
@@ -258,6 +266,214 @@ describe("runMigrations", () => {
       `;
       assert.deepStrictEqual(JSON.parse(event!.payload_json), JSON.parse(row!.payload_json));
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+});
+
+// Fork builds shipped ScheduledTaskAwaitedRetry at 150 (df2902771b), renumbered to 162
+// (310d957f0f) as upstream claimed each id. The SQL below is what those migrations ran on a
+// database seeded one migration short, never the current 166, which would create upstream indexes.
+const retrySchema = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`ALTER TABLE scheduled_tasks ADD COLUMN awaited_retry INTEGER NOT NULL DEFAULT 0`;
+  yield* sql`CREATE INDEX scheduled_task_awaited_retries ON scheduled_tasks(thread_id, task_id)
+    WHERE awaited_retry = 1 AND enabled = 1 AND next_run_at IS NOT NULL`;
+  yield* sql`CREATE INDEX thread_awaited_retries ON orchestration_v2_projection_threads(thread_id)
+    WHERE CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.awaitedRetries[0]') END IS NOT NULL`;
+});
+
+// The fork's 162 also repaired the group index its 150 builds had skipped.
+const retrySchemaAt162 = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const groupIndex = yield* sql`
+    SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'orchestration_v2_projection_threads_active_group_idx'
+  `;
+  if (groupIndex.length === 0) yield* activeThreadGroupIndex;
+  const column =
+    yield* sql`SELECT 1 FROM pragma_table_info('scheduled_tasks') WHERE name = 'awaited_retry'`;
+  if (column.length > 0) return;
+  yield* retrySchema;
+});
+
+const seedForkRetry = (
+  id: 150 | 162,
+  effect: Effect.Effect<void, SqlError.SqlError, SqlClient.SqlClient>,
+) =>
+  Effect.gen(function* () {
+    yield* runMigrations({ toMigrationInclusive: id === 150 ? 149 : 161 });
+    yield* Migrator.make({})({
+      loader: Migrator.fromRecord({ [`${id}_ScheduledTaskAwaitedRetry`]: effect }),
+    });
+  });
+
+const seedAwaitedRetryRows = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`
+    INSERT INTO scheduled_tasks (
+      task_id, title, prompt, enabled, schedule_json, project_id, thread_id,
+      workspace_strategy_json, model_selection_json, runtime_mode, interaction_mode,
+      created_by, creation_source, created_at, updated_at, next_run_at,
+      last_run_status, run_count, awaited_retry
+    ) VALUES (
+      'retry-task', 'Retry the awaited thread', 'Continue the work', 1,
+      '{"kind":"scheduled","hour":9}', 'retry-project', 'retry-thread',
+      '{"mode":"inherit"}', '{}', 'local', 'default',
+      'user', 'user', '2026-12-16T00:00:00.000Z', '2026-12-16T00:00:00.000Z',
+      '2026-12-17T09:00:00.000Z', 'succeeded', 3, 1
+    )
+  `;
+  yield* sql`
+    INSERT INTO orchestration_v2_projection_threads (
+      thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+      active_provider_thread_id, created_at, updated_at, payload_json
+    ) VALUES (
+      'retry-thread', 'retry-project', 'Awaited work', 'codex', 'local', 'default',
+      'retry-provider-thread', '2026-12-16T00:00:00.000Z', '2026-12-16T00:00:00.000Z',
+      '{"title":"Awaited work","awaitedRetries":[{"id":"retry-task","title":"Retry the awaited thread","nextRunAt":"2026-12-17T09:00:00.000Z"}]}'
+    )
+  `;
+});
+
+describe("fork ScheduledTaskAwaitedRetry ledger upgrade", () => {
+  for (const [retryId, schema] of [
+    [150, retrySchema],
+    [162, retrySchemaAt162],
+  ] as const) {
+    it.effect(`repairs a database that recorded the retry at ${retryId}`, () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* seedForkRetry(retryId, schema);
+        const before = yield* history;
+        assert.deepStrictEqual(yield* runMigrations({ toMigrationInclusive: retryId - 1 }), []);
+        assert.deepStrictEqual(yield* history, before);
+        yield* seedAwaitedRetryRows;
+        const task = yield* sql`SELECT * FROM scheduled_tasks WHERE task_id = 'retry-task'`;
+        const thread =
+          yield* sql`SELECT * FROM orchestration_v2_projection_threads WHERE thread_id = 'retry-thread'`;
+
+        assert.deepStrictEqual(
+          yield* runMigrations(),
+          migrationManifest.filter(([id]) => id >= retryId),
+        );
+        assert.deepStrictEqual(yield* runMigrations(), []);
+        assert.deepStrictEqual(
+          yield* sql`SELECT * FROM scheduled_tasks WHERE task_id = 'retry-task'`,
+          task,
+        );
+        assert.deepStrictEqual(
+          yield* sql`SELECT * FROM orchestration_v2_projection_threads WHERE thread_id = 'retry-thread'`,
+          thread,
+        );
+        assert.deepStrictEqual(yield* history, migrationManifest);
+        assert.deepStrictEqual(
+          (yield* sql<{ readonly name: string }>`
+          SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (
+            'orchestration_v2_projection_threads_active_group_idx',
+            'orchestration_command_receipts_legacy_thread_idx',
+            'scheduled_task_awaited_retries',
+            'thread_awaited_retries'
+          ) ORDER BY name
+        `).map((row) => row.name),
+          [
+            "orchestration_command_receipts_legacy_thread_idx",
+            "orchestration_v2_projection_threads_active_group_idx",
+            "scheduled_task_awaited_retries",
+            "thread_awaited_retries",
+          ],
+        );
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+    );
+  }
+  it.effect("still rejects a retry row that is not the final recorded migration", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* seedForkRetry(150, retrySchema);
+      yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (151, 'WebhookTaskDueIndex')`;
+      const before = yield* history;
+
+      const exit = yield* Effect.exit(runMigrations());
+
+      assert.isTrue(Exit.isFailure(exit));
+      assert.include(
+        String(exit),
+        "150_ActiveThreadGroupIndex (recorded: ScheduledTaskAwaitedRetry)",
+      );
+      assert.deepStrictEqual(yield* history, before);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("still rejects a gap before the terminal retry row", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* seedForkRetry(150, retrySchema);
+      yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = 100`;
+      const before = yield* history;
+
+      const exit = yield* Effect.exit(runMigrations());
+
+      assert.isTrue(Exit.isFailure(exit));
+      assert.include(String(exit), "100_TurnStartReadIndexes (recorded: nothing)");
+      assert.deepStrictEqual(yield* history, before);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("still rejects a terminal retry row at an unknown id", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* seedForkRetry(150, retrySchema);
+      yield* sql`UPDATE effect_sql_migrations SET migration_id = 155 WHERE migration_id = 150`;
+      const before = yield* history;
+
+      const exit = yield* Effect.exit(runMigrations());
+
+      assert.isTrue(Exit.isFailure(exit));
+      assert.include(String(exit), "150_ActiveThreadGroupIndex (recorded: nothing)");
+      assert.deepStrictEqual(yield* history, before);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("still rejects a corrupted history before the retry row at 162", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* seedForkRetry(162, retrySchemaAt162);
+      yield* sql`UPDATE effect_sql_migrations SET name = 'NotTheTimeline' WHERE migration_id = 161`;
+      const before = yield* history;
+
+      const exit = yield* Effect.exit(runMigrations());
+
+      assert.isTrue(Exit.isFailure(exit));
+      assert.include(String(exit), "161_TimelineHistoryReadIndexes (recorded: NotTheTimeline)");
+      assert.deepStrictEqual(yield* history, before);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("checks a fork retry database read-only without writing to it", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-fork-retry-" });
+      const dbPath = path.join(dir, "statev2.sqlite");
+      const ledger = Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        return yield* sql<{ readonly migration_id: number; readonly name: string }>`
+          SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id
+        `;
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`PRAGMA journal_mode = WAL`;
+        yield* seedForkRetry(150, retrySchema);
+        yield* seedAwaitedRetryRows;
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+      const before = yield* ledger;
+      assert.isTrue(
+        before.some((row) => row.migration_id === 150 && row.name === "ScheduledTaskAwaitedRetry"),
+      );
+
+      // The check simulates the reconciliation without taking a write lock.
+      yield* checkDatabaseFile(dbPath);
+
+      assert.deepStrictEqual(yield* ledger, before);
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
 
