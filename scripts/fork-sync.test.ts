@@ -5,6 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  DATABASE_PREFLIGHT_SCRIPT,
   handoffArgs,
   handoffKey,
   handoffTaken,
@@ -638,5 +639,53 @@ describe("the handoff to graybox", () => {
     expect(handoffTaken(1)).toBe("failed");
     expect(handoffTaken(2)).toBe("failed");
     expect(handoffTaken(null)).toBe("failed");
+  });
+});
+
+describe("desktop database preflight", () => {
+  it.each([
+    ['{"status":"ready","version":"0.1.17","launcherProtocol":4}', 0, ""],
+    [
+      '{"status":"blocked","version":"0.1.17","launcherProtocol":4,"reason":"fork migration collision"}',
+      0,
+      "database-incompatible",
+    ],
+    ['{"status":"ready","launcherProtocol":4}', 0, "database-incompatible"],
+    ['{"status":"ready","version":"0.1.17","launcherProtocol":3}', 0, "database-incompatible"],
+    ["not-json", 0, "database-incompatible"],
+    ["", 7, "database-preflight-failed"],
+  ])("checks the staged backend before touching the installed app: %s", (output, code, failure) => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-preflight-"));
+    try {
+      const newApp = NodePath.join(root, "new.app");
+      const executable = NodePath.join(newApp, "Contents/MacOS/T3 Code (Beta)");
+      NodeFS.mkdirSync(NodePath.dirname(executable), { recursive: true });
+      NodeFS.writeFileSync(
+        executable,
+        `#!/bin/bash
+if [[ "$1" = "-e" ]]; then exec "${process.execPath}" "$@"; fi
+[[ "$ELECTRON_RUN_AS_NODE" = 1 && "$1" = "$new/Contents/Resources/app.asar/apps/server/dist/bin.mjs" &&
+   "$2" = __service-preflight && "$3" = --database-path && "$4" = "$HOME/.t3/userdata/statev2.sqlite" &&
+   "$5" = --launcher-protocol && "$6" = 4 ]] || exit 2
+printf '%s\\n' '${output}'
+exit ${code}
+`,
+        { mode: 0o755 },
+      );
+      const result = NodeChildProcess.spawnSync(
+        "/bin/bash",
+        ["-c", DATABASE_PREFLIGHT_SCRIPT + "\necho PREFLIGHT_PASSED"],
+        {
+          encoding: "utf8",
+          env: { PATH: "/usr/bin:/bin", HOME: root, new: newApp, staged: root },
+          timeout: 5_000,
+        },
+      );
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(failure ? 1 : 0);
+      expect(result.stdout.trim()).toBe(failure ? `INSTALL_RESULT ${failure}` : "PREFLIGHT_PASSED");
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
   });
 });

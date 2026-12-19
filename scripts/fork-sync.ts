@@ -876,6 +876,14 @@ async function buildSigned(commit: string): Promise<string> {
   vp("deps", "i");
   say("typechecking");
   vp("typecheck", "run", "typecheck");
+  say("checking fork database upgrades and installer safety");
+  vp(
+    "build",
+    "test",
+    "run",
+    "apps/server/src/persistence/Migrations.test.ts",
+    "scripts/fork-sync.test.ts",
+  );
   say("building the desktop app");
   run(
     "build",
@@ -953,6 +961,22 @@ function pruneBuilds(keep: string) {
   }
 }
 
+// Reuse the server's read-only upgrade check before stopping the installed app.
+export const DATABASE_PREFLIGHT_SCRIPT = String.raw`
+preflight="$staged/database-preflight.json"
+if ! ELECTRON_RUN_AS_NODE=1 "$new/Contents/MacOS/T3 Code (Beta)" \
+  "$new/Contents/Resources/app.asar/apps/server/dist/bin.mjs" \
+  __service-preflight --database-path "$HOME/.t3/userdata/statev2.sqlite" \
+  --launcher-protocol 4 > "$preflight" 2> "$staged/database-preflight.err"; then
+  echo "INSTALL_RESULT database-preflight-failed"; exit 1
+fi
+if ! ELECTRON_RUN_AS_NODE=1 "$new/Contents/MacOS/T3 Code (Beta)" \
+  -e 'const result = JSON.parse(require("node:fs").readFileSync(0, "utf8")); process.exitCode = result.status === "ready" && result.launcherProtocol === 4 && typeof result.version === "string" ? 0 : 1' \
+  < "$preflight" 2>> "$staged/database-preflight.err"; then
+  echo "INSTALL_RESULT database-incompatible"; exit 1
+fi
+`;
+
 // Runs on the target Mac. Matches processes by the literal bundle path: the
 // parentheses in the app name are special in a regex.
 const INSTALL_SCRIPT = String.raw`
@@ -978,6 +1002,8 @@ ditto -x -k "$zip" "$staged" || { echo "INSTALL_RESULT unpack-failed"; exit 1; }
 new="$staged/T3 Code (Beta).app"
 codesign --verify --deep --strict "$new" || { echo "INSTALL_RESULT signature-invalid"; exit 1; }
 codesign -dvv "$new" 2>&1 | grep -F -- "Authority=$identity" >/dev/null || { echo "INSTALL_RESULT wrong-signer"; exit 1; }
+
+${DATABASE_PREFLIGHT_SCRIPT}
 
 # Any failure after the quit reopens what was running, so a failed install never leaves T3 closed.
 reopen_old() {
