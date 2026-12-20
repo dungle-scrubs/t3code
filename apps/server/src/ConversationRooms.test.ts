@@ -1,3 +1,5 @@
+import * as Milestones from "./milestones/MilestoneHub.ts";
+import { MilestoneId, RunId } from "@t3tools/contracts";
 import { ServerSettingsService } from "./serverSettings.ts";
 import { previousDiscussion } from "./rooms/inline.ts";
 import { assert, it } from "@effect/vitest";
@@ -16,8 +18,9 @@ const seed = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,updated_at,payload_json) VALUES ('room','project','discussion','codex','full-access','default','2026','2026','{}')`;
 });
-const fixture = (invoke: (input: RoomProviderInput) => Effect.Effect<string>) =>
+const fixture = (invoke: (input: RoomProviderInput) => Effect.Effect<string>, consent?: string) =>
   makeRooms({
+    ...(consent ? { consent: Effect.succeed(consent) } : {}),
     access: () => Effect.succeed({ simulated: false, labels: [] }),
     invoke: (input) => invoke(input).pipe(Effect.map((text) => ({ text }))),
     dev: false,
@@ -38,6 +41,7 @@ const waitFor = (
   );
 const layer = Layer.mergeAll(
   ServerSettingsService.layerTest({ groupConversationsEnabled: true }),
+  Milestones.layer,
   Sqlite.layerMemory,
   NodeCrypto.layerSecureRandom,
   Executor.layer,
@@ -59,14 +63,20 @@ it.layer(layer)("Inline discussion", (test) => {
       const second = { instanceId: "codex-work", model: "gpt-6.1-sol" };
       const third = { instanceId: "claude-work", model: "claude-opus-5-5" };
       const calls: RoomProviderInput[] = [];
+      const calledWithoutClient = yield* Deferred.make<void>();
       const rooms = yield* fixture((input) => {
         calls.push(input);
+        if (calls.length === 7)
+          return Effect.as(
+            Deferred.succeed(calledWithoutClient, undefined),
+            '{"action":"SPEAK","text":"Idea 7"}',
+          );
         return Effect.succeed(
           calls.length === 1
             ? '{"action":"PASS","text":""}'
             : JSON.stringify({ action: "SPEAK", text: "Idea " + calls.length }),
         );
-      });
+      }, "ok");
       const join = {
         threadId,
         version: 0,
@@ -135,13 +145,38 @@ it.layer(layer)("Inline discussion", (test) => {
       const continued = yield* waitFor(rooms, "paused");
       assert.strictEqual(continued.inline?.replies.length, 4);
       assert.strictEqual(calls.length, 5);
-      yield* sql`UPDATE orchestration_v2_projection_runs SET ordinal=2 WHERE run_id='run'`;
-      yield* rooms.command({
-        ...join,
-        version: continued.version,
-        action: { type: "respond", anchor: "answer" },
+      yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,provider_instance_id,status,requested_at,payload_json)
+      VALUES ('mobile-run','room',2,'pi','private-primary','completed','2026','{"userMessageId":"mobile-q","modelSelection":{"model":"openai-codex/gpt-6.3-astra"}}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json) VALUES
+      ('mobile-q','room','mobile-run','user',0,'2026','2026','{"createdBy":"user","creationSource":"mobile","text":"How about Monday?","attachments":[]}'),
+      ('mobile-a','room','mobile-run','assistant',0,'2026','2026','{"text":"Keep Monday open.","attachments":[]}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+      VALUES ('mobile-item','room','mobile-run',1,'assistant_message','completed','2026','{"messageId":"mobile-a"}')`;
+      const hub = yield* Milestones.MilestoneHub;
+      const completion = {
+        id: MilestoneId.make("mobile-complete"),
+        type: "thread.run_settled" as const,
+        threadId,
+        runId: RunId.make("mobile-run"),
+        projectId: null,
+        parentThreadId: null,
+        isSubagentChild: false,
+        actor: { type: "agent" as const },
+        occurredAt: "2026-12-20T00:00:00.000Z",
+        outcome: "completed" as const,
+      };
+      yield* hub.publish({
+        ...completion,
+        id: MilestoneId.make("earlier"),
+        runId: RunId.make("run"),
       });
-      yield* waitFor(rooms, "paused");
+      yield* hub.publish(completion);
+      yield* hub.publish(completion);
+      yield* Deferred.await(calledWithoutClient);
+      const automatic = yield* waitFor(rooms, "paused");
+      assert.strictEqual(automatic.inline.anchor, "mobile-a");
+      assert.include(calls[5]?.prompt ?? "", "How about Monday?");
+      assert.include(yield* previousDiscussion(sql, threadId, 3, primary), "Idea 7");
       assert.deepEqual(
         calls.slice(5).map((c) => c.model),
         [third.model, second.model],

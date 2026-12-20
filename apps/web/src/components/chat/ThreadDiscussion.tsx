@@ -25,15 +25,7 @@ import {
   SquareIcon,
   ArrowRightIcon,
 } from "lucide-react";
-import {
-  createContext,
-  use,
-  useState,
-  useEffect,
-  useEffectEvent,
-  useRef,
-  type ReactNode,
-} from "react";
+import { createContext, use, useState, useEffect, useEffectEvent, type ReactNode } from "react";
 import { getTriggerDisplayModelName } from "./providerIconUtils";
 import {
   AlertDialog,
@@ -78,34 +70,14 @@ export function ThreadDiscussion({
   children: ReactNode;
 }) {
   const room = value?.room;
-  const anchor = value?.anchor;
   const editing = value?.editing;
   const running = room?.phase === "answer";
   const active = !value?.needsConfirmation && !!activeGuest(room ?? null);
-  const seen = useRef<string | null>(null);
   const act = useEffectEvent((action: RoomCommand["action"]) => void value?.act(action));
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize settled primary replies and typing interruptions with the server.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Typing interrupts server-owned guest turns.
   useEffect(() => {
-    if (!active) {
-      seen.current = null;
-      return;
-    }
-    if (running && (editing || value?.busy)) {
-      act({ type: "interruptDiscussion" });
-      return;
-    }
-    if (!anchor || running || value?.busy) return;
-    if (anchor === room?.inline?.anchor || editing) {
-      seen.current = anchor;
-      return;
-    }
-    if (seen.current === null || seen.current === anchor) {
-      seen.current = anchor;
-      return;
-    }
-    seen.current = anchor;
-    act({ type: "respond", anchor });
-  }, [anchor, running, active, editing, room?.inline?.anchor, value?.busy]);
+    if (active && running && editing) act({ type: "interruptDiscussion" });
+  }, [active, running, editing]);
   return <DiscussionContext value={value}>{children}</DiscussionContext>;
 }
 function speakerName(route: RoomRoute, providers: readonly ServerProvider[]) {
@@ -448,7 +420,7 @@ function InvitePicker({
           <div className="max-w-90 border-t border-border px-3 py-2 text-xs text-muted-foreground">
             {savedGroups}
             {d.problem ? <p role="alert">{d.problem}</p> : null}
-            {gt`Share this exchange and future text with the guests. No files or tools. Up to three guest calls and two short replies each time you send or continue.`}
+            {gt`Guests receive this exchange and future text from any device, even when this thread is closed. No files or tools. Up to three guest calls and two short replies each time you send or continue.`}
           </div>
         }
         onInstanceModelChange={(instanceId, model) => {
@@ -477,7 +449,7 @@ function InvitePicker({
               <AlertDialogTitle>
                 <span className="text-balance">{gt`Resume the group and add ${{ model: speakerName(pending, d.providers) }}?`}</span>
               </AlertDialogTitle>
-              <AlertDialogDescription>{gt`Confirm the guest accounts. Share this exchange and future messages with these guests? They can’t use tools or open files.`}</AlertDialogDescription>
+              <AlertDialogDescription>{gt`Confirm the guest accounts. Share this exchange and future messages from all devices, even when this thread is closed? They can’t use tools or open files.`}</AlertDialogDescription>
             </AlertDialogHeader>
             <div className="flex flex-col gap-2 px-6 pb-4 text-sm">
               {[...present, pending].map((route) => (

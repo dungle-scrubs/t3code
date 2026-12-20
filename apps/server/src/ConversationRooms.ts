@@ -31,6 +31,7 @@ import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
+import { MilestoneHub } from "./milestones/MilestoneHub.ts";
 import { ServerConfig } from "./config.ts";
 import * as Executor from "./orchestration-v2/ThreadCommandExecutor.ts";
 import { ProviderInstanceRegistry } from "./provider/ProviderInstanceRegistry.ts";
@@ -576,13 +577,22 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
     threadId: id,
     action,
     consent: reviewed,
-    version,
-  }: RoomCommand) {
+    version: expectedVersion,
+  }:
+    | RoomCommand
+    | {
+        threadId: ThreadId;
+        action: { type: "respond"; runId: string };
+        version?: never;
+        consent?: never;
+      }) {
     yield* executor.withLock(
       id,
       Effect.gen(function* () {
         yield* requireEnabled();
         const current = yield* read(id);
+        if (action.type === "respond" && (!current || current.phase === "ended")) return;
+        const version = expectedVersion ?? current?.version ?? 0;
         if (action.type === "leaveThread" || action.type === "interruptDiscussion") {
           if (!current || current.phase === "ended") return;
           if (
@@ -626,6 +636,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
         if ((current?.version ?? 0) !== version) return yield* error("The conversation changed.");
         const revision = consent ? yield* consent : reviewed;
         if (
+          action.type !== "respond" &&
           consent &&
           reviewed !== revision &&
           (action.type === "joinThread" || !invitationAccounts || !reviewed)
@@ -634,7 +645,10 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             "Account settings changed. Refresh the thread before inviting again.",
           );
         const latest = yield* latestExchange(sql, id);
-        if (latest.anchor !== action.anchor) return yield* error("Choose the latest reply.");
+        if (action.type === "respond") {
+          if (latest.run !== action.runId || !current || latest.ordinal <= current.inline.ordinal)
+            return;
+        } else if (latest.anchor !== action.anchor) return yield* error("Choose the latest reply.");
         const { anchor, run, ordinal } = latest;
         const joining = action.type === "joinThread";
         const more = action.type === "continueDiscussion";
@@ -657,7 +671,8 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             present.some((s, i) => !requested[i] || !sameRoomRoute(s, requested[i])))
         )
           return yield* error("Invite the group again to confirm the accounts.");
-        if (existing && running(existing)) return yield* error("Wait for the current reply.");
+        if (existing && running(existing) && action.type !== "respond")
+          return yield* error("Wait for the current reply.");
         if (renewing && requested.length === present.length && existing?.inline.anchor === anchor) {
           const renewed = {
             ...existing,
@@ -692,7 +707,6 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             current.messages.length >= 12)
         )
           return yield* error("Send a new message to continue.");
-        if (action.type === "respond" && ordinal <= (current?.inline.ordinal ?? 0)) return;
         const aliases = ["B", "C", "D"].filter((alias) => !present.some((s) => s.alias === alias));
         const names = ["A", ...present.map((s) => s.alias), ...aliases];
         const state = {
@@ -764,11 +778,31 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           yield* save(id, stop(checked, "", existing?.phase === "human" ? "human" : "paused"));
           return;
         }
+        if (action.type === "respond" && current && running(current))
+          yield* FiberMap.remove(workers, id);
         const updated = yield* save(id, checked);
         yield* FiberMap.run(workers, id, discuss(id, updated, order, remaining));
       }),
     );
   });
+  // Live milestones only. Reopening a thread or restarting the server must never spend a guest call.
+  const settled = yield* (yield* MilestoneHub).subscribe({ types: ["thread.run_settled"] });
+  yield* settled.pipe(
+    Stream.runForEach((event) => {
+      if (
+        event.type !== "thread.run_settled" ||
+        event.outcome !== "completed" ||
+        !event.threadId ||
+        event.workflowRunId
+      )
+        return Effect.void;
+      return command({
+        threadId: event.threadId,
+        action: { type: "respond", runId: event.runId },
+      }).pipe(Effect.ignore);
+    }),
+    Effect.forkScoped,
+  );
   return ConversationRooms.of({ command, subscribe });
 });
 export const layer = Layer.effect(ConversationRooms, Effect.flatMap(makeRuntime, makeRooms)).pipe(

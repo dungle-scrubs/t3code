@@ -2635,7 +2635,8 @@ export const layer: Layer.Layer<
                 !input.run.freshContext &&
                 input.message.createdBy === "user" &&
                 input.message.scheduledTaskId === undefined &&
-                input.message.creationSource === "web" &&
+                (input.message.creationSource === "web" ||
+                  input.message.creationSource === "mobile") &&
                 !input.message.text.trimStart().startsWith("/") &&
                 (yield* groupConversationsEnabled)
                   ? yield* previousDiscussion(

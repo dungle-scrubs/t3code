@@ -50,7 +50,6 @@ export const RoomCommand = Schema.Struct({
       additionalGuests: Schema.optionalKey(Schema.Array(RoomRoute).check(Schema.isMaxLength(2))),
       anchor: Short,
     }),
-    Schema.Struct({ type: Schema.Literal("respond"), anchor: Short }),
     Schema.Struct({ type: Schema.Literal("continueDiscussion"), anchor: Short }),
     Schema.Struct({ type: Schema.Literal("leaveThread"), guest: Schema.optionalKey(RoomRoute) }),
     Schema.Struct({ type: Schema.Literal("interruptDiscussion") }),

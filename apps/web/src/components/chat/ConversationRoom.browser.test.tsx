@@ -86,8 +86,8 @@ it("leaves the composer mounted, yields on typing and keeps the exchange after r
   expect(act).toHaveBeenLastCalledWith({ type: "interruptDiscussion" });
   await screen.rerender(ui("paused", false, "second"));
   await screen.rerender(ui("paused", false, "second"));
-  expect(act.mock.calls).toHaveLength(3);
-  expect(act).toHaveBeenLastCalledWith({ type: "respond", anchor: "second" });
+  expect(act.mock.calls).toHaveLength(2);
+  expect(act).toHaveBeenLastCalledWith({ type: "interruptDiscussion" });
   await expect.element(screen.getByText("Could not share this exchange.")).toBeVisible();
   await screen.rerender(ui("ended"));
   await expect.element(draft).toHaveValue("Only Fridays");

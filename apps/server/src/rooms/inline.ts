@@ -35,7 +35,7 @@ export const latestExchange = Effect.fn("Rooms.latestExchange")(function* (
       WHERE r.thread_id=${id} AND r.status='completed'
         AND r.ordinal=(SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=${id})
         AND q.role='user' AND json_extract(q.payload_json,'$.createdBy')='user'
-        AND json_extract(q.payload_json,'$.creationSource') ='web'
+        AND json_extract(q.payload_json,'$.creationSource') IN ('web','mobile')
         AND json_type(q.payload_json,'$.scheduledTaskId') IS NULL
         AND json_type(q.payload_json,'$.context') IS NULL
         AND json_type(r.payload_json,'$.freshContext') IS NULL

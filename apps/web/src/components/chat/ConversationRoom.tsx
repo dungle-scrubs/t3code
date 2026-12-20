@@ -41,9 +41,7 @@ export function ConversationRoom(
       : null,
   );
   const command = useAtomCommand(serverEnvironment.roomCommand, { reportFailure: false });
-  const [failure, setFailure] = useState<{ message: string; anchor?: string } | null>(null);
-  const problem =
-    failure && (!failure.anchor || failure.anchor === props.anchor) ? failure.message : "";
+  const [problem, setProblem] = useState("");
   const room = data?.room;
   const act = async (action: RoomCommand["action"]) => {
     const result = await command({
@@ -64,11 +62,11 @@ export function ConversationRoom(
           description: message,
         });
       } else {
-        setFailure(action.type === "respond" ? { message, anchor: action.anchor } : { message });
+        setProblem(message);
       }
       return false;
     }
-    setFailure(null);
+    setProblem("");
     return true;
   };
   return (

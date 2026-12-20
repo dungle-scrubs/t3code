@@ -1,3 +1,5 @@
+import * as Milestones from "./milestones/MilestoneHub.ts";
+import { MilestoneId, RunId } from "@t3tools/contracts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as SqlClient from "effect/sql/SqlClient";
 import { ThreadId } from "@t3tools/contracts";
@@ -225,15 +227,21 @@ it.effect(
          ('next','group','run','assistant',0,'2026','2026','{"text":"Block Friday.","attachments":[]}')`;
         yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
          VALUES ('next','group','run',2,'assistant_message','completed','2026','{"messageId":"next"}')`;
-        const respond = {
+        const hub = yield* Milestones.MilestoneHub;
+        yield* hub.publish({
+          id: MilestoneId.make("web-complete"),
+          type: "thread.run_settled",
           threadId,
-          version: resumed.version,
-          consent: resumed.consent,
-          action: { type: "respond" as const, anchor: "next" },
-        };
-        yield* restarted.command(respond);
+          runId: RunId.make("run"),
+          projectId: null,
+          parentThreadId: null,
+          isSubagentChild: false,
+          actor: { type: "agent" },
+          occurredAt: "2026-12-20T00:00:00.000Z",
+          outcome: "completed",
+        });
         const done = yield* restarted.subscribe(threadId).pipe(
-          Stream.filter((s) => s.room?.phase === "paused"),
+          Stream.filter((s) => s.room?.phase === "paused" && s.room.inline.anchor === "next"),
           Stream.runHead,
         );
         assert.strictEqual(done._tag === "Some" && done.value.room?.inline?.replies.length, 4);
@@ -242,7 +250,12 @@ it.effect(
         const changed = yield* snapshotAfterRestart;
         assert.strictEqual(changed.paused, true);
         yield* Effect.flip(
-          restarted.command({ ...respond, version: changed.version, consent: changed.consent }),
+          restarted.command({
+            threadId,
+            action: { type: "continueDiscussion", anchor: "next" },
+            version: changed.version,
+            consent: changed.consent,
+          }),
         );
         assert.strictEqual(used.length, 4);
       }).pipe(Effect.provide(Layer.fresh(roomsLayer)));
@@ -264,6 +277,7 @@ it.effect(
             Layer.mergeAll(
               layer,
               Sqlite.layerMemory,
+              Milestones.layer,
               NodeCrypto.layer,
               providerUpdates,
               Layer.succeed(ServerConfig)({} as ServerConfig["Service"]),
