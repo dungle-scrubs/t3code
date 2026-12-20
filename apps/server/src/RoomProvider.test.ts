@@ -253,6 +253,17 @@ it.effect(
         );
         assert.strictEqual(used.length, 4);
       }).pipe(Effect.provide(Layer.fresh(roomsLayer)));
+
+      profiles.clear();
+      yield* sql`UPDATE conversation_rooms SET state=json_set(state,'$.phase','answer') WHERE thread_id=${threadId}`;
+      yield* Effect.gen(function* () {
+        const recovered = yield* ConversationRooms;
+        const first = yield* recovered.subscribe(threadId).pipe(Stream.runHead);
+        if (first._tag !== "Some" || !first.value.room) throw Error("Missing recovered group");
+        assert.strictEqual(first.value.room.phase, "paused");
+        assert.strictEqual(first.value.room.inline.replies.length, 4);
+        assert.strictEqual(used.length, 4);
+      }).pipe(Effect.provide(Layer.fresh(roomsLayer)));
     }).pipe(
       Effect.provide(
         roomsLayer.pipe(
