@@ -64,8 +64,14 @@ it.layer(layer)("Inline discussion", (test) => {
       const third = { instanceId: "claude-work", model: "claude-opus-5-5" };
       const calls: RoomProviderInput[] = [];
       const calledWithoutClient = yield* Deferred.make<void>();
+      const started = yield* Deferred.make<void>();
+      const interrupted = yield* Deferred.make<void>();
       const rooms = yield* fixture((input) => {
         calls.push(input);
+        if (calls.length === 8)
+          return Effect.andThen(Deferred.succeed(started, undefined), Effect.never).pipe(
+            Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)),
+          );
         if (calls.length === 7)
           return Effect.as(
             Deferred.succeed(calledWithoutClient, undefined),
@@ -181,6 +187,17 @@ it.layer(layer)("Inline discussion", (test) => {
         calls.slice(5).map((c) => c.model),
         [third.model, second.model],
       );
+      yield* rooms.command({
+        ...join,
+        version: automatic.version,
+        action: { type: "continueDiscussion", anchor: "mobile-a" },
+      });
+      yield* Deferred.await(started);
+      yield* rooms.interruptForRun(threadId, 2);
+      assert.isFalse(yield* Deferred.isDone(interrupted));
+      yield* rooms.interruptForRun(threadId, 3);
+      yield* Deferred.await(interrupted);
+      assert.deepEqual((yield* waitFor(rooms, "paused")).inline.replies, automatic.inline.replies);
     }),
   );
 });

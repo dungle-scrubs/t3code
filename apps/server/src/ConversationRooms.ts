@@ -52,6 +52,7 @@ export class ConversationRooms extends Context.Service<
   ConversationRooms,
   {
     readonly subscribe: (id: ThreadId) => Stream.Stream<RoomSnapshot, RoomError>;
+    readonly interruptForRun: (id: ThreadId, ordinal: number) => Effect.Effect<void>;
     readonly command: (command: RoomCommand) => Effect.Effect<void, RoomError>;
   }
 >()("t3/ConversationRooms") {}
@@ -430,30 +431,35 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
     yield* PubSub.publish(changes, id);
     return { ...r, version };
   });
+  const pauseWorker = Effect.fn("Rooms.pauseWorker")(function* (
+    id: ThreadId,
+    beforeOrdinal?: number,
+  ) {
+    const worker = yield* FiberMap.get(workers, id);
+    if (Option.isNone(worker)) return;
+    yield* executor
+      .withLock(
+        id,
+        Effect.gen(function* () {
+          if (Option.getOrUndefined(yield* FiberMap.get(workers, id)) !== worker.value) return;
+          const room = yield* read(id);
+          if (room && beforeOrdinal !== undefined && room.inline.ordinal >= beforeOrdinal) return;
+          yield* FiberMap.remove(workers, id);
+          if (room && running(room)) yield* save(id, stop(room, ""));
+        }),
+      )
+      .pipe(Effect.catch(() => Effect.logWarning("Could not pause a group conversation")));
+  });
   yield* settingsChanges.pipe(
     Stream.map((s) => s.groupConversationsEnabled),
     Stream.changes,
     Stream.runForEach((on) =>
       Effect.gen(function* () {
         if (!on) {
-          yield* Effect.forEach(
-            Array.from(workers),
-            ([id, worker]) =>
-              executor
-                .withLock(
-                  id,
-                  Effect.gen(function* () {
-                    if (Option.getOrUndefined(yield* FiberMap.get(workers, id)) !== worker) return;
-                    yield* FiberMap.remove(workers, id);
-                    const room = yield* read(id);
-                    if (room && running(room)) yield* save(id, stop(room, ""));
-                  }),
-                )
-                .pipe(
-                  Effect.catch(() => Effect.logWarning("Could not pause a group conversation")),
-                ),
-            { discard: true, concurrency: "unbounded" },
-          );
+          yield* Effect.forEach(Array.from(workers), ([id]) => pauseWorker(id), {
+            discard: true,
+            concurrency: "unbounded",
+          });
         }
         yield* PubSub.publish(changes, null);
       }),
@@ -803,7 +809,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
     }),
     Effect.forkScoped,
   );
-  return ConversationRooms.of({ command, subscribe });
+  return ConversationRooms.of({ command, subscribe, interruptForRun: pauseWorker });
 });
 export const layer = Layer.effect(ConversationRooms, Effect.flatMap(makeRuntime, makeRooms)).pipe(
   Layer.provide(Executor.layer),

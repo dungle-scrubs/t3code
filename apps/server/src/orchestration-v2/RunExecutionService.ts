@@ -1,3 +1,4 @@
+import { ConversationRooms } from "../ConversationRooms.ts";
 import * as DiscussionSql from "effect/sql/SqlClient";
 import { previousDiscussion } from "../rooms/inline.ts";
 import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
@@ -801,6 +802,7 @@ export const layer: Layer.Layer<
   RunExecutionServiceV2,
   Effect.gen(function* () {
     const scope = yield* Effect.scope;
+    const rooms = yield* Effect.serviceOption(ConversationRooms);
     const discussionSql = yield* Effect.serviceOption(DiscussionSql.SqlClient);
     const launches = yield* DelegateLaunches.DelegateLaunches;
     const checkpointService = yield* CheckpointService.CheckpointServiceV2;
@@ -1296,6 +1298,8 @@ export const layer: Layer.Layer<
                   .responseStreamingMode,
             ),
           );
+          if (rooms._tag === "Some")
+            yield* rooms.value.interruptForRun(input.run.threadId, input.run.ordinal);
           yield* input.baseline ?? captureRunBaseline(input);
           if (
             input.shouldStartProviderTurn !== undefined &&
