@@ -1116,11 +1116,25 @@ device=$(stat -f %d "$previous") || fail backup-failed
 reopen() { env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/open --env "T3CODE_HOME=$profile" "$app" && wait_ready; }
 before_swap_failed() {
   trap '' HUP INT TERM
-  if ! gui_running_at "$app"; then
-    if running || lsof -t "$db" >/dev/null 2>&1; then fail busy; fi
-    reopen || fail restore-failed
-  fi
-  fail "$1"
+  # A lingering helper blocks replacing the bundle, but not opening the unchanged app.
+  # Wait for the old desktop, backend and database handles to drain first.
+  local deadline=$((SECONDS + 120))
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    if healthy; then
+      sleep 15
+      if healthy; then fail "$1"; fi
+    fi
+    # Both the window and its server run the main executable. Helpers have their own.
+    local processes
+    if processes=$(ps -axo comm=) &&
+       ! grep -Fx -e "$app/Contents/MacOS/T3 Code (Beta)" -e "$legacy/Contents/MacOS/T3 Code (Beta)" <<< "$processes" >/dev/null &&
+       ! lsof -t "$db" >/dev/null 2>&1; then
+      reopen || fail restore-failed
+      fail "$1"
+    fi
+    sleep 2
+  done
+  fail restore-busy
 }
 # Parse the whole transaction from SSH stdin before taking the old app offline.
 {

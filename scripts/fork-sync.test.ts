@@ -844,7 +844,7 @@ describe("signed fork rollout", () => {
     expect(canHandOffMerge("build", "abc", false)).toBe(true);
   });
 
-  it.each(["dead-backend", "hangup", "ready", "backup-failed", "database-incompatible"])(
+  it.each(["dead-backend", "hangup", "ready", "backup-failed", "database-incompatible", "busy"])(
     "runs the installer against disposable files: %s",
     (mode) => {
       const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-rollback-"));
@@ -879,23 +879,38 @@ mv() {
   if [ "$mode" = hangup ] && [ "$2" = "$saved" ]; then kill -HUP $$; fi
 }
 stat() { echo 1; }
-running() { return 1; }
-lsof() { return 1; }
+ps() {
+  if [ "$mode" = busy ]; then
+    if [ "$2" = pid=,comm= ]; then printf '123 '; fi
+    echo "$app/Contents/Frameworks/Helper"
+  fi
+}
+lsof() {
+  if [ "$mode" = busy ] && [ ! -f "$HOME/released" ]; then touch "$HOME/released"; return 0; fi
+  return 1
+}
+osascript() { touch "$HOME/quit"; }
 
 cp() { if [ "$mode" = backup-failed ]; then return 1; fi; if [ "$1" = -cp ]; then shift; fi; command cp "$@"; }
 open() {
+  if [ "$mode" = busy ]; then
+    [ -f "$HOME/released" ] || return 1
+    echo opened >> "$HOME/opened"
+  fi
   if grep -q candidate "$app/version"; then
     echo migrated > "$db"; echo changed > "$db-wal"; echo new > "$db-shm"
   fi
 }
-gui_running_at() { return 0; }
+gui_running_at() { [ ! -f "$HOME/quit" ]; }
 sleep() { :; }
-healthy() { [ "$mode" = ready ] || grep -q old "$app/version"; }
+healthy() {
+  if [ "$mode" = busy ]; then
+    [ -f "$HOME/opened" ] || return 1
+    touch "$HOME/verified"
+  fi
+  [ "$mode" = ready ] || grep -q old "$app/version"
+}
 fail() {`,
-          )
-          .replace(
-            "# The shell remains in charge",
-            'stop_app() { touch "$HOME/quit"; return 0; }\n# The shell remains in charge',
           )
           .replace("SECONDS + 120", "SECONDS + 1");
         expect(script).not.toContain("/Applications/");
@@ -924,6 +939,10 @@ fail() {`,
                 : mode),
         );
         const read = (file: string) => NodeFS.readFileSync(file, "utf8").trim();
+        if (mode === "busy") {
+          expect(read(NodePath.join(home, "opened"))).toBe("opened");
+          expect(NodeFS.existsSync(NodePath.join(home, "verified"))).toBe(true);
+        }
         if (ok) {
           const backup = NodePath.join(root, "verified-previous");
           expect(read(NodePath.join(backup, "T3 Code (Beta).app/version"))).toBe("old");
