@@ -960,6 +960,9 @@ function OpenCommandPaletteDialog(props: {
       .map((environment) => environment.environmentId),
     supportsTriage,
   });
+  const canInviteGuest = useAtomValue(
+    serverEnvironment.roomCommand.permissionAtom(activeThread?.environmentId ?? null),
+  );
   const canTriage =
     useAtomValue(serverEnvironment.prepareTriage.permissionAtom(triageEnvironmentId)) &&
     supportsTriage(triageEnvironmentId);
@@ -1706,11 +1709,7 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  if (
-    activeThreadKey !== null &&
-    activeThread &&
-    readEnvironmentScope(activeThread.environmentId, AuthOrchestrationOperateScope)
-  ) {
+  if (activeThreadKey !== null && activeThread && canInviteGuest) {
     actionItems.push({
       kind: "action",
       value: "action:invite-room",

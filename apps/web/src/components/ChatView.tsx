@@ -638,6 +638,7 @@ export default function ChatView(props: ChatViewProps) {
   const handleNewThread = useNewThreadHandler();
   const routeThreadRef = scopeThreadRef(environmentId, threadId);
   const routeThreadKey = scopedThreadKey(routeThreadRef);
+  const canInviteGuest = useAtomValue(serverEnvironment.roomCommand.permissionAtom(environmentId));
   const roomKey = useRoomInvite((state) => state.threadKey);
   const currentRouteThreadKeyRef = useRef<string | null>(routeThreadKey);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the committed route thread key to a ref that async handlers check before applying results
@@ -3441,7 +3442,7 @@ export default function ChatView(props: ChatViewProps) {
         event.keyCode !== 229 &&
         turnNavigationRef.current?.step("next") === true,
       "chat.room": () => {
-        if (!isServerThread || embedded || !canOperateThread || isProviderSubagent) return false;
+        if (!isServerThread || embedded || !canInviteGuest || isProviderSubagent) return false;
         showRoomInvite(routeThreadKey);
       },
       "chat.find": () => {
