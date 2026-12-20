@@ -2412,6 +2412,24 @@ export function ThreadsSettingsPanel() {
           }
         />
         <PromptSuggestionsRow />
+        {!isProjectScope ? (
+          <SettingsRow
+            serverScoped
+            {...setting("group-conversations")}
+            settingKeys={["groupConversationsEnabled"]}
+            description={gt`Invite guest models to threads on this server. Turning this off stops guest replies and keeps your groups and favorites.`}
+            control={
+              <ScopedSwitch
+                settingKeys={["groupConversationsEnabled"]}
+                checked={settings.groupConversationsEnabled}
+                onCheckedChange={(checked) =>
+                  updateSettings({ groupConversationsEnabled: Boolean(checked) })
+                }
+                aria-label={gt`Group conversations`}
+              />
+            }
+          />
+        ) : null}
         <AdvancedSettings
           targetIds={[setting("thread-title-instructions").id, setting("response-streaming").id]}
         >

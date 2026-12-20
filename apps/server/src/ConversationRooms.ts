@@ -176,7 +176,9 @@ const makeRuntime = Effect.gen(function* () {
     const id = ProviderInstanceId.make(input.instanceId);
     const instance = yield* registry.getInstance(id);
     const generate = instance?.textGeneration.generateDiscussion;
-    const config = (yield* settings.getSettings).providerInstances;
+    const current = yield* settings.getSettings;
+    if (!current.groupConversationsEnabled) return yield* error("Group conversations are off.");
+    const config = current.providerInstances;
     const entry = config[id];
     if (
       !instance?.enabled ||
@@ -336,7 +338,16 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
   const sql = yield* SqlClient.SqlClient;
   const executor = yield* Executor.ThreadCommandExecutor;
   const workers = yield* FiberMap.make<ThreadId, void, RoomError>();
-  const changes = yield* PubSub.unbounded<ThreadId>();
+  const changes = yield* PubSub.unbounded<ThreadId | null>();
+  const settings = yield* ServerSettingsService;
+  const settingsChanges = yield* settings.subscribeChanges;
+  const enabled = settings.getSettings.pipe(
+    Effect.map((s) => s.groupConversationsEnabled),
+    Effect.orElseSucceed(() => false),
+  );
+  const requireEnabled = Effect.fn("Rooms.requireEnabled")(function* () {
+    if (!(yield* enabled)) return yield* error("Group conversations are off.");
+  });
   yield* sql`UPDATE conversation_rooms SET version=version+1,state=json_set(state,'$.version',version+1,'$.phase','paused','$.reason','Interrupted. Review before resuming.') WHERE json_extract(state,'$.phase') = 'answer'`.pipe(
     Effect.orDie,
   );
@@ -358,7 +369,14 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
     Stream.unwrap(
       Effect.gen(function* () {
         const sub = yield* PubSub.subscribe(changes);
-        const snapshot = Effect.gen(function* () {
+        const snapshot: Effect.Effect<RoomSnapshot, RoomError> = Effect.gen(function* () {
+          if (!(yield* enabled))
+            return {
+              room: null,
+              accounts: [],
+              replay: false,
+              needsConfirmation: false,
+            };
           const value = yield* read(id);
           const current = consent ? yield* consent : undefined;
           const base = {
@@ -386,7 +404,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
         return Stream.concat(
           Stream.fromEffect(snapshot),
           Stream.merge(
-            Stream.fromSubscription(sub).pipe(Stream.filter((key) => key === id)),
+            Stream.fromSubscription(sub).pipe(Stream.filter((key) => key === null || key === id)),
             providerChanges,
           ).pipe(Stream.mapEffect(() => snapshot)),
         ).pipe(
@@ -411,6 +429,36 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
     yield* PubSub.publish(changes, id);
     return { ...r, version };
   });
+  yield* settingsChanges.pipe(
+    Stream.map((s) => s.groupConversationsEnabled),
+    Stream.changes,
+    Stream.runForEach((on) =>
+      Effect.gen(function* () {
+        if (!on) {
+          yield* Effect.forEach(
+            Array.from(workers),
+            ([id, worker]) =>
+              executor
+                .withLock(
+                  id,
+                  Effect.gen(function* () {
+                    if (Option.getOrUndefined(yield* FiberMap.get(workers, id)) !== worker) return;
+                    yield* FiberMap.remove(workers, id);
+                    const room = yield* read(id);
+                    if (room && running(room)) yield* save(id, stop(room, ""));
+                  }),
+                )
+                .pipe(
+                  Effect.catch(() => Effect.logWarning("Could not pause a group conversation")),
+                ),
+            { discard: true, concurrency: "unbounded" },
+          );
+        }
+        yield* PubSub.publish(changes, null);
+      }),
+    ),
+    Effect.forkScoped,
+  );
   const discuss = Effect.fn("Rooms.discuss")(function* (
     id: ThreadId,
     initial: StoredRoom,
@@ -426,6 +474,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
         if (!primary) return;
         const guest = seat.alias !== primary.alias;
         const following = order[turn + 1];
+        yield* requireEnabled();
         const allowed = yield* access(id, room);
         const latest = yield* latestExchange(sql, id);
         if (latest.anchor !== inline.anchor) return yield* error("The conversation moved on.");
@@ -458,6 +507,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             if ((yield* read(id))?.version !== room.version) return;
             if ((yield* latestExchange(sql, id)).anchor !== inline.anchor)
               return yield* error("The conversation moved on.");
+            yield* requireEnabled();
             yield* access(id, room);
             if (!reply || reply.action === "PASS") {
               if (reply && following && room.seats.length > 2)
@@ -531,6 +581,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
     yield* executor.withLock(
       id,
       Effect.gen(function* () {
+        yield* requireEnabled();
         const current = yield* read(id);
         if (action.type === "leaveThread" || action.type === "interruptDiscussion") {
           if (!current || current.phase === "ended") return;

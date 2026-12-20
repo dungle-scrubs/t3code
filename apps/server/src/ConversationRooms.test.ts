@@ -1,3 +1,4 @@
+import { ServerSettingsService } from "./serverSettings.ts";
 import { previousDiscussion } from "./rooms/inline.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -35,7 +36,12 @@ const waitFor = (
       return x.value.room;
     }),
   );
-const layer = Layer.mergeAll(Sqlite.layerMemory, NodeCrypto.layerSecureRandom, Executor.layer);
+const layer = Layer.mergeAll(
+  ServerSettingsService.layerTest({ groupConversationsEnabled: true }),
+  Sqlite.layerMemory,
+  NodeCrypto.layerSecureRandom,
+  Executor.layer,
+);
 it.layer(layer)("Inline discussion", (test) => {
   test.effect("cycles anonymous guests, skips passes and caps the group at two replies", () =>
     Effect.gen(function* () {
@@ -157,8 +163,14 @@ it.layer(layer)("Single guest", (test) => {
       VALUES ('item','room','run',1,'assistant_message','completed','2026','{"messageId":"answer"}')`;
       const calls: RoomProviderInput[] = [];
       const started = yield* Deferred.make<void>();
+      const pending = yield* Deferred.make<void>();
+      const cancelled = yield* Deferred.make<void>();
       const rooms = yield* fixture((input) => {
         calls.push(input);
+        if (calls.length === 7)
+          return Effect.andThen(Deferred.succeed(pending, undefined), Effect.never).pipe(
+            Effect.onInterrupt(() => Deferred.succeed(cancelled, undefined)),
+          );
         if (calls.length >= 4) return Effect.succeed('{"action":"PASS","text":""}');
         if (calls.length === 3)
           return Effect.andThen(Deferred.succeed(started, undefined), Effect.never);
@@ -252,6 +264,24 @@ it.layer(layer)("Single guest", (test) => {
         calls.slice(5).map((c) => c.model),
         [second.model],
       );
+      yield* rooms.command({
+        ...resume,
+        version: expanded.version,
+        action: { type: "continueDiscussion", anchor: "followup" },
+      });
+      yield* Deferred.await(pending);
+      const settings = yield* ServerSettingsService;
+      yield* settings.updateSettings({ groupConversationsEnabled: false });
+      yield* Deferred.await(cancelled);
+      const empty = yield* rooms.subscribe(threadId).pipe(Stream.runHead);
+      assert.strictEqual(empty._tag === "Some" && empty.value.room, null);
+      const denied = yield* Effect.flip(rooms.command(join));
+      assert.strictEqual(denied.message, "Group conversations are off.");
+      yield* settings.updateSettings({ groupConversationsEnabled: true });
+      const restored = yield* waitFor(rooms, "paused");
+      assert.deepEqual(restored.inline.replies, expanded.inline.replies);
+      assert.deepEqual(restored.seats, expanded.seats);
+      assert.strictEqual(calls.length, 7);
     }),
   );
 });

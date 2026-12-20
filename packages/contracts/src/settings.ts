@@ -1478,6 +1478,7 @@ export function codexMcpToolApprovalKey(approval: CodexMcpToolApproval): string 
 }
 
 export const ServerSettings = Schema.Struct({
+  groupConversationsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   favoriteDiscussionGroups: Schema.Array(DiscussionGuests).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
@@ -2271,6 +2272,7 @@ const ModelSelectionPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  groupConversationsEnabled: Schema.optionalKey(Schema.Boolean),
   favoriteDiscussionGroups: Schema.optionalKey(Schema.Array(DiscussionGuests)),
   rememberCodexMcpToolApproval: Schema.optionalKey(CodexMcpToolApproval),
   revokeCodexMcpToolApprovals: Schema.optionalKey(Schema.Array(CodexMcpToolApproval)),

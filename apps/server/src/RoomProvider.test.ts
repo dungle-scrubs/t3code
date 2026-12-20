@@ -83,15 +83,8 @@ const registryLayer = (
   } as unknown as ProviderInstanceRegistry.ProviderInstanceRegistry["Service"]);
 };
 
-const settingsLayer = (
-  providerInstances: ServerSettings["providerInstances"],
-): Layer.Layer<ServerSettingsModule.ServerSettingsService> =>
-  Layer.succeed(ServerSettingsModule.ServerSettingsService)({
-    getSettings: Effect.succeed({
-      providerInstances,
-      projectSettingsOverrides: {},
-    } as ServerSettings),
-  } as unknown as ServerSettingsModule.ServerSettingsService["Service"]);
+const settingsLayer = (providerInstances: ServerSettings["providerInstances"]) =>
+  ServerSettingsModule.layerTest({ providerInstances, groupConversationsEnabled: true });
 
 it.effect(
   "lists configured guest accounts and runs mixed discussion turns without a fallback",

@@ -809,6 +809,10 @@ export const layer: Layer.Layer<
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const providerEventIngestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
     const serverSettings = yield* ServerSettings.ServerSettingsService;
+    const groupConversationsEnabled = serverSettings.getSettings.pipe(
+      Effect.map((settings) => settings.groupConversationsEnabled),
+      Effect.orElseSucceed(() => false),
+    );
     const backgroundCompactionEnabled = serverSettings.getSettings.pipe(
       Effect.map((settings) => settings.backgroundCompactionEnabled),
       Effect.orElseSucceed(() => true),
@@ -2632,7 +2636,8 @@ export const layer: Layer.Layer<
                 input.message.createdBy === "user" &&
                 input.message.scheduledTaskId === undefined &&
                 input.message.creationSource === "web" &&
-                !input.message.text.trimStart().startsWith("/")
+                !input.message.text.trimStart().startsWith("/") &&
+                (yield* groupConversationsEnabled)
                   ? yield* previousDiscussion(
                       discussionSql.value,
                       input.run.threadId,

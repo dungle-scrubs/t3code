@@ -1709,7 +1709,12 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  if (activeThreadKey !== null && activeThread && canInviteGuest) {
+  if (
+    activeThreadKey !== null &&
+    activeThread &&
+    canInviteGuest &&
+    activeThreadServerConfig?.settings.groupConversationsEnabled
+  ) {
     actionItems.push({
       kind: "action",
       value: "action:invite-room",
