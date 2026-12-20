@@ -1134,7 +1134,8 @@ before_swap_failed() {
     fi
     sleep 2
   done
-  fail restore-busy
+  # The candidate never ran. A slow shutdown must not quarantine it.
+  fail "$1"
 }
 # Parse the whole transaction from SSH stdin before taking the old app offline.
 {

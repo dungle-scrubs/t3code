@@ -844,34 +844,42 @@ describe("signed fork rollout", () => {
     expect(canHandOffMerge("build", "abc", false)).toBe(true);
   });
 
-  it.each(["dead-backend", "hangup", "ready", "backup-failed", "database-incompatible", "busy"])(
-    "runs the installer against disposable files: %s",
-    (mode) => {
-      const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-rollback-"));
-      try {
-        const app = NodePath.join(home, "test.app");
-        const data = NodePath.join(home, ".t3/userdata");
-        const root = NodePath.join(home, ".local/share/t3-updates");
-        for (const dir of [app, data, root]) NodeFS.mkdirSync(dir, { recursive: true });
-        NodeFS.writeFileSync(NodePath.join(app, "version"), "old");
-        NodeFS.writeFileSync(NodePath.join(root, "installed-commit"), "old\n");
-        NodeFS.writeFileSync(NodePath.join(data, "statev2.sqlite"), "original");
-        NodeFS.writeFileSync(NodePath.join(data, "statev2.sqlite-wal"), "pending");
-        const script = INSTALL_SCRIPT.replace(
-          'app="/Applications/T3 Code (Beta).app"',
-          'app="$HOME/test.app"',
+  const installCases = [
+    "dead-backend",
+    "hangup",
+    "ready",
+    "backup-failed",
+    "database-incompatible",
+    "busy",
+    "busy-db",
+    "busy-server",
+  ];
+  it.each(installCases)("runs the installer against disposable files: %s", (mode) => {
+    const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-rollback-"));
+    try {
+      const app = NodePath.join(home, "test.app");
+      const data = NodePath.join(home, ".t3/userdata");
+      const root = NodePath.join(home, ".local/share/t3-updates");
+      for (const dir of [app, data, root]) NodeFS.mkdirSync(dir, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(app, "version"), "old");
+      NodeFS.writeFileSync(NodePath.join(root, "installed-commit"), "old\n");
+      NodeFS.writeFileSync(NodePath.join(data, "statev2.sqlite"), "original");
+      NodeFS.writeFileSync(NodePath.join(data, "statev2.sqlite-wal"), "pending");
+      const script = INSTALL_SCRIPT.replace(
+        'app="/Applications/T3 Code (Beta).app"',
+        'app="$HOME/test.app"',
+      )
+        .replace(
+          DATABASE_PREFLIGHT_SCRIPT,
+          'if [ "$mode" = database-incompatible ]; then fail database-incompatible; fi',
         )
-          .replace(
-            DATABASE_PREFLIGHT_SCRIPT,
-            'if [ "$mode" = database-incompatible ]; then fail database-incompatible; fi',
-          )
-          .replace(
-            'env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/open --env "T3CODE_HOME=$profile"',
-            "open",
-          )
-          .replace(
-            "fail() {",
-            () => String.raw`
+        .replace(
+          'env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/open --env "T3CODE_HOME=$profile"',
+          "open",
+        )
+        .replace(
+          "fail() {",
+          () => String.raw`
 ditto() { mkdir "$staged/T3 Code (Beta).app"; echo candidate > "$staged/T3 Code (Beta).app/version"; }
 codesign() { echo "Authority=test" >&2; }
 mv() {
@@ -883,9 +891,13 @@ ps() {
   if [ "$mode" = busy ]; then
     if [ "$2" = pid=,comm= ]; then printf '123 '; fi
     echo "$app/Contents/Frameworks/Helper"
+  elif [ "$mode" = busy-server ]; then
+    if [ "$2" = pid=,comm= ]; then printf '123 '; fi
+    echo "$app/Contents/MacOS/T3 Code (Beta)"
   fi
 }
 lsof() {
+  if [ "$mode" = busy-db ]; then return 0; fi
   if [ "$mode" = busy ] && [ ! -f "$HOME/released" ]; then touch "$HOME/released"; return 0; fi
   return 1
 }
@@ -893,6 +905,7 @@ osascript() { touch "$HOME/quit"; }
 
 cp() { if [ "$mode" = backup-failed ]; then return 1; fi; if [ "$1" = -cp ]; then shift; fi; command cp "$@"; }
 open() {
+  if [[ "$mode" = busy-* ]]; then echo unexpected > "$HOME/opened"; return 1; fi
   if [ "$mode" = busy ]; then
     [ -f "$HOME/released" ] || return 1
     echo opened >> "$HOME/opened"
@@ -902,8 +915,9 @@ open() {
   fi
 }
 gui_running_at() { [ ! -f "$HOME/quit" ]; }
-sleep() { :; }
+sleep() { SECONDS=$((SECONDS + $1)); }
 healthy() {
+  if [[ "$mode" = busy-* ]]; then return 1; fi
   if [ "$mode" = busy ]; then
     [ -f "$HOME/opened" ] || return 1
     touch "$HOME/verified"
@@ -911,51 +925,53 @@ healthy() {
   [ "$mode" = ready ] || grep -q old "$app/version"
 }
 fail() {`,
-          )
-          .replace("SECONDS + 120", "SECONDS + 1");
-        expect(script).not.toContain("/Applications/");
-        expect(script).not.toContain("/usr/bin/open");
-        const result = NodeChildProcess.spawnSync(
-          "/bin/bash",
-          ["-s", "--", "new", "unused", "test"],
-          {
-            input: script,
-            env: { HOME: home, PATH: "/usr/bin:/bin", mode },
-            encoding: "utf8",
-            timeout: 10000,
-          },
-        );
-        expect(result.error).toBeUndefined();
-        expect(NodeFS.existsSync(NodePath.join(home, "quit"))).toBe(
-          mode !== "database-incompatible",
-        );
-        const ok = mode === "ready";
-        expect(result.stdout.trim()).toBe(
-          "INSTALL_RESULT " +
-            (ok
-              ? "installed"
-              : mode === "dead-backend" || mode === "hangup"
-                ? "rolled-back"
+        )
+        .replace("SECONDS + 120", "SECONDS + 1");
+      expect(script).not.toContain("/Applications/");
+      expect(script).not.toContain("/usr/bin/open");
+      const result = NodeChildProcess.spawnSync(
+        "/bin/bash",
+        ["-s", "--", "new", "unused", "test"],
+        {
+          input: script,
+          env: { HOME: home, PATH: "/usr/bin:/bin", mode },
+          encoding: "utf8",
+          timeout: 10000,
+        },
+      );
+      expect(result.error).toBeUndefined();
+      expect(NodeFS.existsSync(NodePath.join(home, "quit"))).toBe(mode !== "database-incompatible");
+      const ok = mode === "ready";
+      expect(result.stdout.trim()).toBe(
+        "INSTALL_RESULT " +
+          (ok
+            ? "installed"
+            : mode === "dead-backend" || mode === "hangup"
+              ? "rolled-back"
+              : mode.startsWith("busy-")
+                ? "busy"
                 : mode),
-        );
-        const read = (file: string) => NodeFS.readFileSync(file, "utf8").trim();
-        if (mode === "busy") {
-          expect(read(NodePath.join(home, "opened"))).toBe("opened");
-          expect(NodeFS.existsSync(NodePath.join(home, "verified"))).toBe(true);
-        }
-        if (ok) {
-          const backup = NodePath.join(root, "verified-previous");
-          expect(read(NodePath.join(backup, "T3 Code (Beta).app/version"))).toBe("old");
-          expect(read(NodePath.join(backup, "statev2.sqlite"))).toBe("original");
-        }
-        expect(read(NodePath.join(app, "version"))).toBe(ok ? "candidate" : "old");
-        expect(read(NodePath.join(root, "installed-commit"))).toBe(ok ? "new" : "old");
-        expect(read(NodePath.join(data, "statev2.sqlite"))).toBe(ok ? "migrated" : "original");
-        expect(read(NodePath.join(data, "statev2.sqlite-wal"))).toBe(ok ? "changed" : "pending");
-        expect(NodeFS.existsSync(NodePath.join(data, "statev2.sqlite-shm"))).toBe(ok);
-      } finally {
-        NodeFS.rmSync(home, { recursive: true, force: true });
+      );
+      if (mode.startsWith("busy-")) {
+        expect(NodeFS.existsSync(NodePath.join(home, "opened"))).toBe(false);
       }
-    },
-  );
+      const read = (file: string) => NodeFS.readFileSync(file, "utf8").trim();
+      if (mode === "busy") {
+        expect(read(NodePath.join(home, "opened"))).toBe("opened");
+        expect(NodeFS.existsSync(NodePath.join(home, "verified"))).toBe(true);
+      }
+      if (ok) {
+        const backup = NodePath.join(root, "verified-previous");
+        expect(read(NodePath.join(backup, "T3 Code (Beta).app/version"))).toBe("old");
+        expect(read(NodePath.join(backup, "statev2.sqlite"))).toBe("original");
+      }
+      expect(read(NodePath.join(app, "version"))).toBe(ok ? "candidate" : "old");
+      expect(read(NodePath.join(root, "installed-commit"))).toBe(ok ? "new" : "old");
+      expect(read(NodePath.join(data, "statev2.sqlite"))).toBe(ok ? "migrated" : "original");
+      expect(read(NodePath.join(data, "statev2.sqlite-wal"))).toBe(ok ? "changed" : "pending");
+      expect(NodeFS.existsSync(NodePath.join(data, "statev2.sqlite-shm"))).toBe(ok);
+    } finally {
+      NodeFS.rmSync(home, { recursive: true, force: true });
+    }
+  });
 });
