@@ -224,11 +224,13 @@ const makeRuntime = Effect.gen(function* () {
       return yield* error("Accounts changed. Invite the model again before sharing.");
     if (!simulated && !matchesInvitation(r, yield* invitationAccounts(r.seats)))
       return yield* error("A participant account changed. Confirm the group again.");
+    let primaryCanReply = simulated;
     const labels: string[] = [...(r.heldLabels ?? [])];
     for (const route of r.seats) {
       const key = ProviderInstanceId.make(route.instanceId);
       const instance = yield* registry.getInstance(key).pipe(Effect.mapError(failure));
-      const required = route !== r.seats[0] || instance?.driverKind === "pi" || simulated;
+      if (route === r.seats[0]) primaryCanReply = simulated || instance?.driverKind === "pi";
+      const required = route !== r.seats[0] || primaryCanReply;
       if (
         required &&
         !resolveProjectProviderInstanceEnabled(config, ProjectId.make(owner.project_id), key)
@@ -277,7 +279,7 @@ const makeRuntime = Effect.gen(function* () {
     }
     if (r.messages.some((m) => !publicText(m.text, r, labels)))
       return yield* error("Nothing shared. This exchange may identify a participant or account.");
-    return { simulated, labels: [...new Set(labels.filter(Boolean))] };
+    return { simulated, primaryCanReply, labels: [...new Set(labels.filter(Boolean))] };
   });
   const accounts = Effect.fn("Rooms.accounts")(function* (threadId: ThreadId) {
     const [thread] = yield* sql<{
@@ -332,7 +334,10 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
   access: (
     id: ThreadId,
     r: StoredRoom,
-  ) => Effect.Effect<{ simulated: boolean; labels: readonly string[] }, RoomError>;
+  ) => Effect.Effect<
+    { simulated: boolean; primaryCanReply: boolean; labels: readonly string[] },
+    RoomError
+  >;
   invoke: (input: RoomProviderInput) => Effect.Effect<{ text: string }, RoomError>;
   dev: boolean;
   accounts: (threadId: ThreadId) => Effect.Effect<readonly string[], RoomError>;
@@ -737,20 +742,12 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
         const order = adding
           ? participants.slice(present.length)
           : [...participants.slice(offset), ...participants.slice(0, offset)];
-        if (
-          participants.length === 1 &&
-          state.seats[0] &&
-          (latest.driver === "pi" || primary.instanceId === "devReplay")
-        ) {
-          if (more && current?.inline.next === "primary") order.unshift(state.seats[0]);
-          else order.push(state.seats[0]);
-        }
         const limit = Math.min(2, 12 - (more ? (current?.messages.length ?? 2) : 2));
         const inline = {
           anchor,
           run,
           ordinal,
-          next: order[0]?.alias === "A" ? ("primary" as const) : ("guest" as const),
+          next: "guest" as const,
           replies: current?.inline.replies ?? [],
         };
         const next: StoredRoom = {
@@ -779,7 +776,16 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
         const remaining = adding
           ? Math.max(0, 2 - inline.replies.filter((r) => r.anchor === anchor).length)
           : limit;
-        const checked = { ...next, heldLabels: allowed.labels };
+        if (participants.length === 1 && state.seats[0] && allowed.primaryCanReply) {
+          if (more && current?.inline.next === "primary") order.unshift(state.seats[0]);
+          else order.push(state.seats[0]);
+        }
+        const checked: StoredRoom = {
+          ...next,
+          heldLabels: allowed.labels,
+          next: order[0]?.alias ?? "",
+          inline: { ...inline, next: order[0]?.alias === "A" ? "primary" : "guest" },
+        };
         if (!remaining || (adding && existing.phase === "human")) {
           yield* save(id, stop(checked, "", existing?.phase === "human" ? "human" : "paused"));
           return;

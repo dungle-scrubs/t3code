@@ -160,7 +160,7 @@ it.effect(
       const sql = yield* SqlClient.SqlClient;
       yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,updated_at,payload_json) VALUES ('group','project','discussion','codex','full-access','default','2026','2026','{"modelSelection":{"instanceId":"private-4","model":"grok"}}')`;
       yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,provider_instance_id,status,requested_at,payload_json)
-      VALUES ('run','group',1,'cursor','private-4','completed','2026','{"userMessageId":"question","modelSelection":{"model":"grok"}}')`;
+      VALUES ('run','group',1,'private-4','private-4','completed','2026','{"userMessageId":"question","modelSelection":{"model":"grok"}}')`;
       yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json) VALUES
       ('question','group','run','user',0,'2026','2026','{"createdBy":"user","creationSource":"web","text":"Can I take Friday off?","attachments":[]}'),
       ('answer','group','run','assistant',0,'2026','2026','{"text":"Use a calendar.","attachments":[]}')`;
@@ -269,6 +269,33 @@ it.effect(
         assert.strictEqual(first.value.room.phase, "paused");
         assert.strictEqual(first.value.room.inline.replies.length, 4);
         assert.strictEqual(used.length, 4);
+
+        yield* recovered.command({
+          threadId,
+          version: first.value.room.version,
+          action: { type: "leaveThread" },
+        });
+        yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json='{"modelSelection":{"instanceId":"private-5","model":"other/custom"}}' WHERE thread_id=${threadId}`;
+        yield* sql`UPDATE orchestration_v2_projection_runs SET provider='private-5',provider_instance_id='private-5',payload_json=json_set(payload_json,'$.modelSelection.model','other/custom') WHERE thread_id=${threadId}`;
+        const solo = yield* recovered.subscribe(threadId).pipe(Stream.runHead);
+        if (solo._tag !== "Some" || !solo.value.room || !solo.value.consent)
+          throw Error("Missing selection");
+        yield* recovered.command({
+          threadId,
+          version: solo.value.room.version,
+          consent: solo.value.consent,
+          action: {
+            type: "joinThread",
+            anchor: "next",
+            primary: { instanceId: "private-5", model: "other/custom" },
+            guest: { instanceId: "private-1", model: "sol" },
+          },
+        });
+        yield* recovered.subscribe(threadId).pipe(
+          Stream.filter((s) => s.room?.phase === "paused"),
+          Stream.runHead,
+        );
+        assert.deepEqual(used.slice(4), ["private-1", "private-5"]);
       }).pipe(Effect.provide(Layer.fresh(roomsLayer)));
     }).pipe(
       Effect.provide(

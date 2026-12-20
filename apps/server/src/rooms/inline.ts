@@ -16,13 +16,12 @@ export const latestExchange = Effect.fn("Rooms.latestExchange")(function* (
   const [row] = yield* sql<{
     anchor: string;
     run: string;
-    driver: string;
     ordinal: number;
     question: string;
     answer: string;
     instanceId: string;
     model: string;
-  }>`SELECT a.message_id AS anchor, r.run_id AS run, r.ordinal, r.provider AS driver,
+  }>`SELECT a.message_id AS anchor, r.run_id AS run, r.ordinal,
         json_extract(q.payload_json,'$.text') AS question, json_extract(a.payload_json,'$.text') AS answer,
         r.provider_instance_id AS instanceId, json_extract(r.payload_json,'$.modelSelection.model') AS model
       FROM orchestration_v2_projection_runs r

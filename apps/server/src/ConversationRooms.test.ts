@@ -21,7 +21,7 @@ const seed = Effect.gen(function* () {
 const fixture = (invoke: (input: RoomProviderInput) => Effect.Effect<string>, consent?: string) =>
   makeRooms({
     ...(consent ? { consent: Effect.succeed(consent) } : {}),
-    access: () => Effect.succeed({ simulated: false, labels: [] }),
+    access: () => Effect.succeed({ simulated: false, primaryCanReply: true, labels: [] }),
     invoke: (input) => invoke(input).pipe(Effect.map((text) => ({ text }))),
     dev: false,
     accounts: () => Effect.succeed([]),
@@ -52,7 +52,7 @@ it.layer(layer)("Inline discussion", (test) => {
       yield* seed;
       const sql = yield* SqlClient.SqlClient;
       yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,provider_instance_id,status,requested_at,payload_json)
-      VALUES ('run','room',1,'pi','private-primary','completed','2026','{"userMessageId":"question","modelSelection":{"model":"openai-codex/gpt-6.3-astra"}}')`;
+      VALUES ('run','room',1,'private-primary','private-primary','completed','2026','{"userMessageId":"question","modelSelection":{"model":"openai-codex/gpt-6.3-astra"}}')`;
       yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json) VALUES
       ('question','room','run','user',0,'2026','2026','{"createdBy":"user","creationSource":"web","text":"Can I take Friday off?","attachments":[]}'),
       ('answer','room','run','assistant',0,'2026','2026','{"text":"Codex suggests blocking Friday on your calendar.","attachments":[]}')`;
@@ -152,7 +152,7 @@ it.layer(layer)("Inline discussion", (test) => {
       assert.strictEqual(continued.inline?.replies.length, 4);
       assert.strictEqual(calls.length, 5);
       yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,provider_instance_id,status,requested_at,payload_json)
-      VALUES ('mobile-run','room',2,'pi','private-primary','completed','2026','{"userMessageId":"mobile-q","modelSelection":{"model":"openai-codex/gpt-6.3-astra"}}')`;
+      VALUES ('mobile-run','room',2,'private-primary','private-primary','completed','2026','{"userMessageId":"mobile-q","modelSelection":{"model":"openai-codex/gpt-6.3-astra"}}')`;
       yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json) VALUES
       ('mobile-q','room','mobile-run','user',0,'2026','2026','{"createdBy":"user","creationSource":"mobile","text":"How about Monday?","attachments":[]}'),
       ('mobile-a','room','mobile-run','assistant',0,'2026','2026','{"text":"Keep Monday open.","attachments":[]}')`;
@@ -207,7 +207,7 @@ it.layer(layer)("Single guest", (test) => {
       yield* seed;
       const sql = yield* SqlClient.SqlClient;
       yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,provider_instance_id,status,requested_at,payload_json)
-      VALUES ('run','room',1,'pi','private-primary','completed','2026','{"userMessageId":"question","modelSelection":{"model":"openai-codex/gpt-6.3-astra"}}')`;
+      VALUES ('run','room',1,'private-primary','private-primary','completed','2026','{"userMessageId":"question","modelSelection":{"model":"openai-codex/gpt-6.3-astra"}}')`;
       yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json) VALUES
       ('question','room','run','user',0,'2026','2026','{"createdBy":"user","creationSource":"web","text":"Can I take Friday off?","attachments":[]}'),
       ('answer','room','run','assistant',0,'2026','2026','{"text":"Codex suggests blocking Friday on your calendar.","attachments":[]}')`;
