@@ -122,6 +122,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   popupAlign?: "start" | "end";
   triggerClassName?: string;
   triggerLabel?: string;
+  triggerIcon?: ReactNode;
   triggerAriaLabel?: string;
   onOpenChange?: (open: boolean) => void;
   onOpenProviderSetup?: (instanceId: ProviderInstanceId) => void;
@@ -250,9 +251,10 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     window.requestAnimationFrame(() => focusEffort("levels"));
   };
 
-  const shortcutLabel = props.keybindings
-    ? shortcutLabelForCommand(props.keybindings, "modelPicker.toggle")
-    : null;
+  const shortcutLabel =
+    props.keybindings && !props.triggerIcon
+      ? shortcutLabelForCommand(props.keybindings, "modelPicker.toggle")
+      : null;
   const selectedEntries = props.selectedModels?.map((selection) => {
     const entry = props.instanceEntries.find(
       (candidate) => candidate.instanceId === selection.instanceId,
@@ -307,7 +309,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     .filter(Boolean)
     .join(" · ");
 
-  const triggerText = props.triggerLabel ?? multipleLabel ?? triggerTitle;
+  const triggerText = props.triggerIcon ?? props.triggerLabel ?? multipleLabel ?? triggerTitle;
   const triggerTextProps = {
     className: cn(
       "min-w-0 flex-1 overflow-hidden truncate",
@@ -393,7 +395,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
               .filter(Boolean)
               .join(", ")}
             size={size}
-            data-chat-provider-model-picker="true"
+            data-chat-provider-model-picker={props.triggerIcon ? undefined : "true"}
             data-composer-shortcut={props.triggerShortcuts}
             onClick={(event) => {
               if (!isMenuOpen || !docked) return;
@@ -536,7 +538,8 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         ) : (
           picker
         )}
-        {props.selectedModels === undefined && !docked ? (
+        {!docked && props.footer}
+        {props.selectedModels === undefined && !docked && !props.footer ? (
           <ChatGptSharingControl provider={activeEntry?.snapshot ?? null} />
         ) : null}
       </PopoverPopup>

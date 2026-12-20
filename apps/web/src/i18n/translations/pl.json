@@ -10890,6 +10890,7 @@
   "5c40f1cc9782862d": "Kliknij, aby pokazać konto",
   "e8077c880effb48e": "Kliknij, aby ukryć konto",
   "6df4c22a9ae17336": "Zarządzaj użyciem",
+  "9d80640d98600828": "Nie udało się zaprosić modelu",
   "afdcf9a76edcdcff": [["additions"], " dodanych, ", ["deletions"], " usuniętych"],
   "4c363d865e9f082e": "Wybierz projekt",
   "348af08b0abfeedd": "Dodaj projekt",
@@ -11824,6 +11825,32 @@
   "cc79e9adf707d227": ["Źródła: ", ["sources"]],
   "bdcef6cf8a531442": [["label"], ": pozostało ", ["left"], "% na ", ["accounts"], " kontach"],
   "fb9a968239b0bfc2": [["label"], ": ", ["value"]],
+  "f4ed49f1b4a63c55": ["Rozmowa grupowa z ", ["model"]],
+  "5e4ba6ce03a0548c": "Grupa",
+  "5a4a1b6c344812b1": ["Goście: ", ["count"]],
+  "4afa1edf18f0762f": "Rozmowa grupowa",
+  "6016ce1171d38b2f": "Model wątku",
+  "77dbdb1f4b8a0e94": ["Usuń ", ["model"]],
+  "07ef933c995d57cb": "Zapisano w ulubionych",
+  "20ff74d5a41c867f": "Zapisz grupę",
+  "5bf13aaa368208fc": "Zaproś model",
+  "f00d674a79b5c2af": "Dokończ bieżącą wiadomość przed zaproszeniem modelu.",
+  "025a65f75daf6ad5": "Brak innych dostępnych modeli. Sprawdź ustawienia dostawcy.",
+  "e44c0a08fde7f404": "Ulubione grupy",
+  "6aed82523fc3a72f": ["Usuń ", ["model"], " z ulubionych"],
+  "3900e9b39e1f0d40": " (Niedostępny)",
+  "663f69e8255f374e": "Udostępnij gościom tę wymianę i przyszłe wiadomości tekstowe. Bez plików i narzędzi. Do trzech wywołań gości i dwóch krótkich odpowiedzi na wiadomość.",
+  "f87fc3cda2866230": ["Wznowić rozmowę i dodać ", ["model"], "?"],
+  "8220b20fb4688745": "Potwierdź konta gości. Udostępnić tę wymianę i przyszłe wiadomości? Goście nie mogą używać narzędzi ani otwierać plików.",
+  "9aa417e7b5a08d20": "Wznów i dodaj gościa",
+  "6be907fb12ed8ad2": "Potwierdź konta gości, aby udostępnić przyszłe wiadomości.",
+  "7e0c34abfe904368": "Potwierdź konta gości, aby udostępnić ostatnią wymianę zdań i przyszłe wiadomości.",
+  "9c3f9aca2257546b": "Zaproś ponownie wszystkich gości",
+  "9562512b54bb4a8e": ["Zaproś ", ["model"], " ponownie"],
+  "eeeb835aef014b53": "Brak odpowiedzi w tej wymianie.",
+  "a1d9f6717b0bc6c2": "zastanawia się…",
+  "d25cce4961745478": [["model"], " opuszcza tę kolejkę."],
+  "585819e58407f97f": "Twoja kolej",
   "3484ce88f43275a5": "Clipboard API jest niedostępne podczas kopiowania żądania do administratora.",
   "2009fe299751c846": "Nie udało się skopiować żądania dla administratora do schowka.",
   "3dcd23340601462b": "Skopiowano żądanie",
@@ -24456,6 +24483,7 @@
   "44d2da5f43eb82da": "Powrót do listy uruchomień",
   "653d4c0672c71cf7": "Anuluj uruchomienie",
   "d7d74ac6a9f96f6a": "Zatrzymaj",
+  "0a422fc775af2c94": "Pozwól im rozmawiać dalej",
   "3ef72248aecef948": ["trwało ", ["duration"]],
   "4de86ef104523c56": [["duration"], " do tej pory"],
   "21e5f768537773a1": "Czego dotknęło uruchomienie",
@@ -25515,8 +25543,21 @@
   "a0a40e4f3b7652dd": [["label"], ": wpisy"],
   "6bfbb7478e35f0f6": "słownik",
   "08af79b31299d04c": [
-    { "i": 1, "v": "v" },
-    { "t": "span", "i": 2, "c": [" przez ", { "i": 3, "v": "v" }] }
+    {
+      "i": 1,
+      "v": "v"
+    },
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        " przez ",
+        {
+          "i": 3,
+          "v": "v"
+        }
+      ]
+    }
   ],
   "1d39176684bf17b3": "Nie udało się wstawić instrukcji umiejętności. Wybierz kompletny, czytelny lokalny plik umiejętności.",
   "c626556267b04869": "Nie wysłano podyktowanej wiadomości. Zabezpiecz lub usuń klucze w pierwotnej wersji roboczej i wyślij ponownie.",
@@ -25540,11 +25581,21 @@
     " w ustawieniach Kontroli wersji."
   ],
   "a21254b9f28477f8": ["Konto ", ["label"], " dla ", ["repository"]],
-  "ee6b90e6f14ca6b5": ["Domyślne (", { "t": "RedactedLogin", "i": 1 }, ")"],
+  "ee6b90e6f14ca6b5": [
+    "Domyślne (",
+    {
+      "t": "RedactedLogin",
+      "i": 1
+    },
+    ")"
+  ],
   "affaa9baf4210546": "Domyślne",
   "9074ac3bf0bf490a": [
     "Ten login nie jest już zalogowany, więc ",
-    { "i": 1, "v": "v" },
+    {
+      "i": 1,
+      "v": "v"
+    },
     " używa konta domyślnego."
   ],
   "4e1b110c75783939": "Usuń nadpisanie",

@@ -166,6 +166,7 @@ export const makeLazyProviderAdapter = Effect.fn("ProviderAdapter.makeLazy")(fun
 });
 
 export interface LazyProviderTextGenerationOptions<E, R> {
+  readonly discussion?: boolean;
   readonly driver: ProviderDriverKind;
   readonly load: Effect.Effect<ProviderTextGeneration, E, R | Scope.Scope>;
 }
@@ -209,7 +210,19 @@ export const makeLazyProviderTextGeneration = Effect.fn("ProviderTextGeneration.
         ),
       );
 
+    const generateDiscussion: NonNullable<ProviderTextGeneration["generateDiscussion"]> = (input) =>
+      Effect.flatMap(resolve("generateDiscussion"), (service) =>
+        service.generateDiscussion
+          ? service.generateDiscussion(input)
+          : Effect.fail(
+              new TextGenerationError({
+                operation: "generateDiscussion",
+                detail: "Discussion is unavailable for this provider.",
+              }),
+            ),
+      );
     return {
+      ...(options.discussion ? { generateDiscussion } : {}),
       generateTranscriptionPostProcessing: (input) =>
         Effect.flatMap(resolve("generateTranscriptionPostProcessing"), (service) =>
           service.generateTranscriptionPostProcessing(input),

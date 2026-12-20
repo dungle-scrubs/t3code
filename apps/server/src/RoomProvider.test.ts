@@ -1,0 +1,272 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as SqlClient from "effect/sql/SqlClient";
+import { ThreadId } from "@t3tools/contracts";
+import { ConversationRooms, layer as roomsLayer } from "./ConversationRooms.ts";
+import { ServerConfig } from "./config.ts";
+import * as Sqlite from "./persistence/Sqlite.ts";
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
+import * as NodePath from "@effect/platform-node/NodePath";
+import { assert, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
+import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ServerProvider,
+  type ServerSettings,
+} from "@t3tools/contracts";
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
+import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
+import * as ServerSettingsModule from "./serverSettings.ts";
+const serverProvider = (input: {
+  readonly instanceId: string;
+  readonly driver: string;
+  readonly models: ReadonlyArray<string>;
+  readonly status?: ServerProvider["status"];
+  readonly authStatus?: ServerProvider["auth"]["status"];
+  readonly enabled?: boolean;
+  readonly installed?: boolean;
+}): ServerProvider =>
+  ({
+    instanceId: ProviderInstanceId.make(input.instanceId),
+    driver: ProviderDriverKind.make(input.driver),
+    enabled: input.enabled ?? true,
+    installed: input.installed ?? true,
+    version: "2.0.70",
+    status: input.status ?? "ready",
+    auth: {
+      type: input.instanceId === "claudeAgent_claude_api" ? "apiKey" : "max",
+      status: input.authStatus ?? "authenticated",
+    },
+    checkedAt: "2026-12-19T00:00:00.000Z",
+    models: input.models.map((slug) => ({
+      slug,
+      name: slug,
+      isCustom: false,
+      capabilities: null,
+    })),
+  }) as unknown as ServerProvider;
+
+const makeInstance = (input: {
+  readonly instanceId: string;
+  readonly driver: string;
+  readonly models: ReadonlyArray<string>;
+  readonly status?: ServerProvider["status"];
+  readonly authStatus?: ServerProvider["auth"]["status"];
+  readonly enabled?: boolean;
+}): ProviderInstance => {
+  const provider = serverProvider(input);
+  return {
+    instanceId: ProviderInstanceId.make(input.instanceId),
+    driverKind: ProviderDriverKind.make(input.driver),
+    enabled: input.enabled ?? true,
+    textGeneration: {},
+    snapshot: {
+      getSnapshot: Effect.succeed(provider),
+      refresh: Effect.succeed(provider),
+    },
+  } as unknown as ProviderInstance;
+};
+
+const registryLayer = (
+  instances: ReadonlyArray<ProviderInstance>,
+): Layer.Layer<ProviderInstanceRegistry.ProviderInstanceRegistry> => {
+  const byId = new Map(instances.map((instance) => [instance.instanceId, instance]));
+  return Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+    getInstance: (instanceId: ProviderInstanceId) => Effect.succeed(byId.get(instanceId)),
+    listInstances: Effect.succeed(instances),
+    listUnavailable: Effect.succeed([]),
+    streamChanges: Stream.empty,
+    subscribeChanges: Effect.die("not used"),
+  } as unknown as ProviderInstanceRegistry.ProviderInstanceRegistry["Service"]);
+};
+
+const settingsLayer = (
+  providerInstances: ServerSettings["providerInstances"],
+): Layer.Layer<ServerSettingsModule.ServerSettingsService> =>
+  Layer.succeed(ServerSettingsModule.ServerSettingsService)({
+    getSettings: Effect.succeed({
+      providerInstances,
+      projectSettingsOverrides: {},
+    } as ServerSettings),
+  } as unknown as ServerSettingsModule.ServerSettingsService["Service"]);
+
+it.effect(
+  "lists configured guest accounts and runs mixed discussion turns without a fallback",
+  () => {
+    const profiles = new Map<string, string>();
+    const providerUpdates = Layer.effect(
+      ProviderRegistry.ProviderRegistry,
+      Effect.map(ProviderRegistry.ProviderRegistry, (registry) => ({
+        ...registry,
+        streamChanges: Stream.fromEffect(
+          Effect.sync(() => {
+            if (profiles.get("private-1") === "loading") profiles.delete("private-1");
+            return [];
+          }),
+        ),
+      })),
+    ).pipe(Layer.provide(ProviderRegistry.layerEmpty));
+    const used: string[] = [];
+    const makeGuest = (id: string, driver: string, model: string): ProviderInstance => {
+      const instance = makeInstance({ instanceId: id, driver, models: [model] });
+      return {
+        ...instance,
+        snapshot: {
+          ...instance.snapshot,
+          getSnapshot: instance.snapshot.getSnapshot.pipe(
+            Effect.map((s) => ({
+              ...s,
+              auth: { ...s.auth, profileId: profiles.get(id) ?? "original-profile" },
+            })),
+          ),
+        },
+        textGeneration: {
+          ...instance.textGeneration,
+          generateDiscussion: ({ modelSelection, prompt }) => {
+            assert.notMatch(prompt, /codex|claude|private-|antigravity|gemini|grok/i);
+            assert.strictEqual(modelSelection.model, model);
+            if (used.length) assert.include(prompt, "Block Friday.");
+            used.push(modelSelection.instanceId);
+            return Effect.succeed({
+              action: "SPEAK" as const,
+              text: used.length === 1 ? "Block Friday." : "Keep existing bookings.",
+            });
+          },
+        },
+      };
+    };
+    const instances = [
+      makeGuest("private-1", "codex", "sol"),
+      makeGuest("private-2", "claudeAgent", "opus"),
+      makeGuest("private-3", "antigravity", "gemini"),
+      makeGuest("private-4", "cursor", "grok"),
+      makeGuest("private-5", "pi", "other/custom"),
+      makeGuest("claudeAgent_claude_api", "claudeAgent", "claude-haiku-5-5"),
+      makeGuest("off", "codex", "sol"),
+    ];
+    const layer = Layer.mergeAll(
+      NodeFileSystem.layer,
+      NodePath.layer,
+      registryLayer(instances),
+      settingsLayer(
+        Object.fromEntries(
+          instances.map((i) => [
+            i.instanceId,
+            { enabled: i.instanceId !== "off", driver: i.driverKind },
+          ]),
+        ),
+      ),
+    );
+    const threadId = ThreadId.make("group");
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,updated_at,payload_json) VALUES ('group','project','discussion','codex','full-access','default','2026','2026','{"modelSelection":{"instanceId":"private-4","model":"grok"}}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,provider_instance_id,status,requested_at,payload_json)
+      VALUES ('run','group',1,'cursor','private-4','completed','2026','{"userMessageId":"question","modelSelection":{"model":"grok"}}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json) VALUES
+      ('question','group','run','user',0,'2026','2026','{"createdBy":"user","creationSource":"web","text":"Can I take Friday off?","attachments":[]}'),
+      ('answer','group','run','assistant',0,'2026','2026','{"text":"Use a calendar.","attachments":[]}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+      VALUES ('item','group','run',1,'assistant_message','completed','2026','{"messageId":"answer"}')`;
+      const rooms = yield* ConversationRooms;
+      const snapshot = yield* rooms.subscribe(threadId).pipe(Stream.runHead);
+      if (snapshot._tag === "None" || !snapshot.value.consent) throw Error("Missing revision");
+      assert.deepEqual(snapshot.value.accounts, [
+        "private-1",
+        "private-2",
+        "private-3",
+        "private-4",
+        "private-5",
+      ]);
+      yield* rooms.command({
+        threadId,
+        version: 0,
+        consent: snapshot.value.consent,
+        action: {
+          type: "joinThread",
+          anchor: "answer",
+          primary: { instanceId: "private-4", model: "grok" },
+          guest: { instanceId: "private-1", model: "sol" },
+          additionalGuests: [{ instanceId: "private-2", model: "opus" }],
+        },
+      });
+      const result = yield* rooms.subscribe(threadId).pipe(
+        Stream.filter((s) => s.room?.phase === "paused"),
+        Stream.runHead,
+      );
+      assert.strictEqual(result._tag === "Some" && result.value.room?.inline?.replies.length, 2);
+      assert.deepEqual(used, ["private-1", "private-2"]);
+      yield* Effect.gen(function* () {
+        const restarted = yield* ConversationRooms;
+        const snapshotAfterRestart = restarted.subscribe(threadId).pipe(
+          Stream.runHead,
+          Effect.map((s) => {
+            if (s._tag !== "Some" || !s.value.consent || !s.value.room)
+              throw Error("Missing group");
+            assert.notProperty(s.value.room, "invitationAccounts");
+            return {
+              version: s.value.room.version,
+              consent: s.value.consent,
+              paused: s.value.needsConfirmation,
+            };
+          }),
+        );
+        const resumed = yield* snapshotAfterRestart;
+        assert.notStrictEqual(resumed.consent, snapshot.value.consent);
+        assert.strictEqual(resumed.paused, false);
+        profiles.set("private-1", "loading");
+        const hydration = yield* restarted.subscribe(threadId).pipe(
+          Stream.map((s) => s.needsConfirmation),
+          Stream.take(2),
+          Stream.runCollect,
+        );
+        assert.deepEqual(Array.from(hydration), [true, false]);
+        profiles.set("private-3", "other-profile");
+        assert.strictEqual((yield* snapshotAfterRestart).paused, false);
+        assert.strictEqual(used.length, 2);
+        yield* sql`UPDATE orchestration_v2_projection_runs SET ordinal=2 WHERE run_id='run'`;
+        yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json) VALUES
+         ('next','group','run','assistant',0,'2026','2026','{"text":"Block Friday.","attachments":[]}')`;
+        yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+         VALUES ('next','group','run',2,'assistant_message','completed','2026','{"messageId":"next"}')`;
+        const respond = {
+          threadId,
+          version: resumed.version,
+          consent: resumed.consent,
+          action: { type: "respond" as const, anchor: "next" },
+        };
+        yield* restarted.command(respond);
+        const done = yield* restarted.subscribe(threadId).pipe(
+          Stream.filter((s) => s.room?.phase === "paused"),
+          Stream.runHead,
+        );
+        assert.strictEqual(done._tag === "Some" && done.value.room?.inline?.replies.length, 4);
+        assert.deepEqual(used, ["private-1", "private-2", "private-2", "private-1"]);
+        profiles.set("private-1", "replacement-profile");
+        const changed = yield* snapshotAfterRestart;
+        assert.strictEqual(changed.paused, true);
+        yield* Effect.flip(
+          restarted.command({ ...respond, version: changed.version, consent: changed.consent }),
+        );
+        assert.strictEqual(used.length, 4);
+      }).pipe(Effect.provide(Layer.fresh(roomsLayer)));
+    }).pipe(
+      Effect.provide(
+        roomsLayer.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              layer,
+              Sqlite.layerMemory,
+              NodeCrypto.layer,
+              providerUpdates,
+              Layer.succeed(ServerConfig)({} as ServerConfig["Service"]),
+            ),
+          ),
+        ),
+      ),
+    );
+  },
+);

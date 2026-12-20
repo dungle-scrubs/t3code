@@ -112,6 +112,27 @@ const latestRecordedMigrationId = Effect.gen(function* () {
 const layerT3Home = ServerConfig.layerTest(process.cwd(), { prefix: "t3-sqlite-cli-" });
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig", (it) => {
+  it.effect("adds group storage to an up-to-date fork without claiming an upstream migration", () =>
+    Effect.gen(function* () {
+      yield* migrateTo(BUILD_MIGRATION_HEAD);
+      const { dbPath } = yield* ServerConfig.ServerConfig;
+      const inspect = Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        return yield* sql`SELECT name FROM sqlite_schema WHERE type='table' AND name='conversation_rooms'`;
+      });
+      assert.deepEqual(
+        yield* inspect.pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath }))),
+        [],
+      );
+      assert.deepEqual(yield* inspect.pipe(Effect.provide(SqlitePersistence.layerConfig)), [
+        { name: "conversation_rooms" },
+      ]);
+      assert.equal(yield* latestRecordedMigrationId, BUILD_MIGRATION_HEAD);
+      yield* ownT3Home();
+      yield* inspect.pipe(Effect.provide(SqlitePersistence.layerCliConfig));
+    }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
+  );
+
   it.effect("does not migrate a T3 home a running server owns", () =>
     Effect.gen(function* () {
       const recorded = BUILD_MIGRATION_HEAD - 1;

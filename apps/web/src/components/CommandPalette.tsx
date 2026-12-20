@@ -1,3 +1,4 @@
+import { showRoomInvite } from "./chat/roomInvite";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { type MessageResolver } from "../i18n/messages";
@@ -1705,6 +1706,21 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
+  if (
+    activeThreadKey !== null &&
+    activeThread &&
+    readEnvironmentScope(activeThread.environmentId, AuthOrchestrationOperateScope)
+  ) {
+    actionItems.push({
+      kind: "action",
+      value: "action:invite-room",
+      title: gt`Invite a model`,
+      searchTerms: ["room", "invite", "discuss", "participants"],
+      icon: <TextSearchIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "chat.room",
+      run: async () => showRoomInvite(activeThreadKey),
+    });
+  }
   if (activeThreadKey !== null && supportsThreadFind) {
     actionItems.push({
       kind: "action",

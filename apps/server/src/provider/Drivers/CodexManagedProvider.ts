@@ -379,7 +379,11 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
           }),
       ),
     );
+  const discussion = nativeGeneration.generateDiscussion;
   const textGeneration: ProviderInstance["textGeneration"] = {
+    ...(discussion
+      ? { generateDiscussion: (value) => protect("generateDiscussion", discussion(value)) }
+      : {}),
     generateCommitMessage: (value) =>
       protect("generateCommitMessage", nativeGeneration.generateCommitMessage(value)),
     generatePrContent: (value) =>

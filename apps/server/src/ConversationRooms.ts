@@ -1,0 +1,728 @@
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as Digest from "effect/crypto/Digest";
+import * as Hex from "effect/encoding/Hex";
+import * as Option from "effect/Option";
+import { ProviderRegistry } from "./provider/ProviderRegistry.ts";
+import { stableStringify } from "@t3tools/shared/relaySigning";
+import * as NodeUtil from "node:util";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+
+import {
+  ConversationRoom,
+  isPiRoomModel,
+  isProviderAvailable,
+  isProviderTextGenerationCapable,
+  ProjectId,
+  ProviderInstanceId,
+  resolveProjectProviderInstanceEnabled,
+  RoomError,
+  type ServerSettings,
+  type RoomCommand,
+  type RoomSnapshot,
+  type ThreadId,
+} from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as FiberMap from "effect/FiberMap";
+import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
+import { ServerConfig } from "./config.ts";
+import * as Executor from "./orchestration-v2/ThreadCommandExecutor.ts";
+import { ProviderInstanceRegistry } from "./provider/ProviderInstanceRegistry.ts";
+import { ServerSettingsService } from "./serverSettings.ts";
+import { discussionPrompt, latestExchange, readContribution, sameRoute } from "./rooms/inline.ts";
+import { publicText, running, stop } from "./rooms/coordinator.ts";
+const reservedAccount = "claudeAgent_claude_api";
+const encodeDiscussion = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.Struct({ action: Schema.String, text: Schema.String })),
+);
+export type RoomProviderInput = {
+  instanceId: string;
+  model: string;
+  prompt: string;
+  consent?: string;
+};
+export class ConversationRooms extends Context.Service<
+  ConversationRooms,
+  {
+    readonly subscribe: (id: ThreadId) => Stream.Stream<RoomSnapshot, RoomError>;
+    readonly command: (command: RoomCommand) => Effect.Effect<void, RoomError>;
+  }
+>()("t3/ConversationRooms") {}
+const error = (message: string) => new RoomError({ message });
+const failure = () => error("Room state unavailable. Reconnect and try again.");
+const StoredRoom = Schema.Struct({
+  ...ConversationRoom.fields,
+  lastHumanSend: Schema.optionalKey(Schema.Int),
+  heldLabels: Schema.optionalKey(Schema.Array(Schema.String)),
+  consent: Schema.optionalKey(Schema.String),
+  invitationAccounts: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+});
+type StoredRoom = typeof StoredRoom.Type;
+const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(StoredRoom));
+const encode = Schema.encodeEffect(Schema.fromJsonString(StoredRoom));
+const matchesInvitation = (room: StoredRoom, keys: Readonly<Record<string, string>>) =>
+  room.seats.every((s) => !!keys[s.alias] && room.invitationAccounts?.[s.alias] === keys[s.alias]);
+const makeRuntime = Effect.gen(function* () {
+  const dev = (yield* ServerConfig).devUrl !== undefined;
+  const registry = yield* ProviderInstanceRegistry;
+  const digest = yield* Digest.Digest;
+  const providerChanges = (yield* ProviderRegistry).streamChanges.pipe(
+    Stream.map((providers) =>
+      providers.map((p) => [
+        p.instanceId,
+        p.enabled,
+        p.auth.status,
+        p.auth.type,
+        p.auth.email,
+        p.auth.profileId,
+        p.auth.workspaceId,
+        p.auth.endpoint,
+      ]),
+    ),
+    Stream.changesWith((a, b) => NodeUtil.isDeepStrictEqual(a, b)),
+    Stream.map(() => undefined),
+  );
+  const settings = yield* ServerSettingsService;
+
+  const random = yield* SecureRandom.SecureRandom;
+  // Client revisions are short-lived. Only the server compares durable identities for invited accounts.
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  let approved:
+    | { config: ServerSettings["providerInstances"]; files: unknown; id: string }
+    | undefined;
+  const revision = Effect.fn("Rooms.revision")(function* (
+    config: ServerSettings["providerInstances"],
+  ) {
+    const paths = Object.values(config).flatMap((instance) => {
+      if (instance?.driver !== "pi") return [];
+      const dir = instance.environment?.find((v) => v.name === "PI_CODING_AGENT_DIR")?.value;
+      return typeof dir === "string" && path.isAbsolute(dir)
+        ? ["auth.json", "models.json", "settings.json"].map((file) => path.join(dir, file))
+        : [];
+    });
+    const files = yield* Effect.forEach(paths, (file) =>
+      fs.stat(file).pipe(
+        Effect.map(({ mtime, ino, size, dev }) => ({ file, mtime, ino, size, dev })),
+        Effect.option,
+      ),
+    );
+    if (
+      approved &&
+      NodeUtil.isDeepStrictEqual(approved.config, config) &&
+      NodeUtil.isDeepStrictEqual(approved.files, files)
+    )
+      return approved.id;
+    const id = yield* random.uuidV4();
+    approved = { config, id, files };
+    return id;
+  });
+  const invitationAccounts = Effect.fn("Rooms.invitationAccounts")(function* (
+    seats: StoredRoom["seats"],
+  ) {
+    const config = (yield* settings.getSettings).providerInstances;
+    const keys: Record<string, string> = {};
+    for (const seat of seats) {
+      const id = ProviderInstanceId.make(seat.instanceId);
+      const instance = yield* registry.getInstance(id);
+      if (!instance) continue;
+      const snapshot = yield* instance.snapshot.getSnapshot;
+      const auth = snapshot.auth;
+      if (auth.status !== "authenticated" && !(dev && id === "devReplay")) continue;
+      const entry = config[id];
+      const dir = entry?.environment?.find((v) => v.name === "PI_CODING_AGENT_DIR")?.value;
+      // Pi doesn't always report a profile. Compare file metadata without opening its account store.
+      const files =
+        instance.driverKind === "pi" && typeof dir === "string" && path.isAbsolute(dir)
+          ? yield* Effect.forEach(
+              auth.profileId || auth.email ? ["models.json"] : ["auth.json", "models.json"],
+              (name) =>
+                fs.stat(path.join(dir, name)).pipe(
+                  Effect.map(({ ino, dev, size, mtime }) => [
+                    String(Option.getOrUndefined(ino)),
+                    String(dev),
+                    String(size),
+                    String(Option.getOrUndefined(mtime)?.getTime()),
+                  ]),
+                  Effect.orElseSucceed(() => null),
+                ),
+            )
+          : [];
+      const identity = stableStringify({
+        id,
+        model: seat.model,
+        driver: instance.driverKind,
+        home: instance.continuationIdentity?.continuationKey,
+        profile: auth.profileId,
+        email: auth.email,
+        workspace: auth.workspaceId,
+        endpoint: auth.endpoint,
+        login: auth.type,
+        environment: entry?.environment ?? [],
+        files,
+      });
+      keys[seat.alias] = Hex.encode(
+        yield* digest.digest(Digest.sha256, new TextEncoder().encode(identity)),
+      );
+    }
+    return keys;
+  }, Effect.mapError(failure));
+
+  const invoke = Effect.fn("Rooms.invoke")(function* (input: RoomProviderInput) {
+    const id = ProviderInstanceId.make(input.instanceId);
+    const instance = yield* registry.getInstance(id);
+    const generate = instance?.textGeneration.generateDiscussion;
+    const config = (yield* settings.getSettings).providerInstances;
+    const entry = config[id];
+    if (
+      !instance?.enabled ||
+      !generate ||
+      (entry && entry.driver !== instance.driverKind) ||
+      input.consent !== (yield* revision(config))
+    )
+      return yield* error("The discussion account changed.");
+    return yield* Effect.scoped(
+      Effect.gen(function* () {
+        const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-discussion-" });
+        const reply = yield* generate({
+          cwd,
+          prompt: input.prompt,
+          modelSelection: { instanceId: id, model: input.model },
+        });
+        return { text: yield* encodeDiscussion(reply) };
+      }),
+    );
+  }, Effect.mapError(failure));
+  const sql = yield* SqlClient.SqlClient;
+  const access = Effect.fn("Rooms.access")(function* (id: ThreadId, r: StoredRoom) {
+    const [owner] = yield* sql<{
+      project_id: string;
+      original_instance: string;
+      original_model: string;
+    }>`SELECT project_id, json_extract(payload_json,'$.modelSelection.instanceId') as original_instance,
+      json_extract(payload_json,'$.modelSelection.model') as original_model FROM orchestration_v2_projection_threads
+      WHERE NOT (json_extract(payload_json,'$.creationSource') IS 'provider' AND json_extract(payload_json,'$.lineage.relationshipToParent') IS 'subagent') AND thread_id=${id} AND archived_at IS NULL AND deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=${id} AND status IN ('queued','preparing','running','starting','waiting'))`.pipe(
+      Effect.mapError(failure),
+    );
+    if (!owner) return yield* error("Choose an idle, open thread");
+    if (
+      owner.original_instance !== r.seats[0]?.instanceId ||
+      owner.original_model !== r.seats[0]?.model
+    )
+      return yield* error("The thread model changed. Check the selected model.");
+    const config = yield* settings.getSettings.pipe(Effect.mapError(failure));
+    const simulated = dev && r.seats.every((s) => s.instanceId === "devReplay");
+    if (!simulated && r.consent !== (yield* revision(config.providerInstances)))
+      return yield* error("Accounts changed. Invite the model again before sharing.");
+    if (!simulated && !matchesInvitation(r, yield* invitationAccounts(r.seats)))
+      return yield* error("A participant account changed. Confirm the group again.");
+    const labels: string[] = [...(r.heldLabels ?? [])];
+    for (const route of r.seats) {
+      const key = ProviderInstanceId.make(route.instanceId);
+      const required = route !== r.seats[0] || isPiRoomModel(route.model) || simulated;
+      if (
+        required &&
+        !resolveProjectProviderInstanceEnabled(config, ProjectId.make(owner.project_id), key)
+      )
+        return yield* error("Provider disabled for this project");
+      const instance = yield* registry.getInstance(key).pipe(Effect.mapError(failure));
+      if (!instance && !required) continue;
+      if (!instance) return yield* error("No matching provider");
+      const p = yield* instance.snapshot.getSnapshot;
+      const label = p.models.find((m) => m.slug === route.model)?.name;
+      labels.push(
+        p.displayName ?? "",
+        p.auth.label ?? "",
+        p.auth.email ?? "",
+        p.auth.profileId ?? "",
+        p.auth.workspaceId ?? "",
+        label ?? "",
+      );
+      if (!required) continue;
+      if (!simulated) {
+        if (
+          key === reservedAccount ||
+          key === "devReplay" ||
+          !instance.textGeneration.generateDiscussion ||
+          !instance.enabled ||
+          !p.enabled ||
+          !p.installed ||
+          p.status === "error" ||
+          p.status === "disabled" ||
+          !isProviderAvailable(p) ||
+          !isProviderTextGenerationCapable(p) ||
+          p.auth.status !== "authenticated" ||
+          !p.models.some((m) => m.slug === route.model && m.supportsTextGeneration !== false)
+        )
+          return yield* error(
+            "This guest is unavailable. Check the model and account in provider settings.",
+          );
+        continue;
+      }
+      if (
+        !p.enabled ||
+        !p.installed ||
+        p.driver !== "acpRegistry" ||
+        !p.models.some((m) => m.slug === route.model)
+      )
+        return yield* error("Replay unavailable");
+    }
+    if (r.messages.some((m) => !publicText(m.text, r, labels)))
+      return yield* error("Nothing shared. This exchange may identify a participant or account.");
+    return { simulated, labels: [...new Set(labels.filter(Boolean))] };
+  });
+  const accounts = Effect.fn("Rooms.accounts")(function* (threadId: ThreadId) {
+    const [thread] = yield* sql<{
+      project_id: string;
+    }>`SELECT project_id FROM orchestration_v2_projection_threads WHERE thread_id=${threadId} AND deleted_at IS NULL`.pipe(
+      Effect.mapError(failure),
+    );
+    if (!thread) return yield* error("Thread unavailable");
+    const settingsSnapshot = yield* settings.getSettings.pipe(Effect.mapError(failure));
+    const instances = yield* registry.listInstances;
+    return instances
+      .filter(
+        (instance) =>
+          instance.enabled &&
+          instance.instanceId !== reservedAccount &&
+          !!instance.textGeneration.generateDiscussion &&
+          resolveProjectProviderInstanceEnabled(
+            settingsSnapshot,
+            ProjectId.make(thread.project_id),
+            instance.instanceId,
+          ),
+      )
+      .map((instance) => String(instance.instanceId));
+  });
+  return {
+    access,
+    invitationAccounts,
+    providerChanges,
+    invoke,
+    dev,
+    accounts,
+    consent: settings.getSettings.pipe(
+      Effect.flatMap((s) => revision(s.providerInstances)),
+      Effect.mapError(failure),
+    ),
+  };
+});
+export const makeRooms = Effect.fn("Rooms.make")(function* ({
+  access,
+  invoke,
+  dev,
+  accounts,
+  consent,
+  invitationAccounts,
+  providerChanges = Stream.empty,
+}: {
+  providerChanges?: Stream.Stream<void>;
+  invitationAccounts?: (
+    seats: StoredRoom["seats"],
+  ) => Effect.Effect<Readonly<Record<string, string>>, RoomError>;
+  consent?: Effect.Effect<string, RoomError>;
+  access: (
+    id: ThreadId,
+    r: StoredRoom,
+  ) => Effect.Effect<{ simulated: boolean; labels: readonly string[] }, RoomError>;
+  invoke: (input: RoomProviderInput) => Effect.Effect<{ text: string }, RoomError>;
+  dev: boolean;
+  accounts: (threadId: ThreadId) => Effect.Effect<readonly string[], RoomError>;
+}) {
+  const sql = yield* SqlClient.SqlClient;
+  const executor = yield* Executor.ThreadCommandExecutor;
+  const workers = yield* FiberMap.make<ThreadId, void, RoomError>();
+  const changes = yield* PubSub.unbounded<ThreadId>();
+  yield* sql`UPDATE conversation_rooms SET version=version+1,state=json_set(state,'$.version',version+1,'$.phase','paused','$.reason','Interrupted. Review before resuming.') WHERE json_extract(state,'$.phase') = 'answer'`.pipe(
+    Effect.orDie,
+  );
+  const read = Effect.fn("Rooms.read")(function* (id: ThreadId) {
+    const [row] = yield* sql<{
+      state: string;
+    }>`SELECT state FROM conversation_rooms WHERE thread_id=${id}`;
+    return row ? yield* decode(row.state) : null;
+  }, Effect.mapError(failure));
+  const confirmed = Effect.fn("Rooms.confirmed")(function* (
+    room: StoredRoom,
+    current: string | undefined,
+  ) {
+    if (!invitationAccounts) return room.consent === current;
+    if (dev && room.seats.every((s) => s.instanceId === "devReplay")) return true;
+    return matchesInvitation(room, yield* invitationAccounts(room.seats));
+  });
+  const subscribe = (id: ThreadId) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const sub = yield* PubSub.subscribe(changes);
+        const snapshot = Effect.gen(function* () {
+          const value = yield* read(id);
+          const current = consent ? yield* consent : undefined;
+          const base = {
+            accounts: yield* accounts(id),
+            replay: dev,
+            ...(current ? { consent: current } : {}),
+          };
+          if (!value) return { ...base, room: null, needsConfirmation: false };
+          const {
+            lastHumanSend: _lastSend,
+            heldLabels: _,
+            consent: _revision,
+            invitationAccounts: _accounts,
+            ...room
+          } = value;
+          return {
+            ...base,
+            room,
+            needsConfirmation:
+              room.phase !== "ended" &&
+              current !== undefined &&
+              !(yield* confirmed(value, current)),
+          };
+        });
+        return Stream.concat(
+          Stream.fromEffect(snapshot),
+          Stream.merge(
+            Stream.fromSubscription(sub).pipe(Stream.filter((key) => key === id)),
+            providerChanges,
+          ).pipe(Stream.mapEffect(() => snapshot)),
+        ).pipe(
+          Stream.changesWith(
+            (a, b) =>
+              a.consent === b.consent &&
+              a.room?.version === b.room?.version &&
+              a.needsConfirmation === b.needsConfirmation &&
+              NodeUtil.isDeepStrictEqual(a.accounts, b.accounts),
+          ),
+        );
+      }),
+    );
+  const save = Effect.fn("Rooms.save")(function* (id: ThreadId, r: StoredRoom) {
+    const version = r.version + 1;
+    const state = yield* encode({ ...r, version }).pipe(Effect.mapError(failure));
+    const rows =
+      yield* sql`INSERT INTO conversation_rooms(thread_id,version,state) VALUES (${id},${version},${state}) ON CONFLICT(thread_id) DO UPDATE SET version=excluded.version,state=excluded.state WHERE conversation_rooms.version=${r.version} RETURNING version`.pipe(
+        Effect.mapError(failure),
+      );
+    if (!rows.length) return yield* error("Room changed on another device");
+    yield* PubSub.publish(changes, id);
+    return { ...r, version };
+  });
+  const discuss = Effect.fn("Rooms.discuss")(function* (
+    id: ThreadId,
+    initial: StoredRoom,
+    order: readonly StoredRoom["seats"][number][],
+    limit: number,
+  ) {
+    let room = initial;
+    let published = 0;
+    const run = Effect.gen(function* () {
+      for (const [turn, seat] of order.entries()) {
+        const inline = room.inline;
+        const primary = room.seats[0];
+        if (!primary) return;
+        const guest = seat.alias !== primary.alias;
+        const following = order[turn + 1];
+        const allowed = yield* access(id, room);
+        const latest = yield* latestExchange(sql, id);
+        if (latest.anchor !== inline.anchor) return yield* error("The conversation moved on.");
+        const result = yield* (
+          allowed.simulated
+            ? Effect.succeed({
+                text:
+                  seat.alias === "C"
+                    ? '{"action":"SPEAK","text":"Offer a new time before cancelling."}'
+                    : seat.alias === "D"
+                      ? '{"action":"SPEAK","text":"Notify the organizer about conflicts."}'
+                      : guest
+                        ? '{"action":"SPEAK","text":"What happens to existing bookings?"}'
+                        : '{"action":"SPEAK","text":"Keep them unless the person chooses to reschedule."}',
+              })
+            : invoke({
+                instanceId: seat.instanceId,
+                model: seat.model,
+                prompt: discussionPrompt(room, seat.alias),
+                ...(room.consent ? { consent: room.consent } : {}),
+              })
+        ).pipe(
+          Effect.timeout("60 seconds"),
+          Effect.mapError(() => error("No reply. Check the invited model.")),
+        );
+        const reply = readContribution(result.text, room, allowed.labels);
+        const updated = yield* executor.withLock(
+          id,
+          Effect.gen(function* () {
+            if ((yield* read(id))?.version !== room.version) return;
+            if ((yield* latestExchange(sql, id)).anchor !== inline.anchor)
+              return yield* error("The conversation moved on.");
+            yield* access(id, room);
+            if (!reply || reply.action === "PASS") {
+              if (reply && following && room.seats.length > 2)
+                return yield* save(id, { ...room, next: following.alias });
+              const reason = !reply
+                ? "Could not share this reply."
+                : published
+                  ? ""
+                  : room.seats.length > 2
+                    ? "Guests passed this turn."
+                    : "Passed";
+              yield* save(id, stop(room, reason));
+              return;
+            }
+            published++;
+            const again = reply.action === "SPEAK" && published < limit && following !== undefined;
+            const guests = room.seats.slice(1);
+            const next =
+              following ??
+              guests[(guests.findIndex((g) => g.alias === seat.alias) + 1) % guests.length];
+            const route = ({ instanceId, model }: typeof seat) => ({ instanceId, model });
+            return yield* save(id, {
+              ...room,
+              next: next?.alias ?? "",
+              phase: again ? "answer" : reply.action === "HUMAN" ? "human" : "paused",
+              messages: [...room.messages, { author: seat.alias, text: reply.text, lead: !guest }],
+              inline: {
+                ...inline,
+                next: next?.alias === primary.alias ? "primary" : "guest",
+                replies: [
+                  ...inline.replies,
+                  {
+                    id: room.version,
+                    anchor: inline.anchor,
+                    primary: route(primary),
+                    speaker: route(seat),
+                    alias: seat.alias,
+                    text: reply.text,
+                  },
+                ],
+              },
+            });
+          }),
+        );
+        if (!updated || !running(updated)) return;
+        room = updated;
+      }
+    });
+    yield* run.pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.void
+          : executor.withLock(
+              id,
+              Effect.gen(function* () {
+                if ((yield* read(id))?.version === room.version)
+                  yield* save(
+                    id,
+                    stop(room, "Discussion stopped. Check the latest reply and model access."),
+                  );
+              }),
+            ),
+      ),
+    );
+  });
+  const command = Effect.fn("Rooms.command")(function* ({
+    threadId: id,
+    action,
+    consent: reviewed,
+    version,
+  }: RoomCommand) {
+    yield* executor.withLock(
+      id,
+      Effect.gen(function* () {
+        const current = yield* read(id);
+        if (action.type === "leaveThread" || action.type === "interruptDiscussion") {
+          if (!current || current.phase === "ended") return;
+          if (
+            version !== current.version &&
+            (version < (current.lastHumanSend ?? 0) || !running(current))
+          )
+            return yield* error("The conversation changed.");
+          if (action.type === "leaveThread" && action.guest) {
+            const target = action.guest;
+            const seats = current.seats.filter(
+              (seat, index) => index === 0 || !sameRoute(seat, target),
+            );
+            if (seats.length === current.seats.length)
+              return yield* error("Guest is no longer here.");
+            if (seats.length > 1) {
+              yield* save(
+                id,
+                stop(
+                  {
+                    ...current,
+                    seats,
+                    next: seats[1]?.alias ?? "",
+                    inline: { ...current.inline, next: "guest" },
+                  },
+                  "",
+                ),
+              );
+              yield* FiberMap.remove(workers, id);
+              return;
+            }
+          }
+          yield* save(
+            id,
+            action.type === "leaveThread"
+              ? stop(current, "", "ended")
+              : stop(current, "Discussion stopped."),
+          );
+          yield* FiberMap.remove(workers, id);
+          return;
+        }
+        if ((current?.version ?? 0) !== version) return yield* error("The conversation changed.");
+        const revision = consent ? yield* consent : reviewed;
+        if (
+          consent &&
+          reviewed !== revision &&
+          (action.type === "joinThread" || !invitationAccounts || !reviewed)
+        )
+          return yield* error(
+            "Account settings changed. Refresh the thread before inviting again.",
+          );
+        const latest = yield* latestExchange(sql, id);
+        if (latest.anchor !== action.anchor) return yield* error("Choose the latest reply.");
+        const { anchor, run, ordinal } = latest;
+        const joining = action.type === "joinThread";
+        const more = action.type === "continueDiscussion";
+        const existing = current && current.phase !== "ended" ? current : null;
+        const primary = joining ? action.primary : existing?.seats[0];
+        if (
+          !primary ||
+          !sameRoute(primary, latest) ||
+          (existing && (!existing.seats[0] || !sameRoute(existing.seats[0], primary)))
+        )
+          return yield* error("Check the current thread model.");
+        const present = existing?.seats.slice(1) ?? [];
+        const requested = joining ? [action.guest, ...(action.additionalGuests ?? [])] : [];
+        const renewing = !!existing && !(yield* confirmed(existing, revision));
+        if (
+          renewing &&
+          (!joining ||
+            !reviewed ||
+            requested.length > present.length + 1 ||
+            present.some((s, i) => !requested[i] || !sameRoute(s, requested[i])))
+        )
+          return yield* error("Invite the group again to confirm the accounts.");
+        if (existing && running(existing)) return yield* error("Wait for the current reply.");
+        if (renewing && requested.length === present.length && existing?.inline.anchor === anchor) {
+          const renewed = {
+            ...existing,
+            consent: revision ?? "",
+            ...(invitationAccounts
+              ? { invitationAccounts: yield* invitationAccounts(existing.seats) }
+              : {}),
+          };
+          const allowed = yield* access(id, renewed);
+          yield* save(id, { ...renewed, heldLabels: allowed.labels });
+          return;
+        }
+        const guests = renewing ? requested : [...present, ...requested];
+        if (
+          !guests.length ||
+          guests.length > 3 ||
+          guests.some(
+            (g, i) =>
+              sameRoute(g, primary) ||
+              guests.slice(0, i).some((other) => sameRoute(other, g)) ||
+              g.instanceId === reservedAccount ||
+              (g.instanceId === "devReplay"
+                ? !dev || primary.instanceId !== "devReplay"
+                : primary.instanceId === "devReplay"),
+          )
+        )
+          return yield* error("Choose up to three different guests.");
+        if (
+          more &&
+          (current?.phase !== "paused" ||
+            current.inline.anchor !== anchor ||
+            current.messages.length >= 12)
+        )
+          return yield* error("Send a new message to continue.");
+        if (action.type === "respond" && ordinal <= (current?.inline.ordinal ?? 0)) return;
+        const aliases = ["B", "C", "D"].filter((alias) => !present.some((s) => s.alias === alias));
+        const names = ["A", ...present.map((s) => s.alias), ...aliases];
+        const state = {
+          seats: [primary, ...guests].map(({ model, instanceId }, index) => ({
+            model,
+            instanceId,
+            alias: names[index] ?? "A",
+          })),
+          phase: "answer" as const,
+          reason: "",
+        };
+        const participants = state.seats.slice(1);
+        const adding = joining && existing?.inline.anchor === anchor;
+        const offset = more
+          ? Math.max(
+              0,
+              participants.findIndex((g) => g.alias === current?.next),
+            )
+          : joining
+            ? 0
+            : (ordinal - 1) % participants.length;
+        const order = adding
+          ? participants.slice(present.length)
+          : [...participants.slice(offset), ...participants.slice(0, offset)];
+        if (
+          participants.length === 1 &&
+          state.seats[0] &&
+          (isPiRoomModel(primary.model) || primary.instanceId === "devReplay")
+        ) {
+          if (more && current?.inline.next === "primary") order.unshift(state.seats[0]);
+          else order.push(state.seats[0]);
+        }
+        const limit = Math.min(2, 12 - (more ? (current?.messages.length ?? 2) : 2));
+        const inline = {
+          anchor,
+          run,
+          ordinal,
+          next: order[0]?.alias === "A" ? ("primary" as const) : ("guest" as const),
+          replies: current?.inline.replies ?? [],
+        };
+        const next: StoredRoom = {
+          ...state,
+          next: order[0]?.alias ?? "",
+          version,
+          inline,
+          consent: revision ?? "",
+          ...(invitationAccounts
+            ? {
+                invitationAccounts: joining
+                  ? yield* invitationAccounts(state.seats)
+                  : (existing?.invitationAccounts ?? {}),
+              }
+            : {}),
+          lastHumanSend: version + 1,
+          messages:
+            (more || adding) && current
+              ? current.messages
+              : [
+                  { author: "Human", text: latest.question, lead: false },
+                  { author: "A", text: latest.answer, lead: true },
+                ],
+        };
+        const allowed = yield* access(id, next);
+        const remaining = adding
+          ? Math.max(0, 2 - inline.replies.filter((r) => r.anchor === anchor).length)
+          : limit;
+        const checked = { ...next, heldLabels: allowed.labels };
+        if (!remaining || (adding && existing.phase === "human")) {
+          yield* save(id, stop(checked, "", existing?.phase === "human" ? "human" : "paused"));
+          return;
+        }
+        const updated = yield* save(id, checked);
+        yield* FiberMap.run(workers, id, discuss(id, updated, order, remaining));
+      }),
+    );
+  });
+  return ConversationRooms.of({ command, subscribe });
+});
+export const layer = Layer.effect(ConversationRooms, Effect.flatMap(makeRuntime, makeRooms)).pipe(
+  Layer.provide(Executor.layer),
+);

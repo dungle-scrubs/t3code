@@ -1730,6 +1730,15 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:scheduled-tasks:live",
       tag: WS_METHODS.scheduledTasksSubscribe,
     }),
+    roomLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:room:live",
+      tag: WS_METHODS.roomSubscribe,
+      idleTtlMs: 0,
+    }),
+    roomCommand: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:room:command",
+      tag: WS_METHODS.roomCommand,
+    }),
     homeWidgetsLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:home-widgets:live",
       tag: WS_METHODS.homeWidgetsSubscribe,

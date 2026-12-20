@@ -472,9 +472,15 @@ it.effect("a deleted thread keeps only its tombstone", () =>
     const liveProjection = yield* projections.getThreadProjection(live.id);
     assert.equal(yield* searchMatches("secret in thread:purge-deleted"), 1);
 
+    const roomSql = yield* SqlClient.SqlClient;
+    yield* roomSql`INSERT INTO conversation_rooms(thread_id,version,state) VALUES (${deleted.id},1,'{}')`;
     yield* deleteThread(deleted, now);
     assert.isAbove(yield* maintenance.purgeDeletedThread(deleted.id), 0);
 
+    assert.deepEqual(
+      yield* roomSql`SELECT 1 FROM conversation_rooms WHERE thread_id=${deleted.id}`,
+      [],
+    );
     assert.equal(yield* contentRowCount(deleted.id), 0);
     assert.equal(yield* searchMatches("secret in thread:purge-deleted"), 0);
     assert.deepEqual(yield* remainingEventIds(deleted.id), [

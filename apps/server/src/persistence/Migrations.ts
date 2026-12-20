@@ -722,6 +722,16 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
     Effect.scoped,
     Effect.ensuring(Option.isSome(progress) ? Ref.set(progress.value.current, null) : Effect.void),
   );
+  // Fork-only tables must not claim an upstream migration number. Nightly sync can
+  // otherwise displace an upstream migration on databases that already recorded it.
+  if (toMigrationInclusive === undefined) {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TABLE IF NOT EXISTS conversation_rooms (
+      thread_id TEXT PRIMARY KEY REFERENCES orchestration_v2_projection_threads(thread_id) ON DELETE CASCADE,
+      version INTEGER NOT NULL,
+      state TEXT NOT NULL
+    )`;
+  }
   const migrations = executedMigrations.map(([id, name]) => `${id}_${name}`);
   yield* migrations.length === 0
     ? Effect.logDebug("Database schema is current")

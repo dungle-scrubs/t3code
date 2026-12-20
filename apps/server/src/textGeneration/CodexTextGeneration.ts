@@ -71,6 +71,7 @@ const encodeJsonString = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknow
 type CodexTextGenerationSnapshot = Pick<ServerProvider, "models" | "version" | "installedVersion">;
 // Codex's own snake_case feature names; Codex special-cases an ephemeral "thread_title".
 const CODEX_THREAD_SOURCE = {
+  generateDiscussion: "discussion",
   generateThreadTitle: "thread_title",
   generateCommitMessage: "commit_message",
   generatePrContent: "pr_content",
@@ -313,6 +314,11 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         listed[0]?.slug ??
         requestedModel;
       // The selection's options were chosen for the requested model and may not fit a fallback.
+      if (operation === "generateDiscussion" && model !== requestedModel)
+        return yield* new TextGenerationError({
+          operation,
+          detail: "The selected discussion model is unavailable.",
+        });
       const fellBack = matchedModel === undefined && model !== requestedModel;
       const launchArgs = resolveCodexLaunchArgs(effectiveConfig.launchArgs, effectiveEnvironment);
       const reasoningEffort =
@@ -369,6 +375,22 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           ...(mcpServersOff && launchArgsSetMcpTable ? ["--config", mcpServersOff] : []),
           // After launch args, so a launch arg's enabled=true cannot turn a server back on.
           ...codexMcpServerOffFlags(enabledMcpServers),
+          ...(operation === "generateDiscussion"
+            ? [
+                "--config",
+                "features.shell_tool=false",
+                "--config",
+                "features.unified_exec=false",
+                "--config",
+                "features.multi_agent=false",
+                "--config",
+                "features.multi_agent_v2=false",
+                "--config",
+                'web_search="disabled"',
+                "--config",
+                "project_doc_max_bytes=0",
+              ]
+            : []),
           "--ephemeral",
           ...codexThreadSourceArgs(snapshot, operation),
           "--skip-git-repo-check",
@@ -485,6 +507,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
   });
 
   return TextGenerationOperations.fromRunner("CodexTextGeneration", runCodexJson, {
+    discussion: true,
     enforcesOutputSchema: true,
   });
 });

@@ -9973,6 +9973,7 @@
   "5c40f1cc9782862d": "Klicken, um das Konto anzuzeigen",
   "e8077c880effb48e": "Klicken, um das Konto auszublenden",
   "6df4c22a9ae17336": "Nutzung verwalten",
+  "9d80640d98600828": "Modell konnte nicht eingeladen werden",
   "afdcf9a76edcdcff": [["additions"], " Hinzufügungen, ", ["deletions"], " Löschungen"],
   "4c363d865e9f082e": "Projekt wählen",
   "348af08b0abfeedd": "Projekt hinzufügen",
@@ -10925,6 +10926,32 @@
   "cc79e9adf707d227": ["Von ", ["sources"]],
   "bdcef6cf8a531442": [["label"], ": ", ["left"], " % übrig über ", ["accounts"], " Konten"],
   "fb9a968239b0bfc2": [["label"], ": ", ["value"]],
+  "f4ed49f1b4a63c55": ["Gruppengespräch mit ", ["model"]],
+  "5e4ba6ce03a0548c": "Gruppe",
+  "5a4a1b6c344812b1": [["count"], " Gäste"],
+  "4afa1edf18f0762f": "Gruppengespräch",
+  "6016ce1171d38b2f": "Thread-Modell",
+  "77dbdb1f4b8a0e94": [["model"], " entfernen"],
+  "07ef933c995d57cb": "Als Favorit gespeichert",
+  "20ff74d5a41c867f": "Gruppe speichern",
+  "5bf13aaa368208fc": "Modell einladen",
+  "f00d674a79b5c2af": "Schließe die aktuelle Nachricht ab, bevor du ein Modell einlädst.",
+  "025a65f75daf6ad5": "Keine weiteren Modelle verfügbar. Prüfe die Anbietereinstellungen.",
+  "e44c0a08fde7f404": "Favorisierte Gruppen",
+  "6aed82523fc3a72f": [["model"], " aus Favoriten entfernen"],
+  "3900e9b39e1f0d40": " (Nicht verfügbar)",
+  "663f69e8255f374e": "Die Gäste sehen diesen Austausch und künftige Texte. Kein Zugriff auf Dateien oder Tools. Pro Nachricht sind bis zu drei Gastanfragen und zwei kurze Antworten möglich.",
+  "f87fc3cda2866230": ["Gruppe fortsetzen und ", ["model"], " hinzufügen?"],
+  "8220b20fb4688745": "Bestätige die Gastkonten. Diesen Austausch und künftige Nachrichten teilen? Gäste können weder Tools verwenden noch Dateien öffnen.",
+  "9aa417e7b5a08d20": "Fortsetzen und Gast hinzufügen",
+  "6be907fb12ed8ad2": "Bestätige die Gastkonten, um künftige Nachrichten zu teilen.",
+  "7e0c34abfe904368": "Bestätige die Gastkonten, um den letzten Austausch und künftige Nachrichten zu teilen.",
+  "9c3f9aca2257546b": "Alle Gäste erneut einladen",
+  "9562512b54bb4a8e": [["model"], " erneut einladen"],
+  "eeeb835aef014b53": "Keine Antwort auf diesen Austausch.",
+  "a1d9f6717b0bc6c2": "denkt nach…",
+  "d25cce4961745478": [["model"], " setzt diese Runde aus."],
+  "585819e58407f97f": "Du bist dran",
   "3484ce88f43275a5": "Die Zwischenablage-API ist beim Kopieren der Admin-Anfrage nicht verfügbar.",
   "2009fe299751c846": "Die Admin-Anfrage konnte nicht in die Zwischenablage kopiert werden.",
   "3dcd23340601462b": "Anfrage kopiert",
@@ -22856,6 +22883,7 @@
   "44d2da5f43eb82da": "Zurück zur Liste der Ausführungen",
   "653d4c0672c71cf7": "Ausführung abbrechen",
   "d7d74ac6a9f96f6a": "Stoppen",
+  "0a422fc775af2c94": "Weiterreden lassen",
   "3ef72248aecef948": ["dauerte ", ["duration"]],
   "4de86ef104523c56": ["bisher ", ["duration"]],
   "21e5f768537773a1": "Was die Ausführung berührt hat",
@@ -23883,8 +23911,21 @@
   "a0a40e4f3b7652dd": [["label"], ": Einträge"],
   "6bfbb7478e35f0f6": "Wörterbuch",
   "08af79b31299d04c": [
-    { "i": 1, "v": "v" },
-    { "t": "span", "i": 2, "c": [" über ", { "i": 3, "v": "v" }] }
+    {
+      "i": 1,
+      "v": "v"
+    },
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        " über ",
+        {
+          "i": 3,
+          "v": "v"
+        }
+      ]
+    }
   ],
   "1d39176684bf17b3": "Die Skill-Anweisungen konnten nicht eingefügt werden. Wähle eine vollständige, lesbare lokale Skill-Datei.",
   "c626556267b04869": "Das Diktat wurde nicht gesendet. Sichere oder entferne die Schlüssel im ursprünglichen Entwurf und sende ihn erneut.",
@@ -23908,11 +23949,21 @@
     " in den Versionskontrolle-Einstellungen."
   ],
   "a21254b9f28477f8": [["label"], " Konto für ", ["repository"]],
-  "ee6b90e6f14ca6b5": ["Standard (", { "t": "RedactedLogin", "i": 1 }, ")"],
+  "ee6b90e6f14ca6b5": [
+    "Standard (",
+    {
+      "t": "RedactedLogin",
+      "i": 1
+    },
+    ")"
+  ],
   "affaa9baf4210546": "Standard",
   "9074ac3bf0bf490a": [
     "Diese Anmeldung ist nicht mehr angemeldet, daher verwendet ",
-    { "i": 1, "v": "v" },
+    {
+      "i": 1,
+      "v": "v"
+    },
     " das Standardkonto."
   ],
   "4e1b110c75783939": "Überschreibung entfernen",

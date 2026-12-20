@@ -212,6 +212,25 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
     }),
   );
 
+  it.effect("runs an isolated discussion with shell disabled", () =>
+    withFakeCodexEnv(
+      {
+        models: ["guest"],
+        output: JSON.stringify({ action: "PASS", text: "" }),
+        requireArg: "--config features.shell_tool=false --config features.unified_exec=false",
+      },
+      (service) =>
+        Effect.gen(function* () {
+          if (!service.generateDiscussion) throw new Error("Missing discussion operation");
+          const reply = yield* service.generateDiscussion({
+            cwd: process.cwd(),
+            prompt: "Test",
+            modelSelection: createModelSelection(ProviderInstanceId.make("codex"), "guest"),
+          });
+          expect(reply.action).toBe("PASS");
+        }),
+    ),
+  );
   it.effect.each([
     {
       selectedModel: "gpt-6-luna",

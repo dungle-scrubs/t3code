@@ -9882,6 +9882,7 @@
   "5c40f1cc9782862d": "Clic para mostrar la cuenta",
   "e8077c880effb48e": "Clic para ocultar la cuenta",
   "6df4c22a9ae17336": "Gestionar uso",
+  "9d80640d98600828": "No se pudo invitar al modelo",
   "afdcf9a76edcdcff": [["additions"], " adiciones, ", ["deletions"], " eliminaciones"],
   "4c363d865e9f082e": "Elige un proyecto",
   "348af08b0abfeedd": "Añade un proyecto",
@@ -10794,6 +10795,32 @@
   "cc79e9adf707d227": ["De ", ["sources"]],
   "bdcef6cf8a531442": [["label"], ": queda un ", ["left"], " % entre ", ["accounts"], " cuentas"],
   "fb9a968239b0bfc2": [["label"], ": ", ["value"]],
+  "f4ed49f1b4a63c55": ["Conversación en grupo con ", ["model"]],
+  "5e4ba6ce03a0548c": "Grupo",
+  "5a4a1b6c344812b1": [["count"], " invitados"],
+  "4afa1edf18f0762f": "Conversación en grupo",
+  "6016ce1171d38b2f": "Modelo del hilo",
+  "77dbdb1f4b8a0e94": ["Quitar ", ["model"]],
+  "07ef933c995d57cb": "Guardado en favoritos",
+  "20ff74d5a41c867f": "Guardar grupo",
+  "5bf13aaa368208fc": "Invitar a un modelo",
+  "f00d674a79b5c2af": "Termina el mensaje actual antes de invitar a un modelo.",
+  "025a65f75daf6ad5": "No hay otros modelos disponibles. Revisa los ajustes del proveedor.",
+  "e44c0a08fde7f404": "Grupos favoritos",
+  "6aed82523fc3a72f": ["Quitar ", ["model"], " de favoritos"],
+  "3900e9b39e1f0d40": " (No disponible)",
+  "663f69e8255f374e": "Comparte este intercambio y los textos futuros con los invitados. Sin archivos ni herramientas. Hasta tres consultas y dos respuestas breves por mensaje.",
+  "f87fc3cda2866230": ["¿Reanudar el grupo y añadir a ", ["model"], "?"],
+  "8220b20fb4688745": "Confirma las cuentas de invitados. ¿Compartir este intercambio y los mensajes futuros? Los invitados no pueden usar herramientas ni abrir archivos.",
+  "9aa417e7b5a08d20": "Reanudar y añadir invitado",
+  "6be907fb12ed8ad2": "Confirma las cuentas de invitados para compartir los mensajes futuros.",
+  "7e0c34abfe904368": "Confirma las cuentas de invitados para compartir el último intercambio y los mensajes futuros.",
+  "9c3f9aca2257546b": "Volver a invitar a todos",
+  "9562512b54bb4a8e": ["Volver a invitar a ", ["model"]],
+  "eeeb835aef014b53": "Sin respuesta en este intercambio.",
+  "a1d9f6717b0bc6c2": "está pensando…",
+  "d25cce4961745478": [["model"], " pasó el turno."],
+  "585819e58407f97f": "Tu turno",
   "3484ce88f43275a5": "La API del portapapeles no está disponible al copiar la solicitud de administrador.",
   "2009fe299751c846": "No se pudo copiar la solicitud de administrador al portapapeles.",
   "3dcd23340601462b": "Solicitud copiada",
@@ -22777,6 +22804,7 @@
   "44d2da5f43eb82da": "Volver a la lista de ejecuciones",
   "653d4c0672c71cf7": "Cancelar ejecución",
   "d7d74ac6a9f96f6a": "Detener",
+  "0a422fc775af2c94": "Dejar que sigan hablando",
   "3ef72248aecef948": ["tardó ", ["duration"]],
   "4de86ef104523c56": [["duration"], " hasta ahora"],
   "21e5f768537773a1": "Lo que tocó la ejecución",
@@ -23820,8 +23848,21 @@
   "a0a40e4f3b7652dd": ["Entradas del ", ["label"]],
   "6bfbb7478e35f0f6": "diccionario",
   "08af79b31299d04c": [
-    { "i": 1, "v": "v" },
-    { "t": "span", "i": 2, "c": [" a través de ", { "i": 3, "v": "v" }] }
+    {
+      "i": 1,
+      "v": "v"
+    },
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        " a través de ",
+        {
+          "i": 3,
+          "v": "v"
+        }
+      ]
+    }
   ],
   "1d39176684bf17b3": "No se pudieron insertar las instrucciones de la habilidad. Elige un archivo de habilidad local completo y legible.",
   "c626556267b04869": "No se envió el dictado. Guarda de forma segura o elimina las claves del borrador original y vuelve a enviarlo.",
@@ -23845,11 +23886,21 @@
     " en la configuración de Control de versiones."
   ],
   "a21254b9f28477f8": ["Cuenta de ", ["label"], " para ", ["repository"]],
-  "ee6b90e6f14ca6b5": ["Predeterminada (", { "t": "RedactedLogin", "i": 1 }, ")"],
+  "ee6b90e6f14ca6b5": [
+    "Predeterminada (",
+    {
+      "t": "RedactedLogin",
+      "i": 1
+    },
+    ")"
+  ],
   "affaa9baf4210546": "Predeterminada",
   "9074ac3bf0bf490a": [
     "Este inicio de sesión ya no está activo, así que ",
-    { "i": 1, "v": "v" },
+    {
+      "i": 1,
+      "v": "v"
+    },
     " usa la cuenta predeterminada."
   ],
   "4e1b110c75783939": "Quitar anulación",

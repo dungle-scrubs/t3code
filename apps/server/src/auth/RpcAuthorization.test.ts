@@ -959,3 +959,48 @@ it.effect("requires provider management to send /logout through chat", () =>
     ]);
   }).pipe(Effect.scoped),
 );
+
+it.effect("keeps room membership and commands out of full-access agent sessions", () =>
+  Effect.gen(function* () {
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (
+          tag,
+        ): tag is Exclude<
+          keyof typeof RPC_REQUIRED_SCOPES,
+          typeof WS_METHODS.roomSubscribe | typeof WS_METHODS.roomCommand
+        > => tag !== WS_METHODS.roomSubscribe && tag !== WS_METHODS.roomCommand,
+      ),
+    );
+    const handlers = group.toLayer({
+      [WS_METHODS.roomSubscribe]: () => Stream.succeed({ room: null, accounts: [], replay: false }),
+      [WS_METHODS.roomCommand]: () => Effect.void,
+    });
+    const agent = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(Layer.merge(handlers, RpcAuthorization.layer(mcpClientScopes("full-access")))),
+    );
+    const threadId = ThreadId.make("room-owner");
+    const denied = { requiredPermission: AuthProvidersManageScope };
+    expect(
+      yield* agent[WS_METHODS.roomSubscribe]({ threadId }).pipe(Stream.runCollect, Effect.flip),
+    ).toMatchObject(denied);
+    expect(
+      yield* agent[WS_METHODS.roomCommand]({
+        threadId,
+        version: 1,
+        action: { type: "leaveThread" },
+      }).pipe(Effect.flip),
+    ).toMatchObject(denied);
+    const person = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(
+        Layer.merge(
+          handlers,
+          RpcAuthorization.layer([AuthOrchestrationOperateScope, AuthProvidersManageScope]),
+        ),
+      ),
+    );
+    expect(
+      Array.from(yield* person[WS_METHODS.roomSubscribe]({ threadId }).pipe(Stream.runCollect)),
+    ).toHaveLength(1);
+  }).pipe(Effect.scoped),
+);

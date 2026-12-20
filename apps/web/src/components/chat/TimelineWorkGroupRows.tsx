@@ -1,3 +1,4 @@
+import { WorkingSpeaker } from "./ThreadDiscussion";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import {
   type WorkEntryIconName,
@@ -422,6 +423,7 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
           agents ? "min-h-6 items-center" : "h-6 items-baseline px-1",
         )}
       >
+        <WorkingSpeaker />
         {agents ? (
           <WorkDisclosure
             label={label}

@@ -122,6 +122,7 @@ export function fromRunner(
   name: string,
   runner: Runner,
   options?: {
+    readonly discussion?: boolean;
     readonly timesResponse?: boolean;
     /** The runner makes the model reply in `outputSchema`, so prompts need not ask for JSON. */
     readonly enforcesOutputSchema?: boolean;
@@ -244,7 +245,20 @@ export function fromRunner(
     });
   });
 
+  const generateDiscussion: NonNullable<ProviderTextGeneration["generateDiscussion"]> = Effect.fn(
+    `${name}.generateDiscussion`,
+  )(function* (input) {
+    return yield* run({
+      ...input,
+      operation: "generateDiscussion",
+      outputSchema: Schema.Struct({
+        action: Schema.Literals(["SPEAK", "PASS", "HUMAN"]),
+        text: Schema.String,
+      }),
+    });
+  });
   return {
+    ...(options?.discussion ? { generateDiscussion } : {}),
     generateCommitMessage,
     generatePrContent,
     generateBranchName,

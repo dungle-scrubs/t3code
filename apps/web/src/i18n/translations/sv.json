@@ -9838,6 +9838,7 @@
   "5c40f1cc9782862d": "Klicka för att visa kontot",
   "e8077c880effb48e": "Klicka för att dölja kontot",
   "6df4c22a9ae17336": "Hantera användning",
+  "9d80640d98600828": "Det gick inte att bjuda in modellen",
   "afdcf9a76edcdcff": [["additions"], " tillägg, ", ["deletions"], " borttagningar"],
   "4c363d865e9f082e": "Välj ett projekt",
   "348af08b0abfeedd": "Lägg till ett projekt",
@@ -10759,6 +10760,32 @@
   "cc79e9adf707d227": ["Från ", ["sources"]],
   "bdcef6cf8a531442": [["label"], ": ", ["left"], " % kvar över ", ["accounts"], " konton"],
   "fb9a968239b0bfc2": [["label"], ": ", ["value"]],
+  "f4ed49f1b4a63c55": ["Gruppsamtal med ", ["model"]],
+  "5e4ba6ce03a0548c": "Grupp",
+  "5a4a1b6c344812b1": [["count"], " gäster"],
+  "4afa1edf18f0762f": "Gruppsamtal",
+  "6016ce1171d38b2f": "Trådens modell",
+  "77dbdb1f4b8a0e94": ["Ta bort ", ["model"]],
+  "07ef933c995d57cb": "Sparad i favoriter",
+  "20ff74d5a41c867f": "Spara grupp",
+  "5bf13aaa368208fc": "Bjud in en modell",
+  "f00d674a79b5c2af": "Avsluta det aktuella meddelandet innan du bjuder in en modell.",
+  "025a65f75daf6ad5": "Inga andra modeller är tillgängliga. Kontrollera leverantörens inställningar.",
+  "e44c0a08fde7f404": "Favoritgrupper",
+  "6aed82523fc3a72f": ["Ta bort ", ["model"], " från favoriter"],
+  "3900e9b39e1f0d40": " (Ej tillgänglig)",
+  "663f69e8255f374e": "Dela det här utbytet och framtida textmeddelanden med gästerna. Inga filer eller verktyg. Högst tre gästanrop och två korta svar per meddelande.",
+  "f87fc3cda2866230": ["Återuppta gruppen och lägg till ", ["model"], "?"],
+  "8220b20fb4688745": "Bekräfta gästkontona. Vill du dela det här utbytet och framtida meddelanden? Gästerna kan inte använda verktyg eller öppna filer.",
+  "9aa417e7b5a08d20": "Återuppta och lägg till gäst",
+  "6be907fb12ed8ad2": "Bekräfta gästkontona för att dela framtida meddelanden.",
+  "7e0c34abfe904368": "Bekräfta gästkontona för att dela det senaste utbytet och framtida meddelanden.",
+  "9c3f9aca2257546b": "Bjud in alla gäster igen",
+  "9562512b54bb4a8e": ["Bjud in ", ["model"], " igen"],
+  "eeeb835aef014b53": "Inget svar den här gången.",
+  "a1d9f6717b0bc6c2": "tänker…",
+  "d25cce4961745478": [["model"], " avstod den här gången."],
+  "585819e58407f97f": "Din tur",
   "3484ce88f43275a5": "Urklipps-API:t är inte tillgängligt vid kopiering av administratörsbegäran.",
   "2009fe299751c846": "Kunde inte kopiera administratörsbegäran till urklipp.",
   "3dcd23340601462b": "Begäran kopierades",
@@ -22629,6 +22656,7 @@
   "44d2da5f43eb82da": "Tillbaka till listan över körningar",
   "653d4c0672c71cf7": "Avbryt körningen",
   "d7d74ac6a9f96f6a": "Stoppa",
+  "0a422fc775af2c94": "Låt dem fortsätta prata",
   "3ef72248aecef948": ["tog ", ["duration"]],
   "4de86ef104523c56": [["duration"], " hittills"],
   "21e5f768537773a1": "Vad körningen rörde",
@@ -23653,8 +23681,21 @@
   "a0a40e4f3b7652dd": ["Poster i ", ["label"]],
   "6bfbb7478e35f0f6": "ordlistan",
   "08af79b31299d04c": [
-    { "i": 1, "v": "v" },
-    { "t": "span", "i": 2, "c": [" via ", { "i": 3, "v": "v" }] }
+    {
+      "i": 1,
+      "v": "v"
+    },
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        " via ",
+        {
+          "i": 3,
+          "v": "v"
+        }
+      ]
+    }
   ],
   "1d39176684bf17b3": "Det gick inte att infoga färdighetens instruktioner. Välj en fullständig, läsbar lokal färdighetsfil.",
   "c626556267b04869": "Dikteringen skickades inte. Spara nycklarna säkert eller ta bort dem från det ursprungliga utkastet och skicka igen.",
@@ -23678,11 +23719,21 @@
     " i inställningarna för versionshantering."
   ],
   "a21254b9f28477f8": [["label"], "-konto för ", ["repository"]],
-  "ee6b90e6f14ca6b5": ["Standard (", { "t": "RedactedLogin", "i": 1 }, ")"],
+  "ee6b90e6f14ca6b5": [
+    "Standard (",
+    {
+      "t": "RedactedLogin",
+      "i": 1
+    },
+    ")"
+  ],
   "affaa9baf4210546": "Standard",
   "9074ac3bf0bf490a": [
     "Den här inloggningen är inte längre inloggad, så ",
-    { "i": 1, "v": "v" },
+    {
+      "i": 1,
+      "v": "v"
+    },
     " använder standardkontot."
   ],
   "4e1b110c75783939": "Ta bort åsidosättning",

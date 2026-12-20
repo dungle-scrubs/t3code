@@ -1,3 +1,5 @@
+import * as DiscussionSql from "effect/sql/SqlClient";
+import { previousDiscussion } from "../rooms/inline.ts";
 import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
@@ -799,6 +801,7 @@ export const layer: Layer.Layer<
   RunExecutionServiceV2,
   Effect.gen(function* () {
     const scope = yield* Effect.scope;
+    const discussionSql = yield* Effect.serviceOption(DiscussionSql.SqlClient);
     const launches = yield* DelegateLaunches.DelegateLaunches;
     const checkpointService = yield* CheckpointService.CheckpointServiceV2;
     const viewers = yield* ThreadViewers;
@@ -2623,6 +2626,20 @@ export const layer: Layer.Layer<
                 mcpAppModelContext,
                 input.run.threadId,
               );
+              const notes =
+                discussionSql._tag === "Some" &&
+                !input.run.freshContext &&
+                input.message.createdBy === "user" &&
+                input.message.scheduledTaskId === undefined &&
+                input.message.creationSource === "web" &&
+                !input.message.text.trimStart().startsWith("/")
+                  ? yield* previousDiscussion(
+                      discussionSql.value,
+                      input.run.threadId,
+                      input.run.ordinal,
+                      input.modelSelection,
+                    )
+                  : "";
               // Ingestion can settle the run during the context read. A failed
               // ownership read fails the start below.
               const shouldStart =
@@ -2630,13 +2647,13 @@ export const layer: Layer.Layer<
                   ? Exit.succeed(true)
                   : yield* Effect.exit(input.shouldStartProviderTurn());
               if (Exit.isSuccess(shouldStart) && !shouldStart.value) return null;
-              return { providerEventFiber, appContext, shouldStart };
+              return { providerEventFiber, appContext, notes, shouldStart };
             }),
           (fiber, exit) =>
             Exit.isFailure(exit) || exit.value === null ? Fiber.interrupt(fiber) : Effect.void,
         );
         if (prepared === null) return;
-        const { providerEventFiber, appContext, shouldStart } = prepared;
+        const { providerEventFiber, appContext, notes, shouldStart } = prepared;
         const turnInput = {
           appThread: input.appThread,
           threadId: input.run.threadId,
@@ -2654,7 +2671,7 @@ export const layer: Layer.Layer<
           attemptId: input.attemptId,
           rootNodeId: input.rootNode.id,
           providerThread: input.providerThread,
-          message: input.message,
+          message: notes ? { ...input.message, text: input.message.text + notes } : input.message,
           modelSelection: input.modelSelection,
           runtimePolicy: input.runtimePolicy,
           ...(appContext.length === 0 ? {} : { appContext }),

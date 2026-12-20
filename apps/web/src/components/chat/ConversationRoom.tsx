@@ -1,0 +1,100 @@
+import { useUpdateEnvironmentSettings } from "../../hooks/useSettings";
+import { ThreadDiscussion } from "./ThreadDiscussion";
+import type {
+  RoomCommand,
+  RoomRoute,
+  EnvironmentId,
+  ThreadId,
+  ServerProvider,
+} from "@t3tools/contracts";
+import { useAtomValue } from "@effect/atom-react";
+import { atomCommandFailureMessage } from "@t3tools/client-runtime/state/runtime";
+import { useGT, useMessages } from "gt-react";
+import { useState, type ReactNode } from "react";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { useEnvironmentQuery } from "../../state/query";
+import { toastManager } from "../ui/toast";
+
+type Props = {
+  environmentId: EnvironmentId;
+  threadId: ThreadId;
+  providers: readonly ServerProvider[];
+  enabled: boolean;
+  lead: RoomRoute;
+  children: ReactNode;
+  open: boolean;
+  close: () => void;
+};
+
+export function ConversationRoom(
+  props: Props & { anchor: string | null; busy: boolean; editing: boolean; show: () => void },
+) {
+  const { environmentId, threadId } = props;
+  const update = useUpdateEnvironmentSettings(environmentId);
+  const gt = useGT();
+  const resolve = useMessages();
+  const allowed = useAtomValue(serverEnvironment.roomCommand.permissionAtom(environmentId));
+  const { data, error } = useEnvironmentQuery(
+    allowed && props.enabled
+      ? serverEnvironment.roomLive({ environmentId, input: { threadId } })
+      : null,
+  );
+  const command = useAtomCommand(serverEnvironment.roomCommand, { reportFailure: false });
+  const [failure, setFailure] = useState<{ message: string; anchor?: string } | null>(null);
+  const problem =
+    failure && (!failure.anchor || failure.anchor === props.anchor) ? failure.message : "";
+  const room = data?.room;
+  const act = async (action: RoomCommand["action"]) => {
+    const result = await command({
+      environmentId,
+      input: {
+        threadId,
+        version: room?.version ?? 0,
+        action,
+        ...(data?.consent ? { consent: data.consent } : {}),
+      },
+    });
+    if (result._tag === "Failure") {
+      const message = atomCommandFailureMessage(result, resolve);
+      if (action.type === "joinThread") {
+        toastManager.add({
+          type: "error",
+          title: gt`Could not invite the model`,
+          description: message,
+        });
+      } else {
+        setFailure(action.type === "respond" ? { message, anchor: action.anchor } : { message });
+      }
+      return false;
+    }
+    setFailure(null);
+    return true;
+  };
+  return (
+    <ThreadDiscussion
+      value={
+        allowed && props.enabled && data
+          ? {
+              room: room ?? null,
+              needsConfirmation: data.needsConfirmation === true,
+              anchor: props.anchor,
+              primary: props.lead,
+              providers: props.providers,
+              accounts: data.accounts,
+              replay: data.replay,
+              busy: props.busy,
+              editing: props.editing,
+              open: props.open,
+              setOpen: (open) => (open ? props.show() : props.close()),
+              problem: problem || error || "",
+              act,
+              updateFavorites: (favoriteDiscussionGroups) => update({ favoriteDiscussionGroups }),
+            }
+          : null
+      }
+    >
+      {props.children}
+    </ThreadDiscussion>
+  );
+}

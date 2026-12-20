@@ -1,3 +1,4 @@
+import { DiscussionAuthor, DiscussionReplies } from "./ThreadDiscussion";
 import { ReadAloudButton, toastReadAloudError } from "./ReadAloudButton";
 import {
   clearReadAloudHover,
@@ -51,8 +52,9 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
 
   return (
     <>
-      <div className="relative min-w-0 px-1 py-0.5">
+      <div className="relative min-w-0 px-1 py-0.5 has-[[data-discussion-author]]:ps-12">
         <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
+        <DiscussionAuthor id={row.message.id} runId={row.message.runId} runs={ctx.runs} />
         <div
           data-thread-find-text="true"
           ref={readAloudHighlightRoot(readAloudId)}
@@ -129,6 +131,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
           />
         ) : null}
       </div>
+      <DiscussionReplies id={row.message.id} />
     </>
   );
 }

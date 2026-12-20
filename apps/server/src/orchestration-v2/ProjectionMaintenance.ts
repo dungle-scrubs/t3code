@@ -74,6 +74,7 @@ export const DELETED_THREAD_TITLE = "Deleted thread";
 // provider turns, run attempts, context transfers) stays with it. Storage cleanup removes the
 // checkpoint rows itself, once the refs they name are gone.
 export const DELETED_THREAD_CONTENT_TABLES = [
+  "conversation_rooms",
   "orchestration_v2_turn_item_positions",
   "orchestration_v2_projection_turn_items",
   "orchestration_v2_projection_messages",

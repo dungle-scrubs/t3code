@@ -236,6 +236,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
             ),
           ),
         );
+        expect(instance.textGeneration.generateDiscussion).toBeTypeOf("function");
         const observedAccount = yield* Deferred.make<void>();
         const disconnected = yield* instance.snapshot.streamChanges.pipe(
           Stream.tap((provider) =>

@@ -22,6 +22,7 @@ const makeFakePi = (
   models?: ReadonlyArray<Record<string, unknown>>,
   version = "0.84.3",
   thinkingError?: string,
+  state?: Record<string, unknown>,
 ) =>
   Effect.gen(function* () {
     const stdout = yield* Queue.unbounded<Uint8Array, Cause.Done>();
@@ -38,7 +39,9 @@ const makeFakePi = (
           const record = decodeJsonLine(line) as Record<string, unknown>;
           received.push(record);
           const response = { type: "response", id: record["id"], command: record["type"] };
-          if (record["type"] === "prompt") {
+          if (record["type"] === "get_state" && state) {
+            yield* emit({ ...response, success: true, data: state });
+          } else if (record["type"] === "prompt") {
             yield* emit({ ...response, success: true });
             for (const event of turnEvents) yield* emit(event);
             yield* emit({ type: "agent_settled" });
@@ -222,5 +225,51 @@ it.effect.each([
         pi.received.find((record) => record["type"] === "set_thinking_level")?.["level"],
         expected,
       );
+    }),
+);
+
+it.effect(
+  "uses a configured Pi model outside the original guest list and refuses a substituted model",
+  () =>
+    Effect.gen(function* () {
+      const model = { provider: "other", id: "custom" };
+      for (const id of ["custom", "substitute"]) {
+        const pi = yield* makeFakePi(
+          '{"action":"PASS","text":""}',
+          undefined,
+          [
+            {
+              type: "message_end",
+              message: {
+                role: "assistant",
+                provider: model.provider,
+                model: id,
+                stopReason: "stop",
+              },
+            },
+          ],
+          [model],
+          "1.8.0",
+          undefined,
+          { model: { ...model, id }, messageCount: 0, pendingMessageCount: 0 },
+        );
+        const service = yield* makePiTextGeneration(
+          { enabled: true, binaryPath: "pi", launchArgs: "", customModels: [] },
+          {},
+        ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, pi.spawner));
+        if (!service.generateDiscussion) throw new Error("Missing discussion operation");
+        const answer = yield* service
+          .generateDiscussion({
+            cwd: "/empty",
+            prompt: "brief",
+            modelSelection: createModelSelection(ProviderInstanceId.make("pi"), "other/custom"),
+          })
+          .pipe(Effect.option);
+        assert.strictEqual(answer._tag, id === "custom" ? "Some" : "None");
+        assert.strictEqual(
+          pi.received.some((r) => r["type"] === "prompt"),
+          id === "custom",
+        );
+      }
     }),
 );
