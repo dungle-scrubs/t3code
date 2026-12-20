@@ -122,6 +122,7 @@ export interface TranscriptionPostProcessingResult {
 }
 
 export interface ProviderTextGeneration {
+  // Guests require a fresh, tool-free session. Registry ACP and Muse lack that isolation.
   readonly generateDiscussion?: (input: {
     cwd: string;
     prompt: string;

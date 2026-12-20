@@ -1,7 +1,6 @@
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Digest from "effect/crypto/Digest";
-import * as Hex from "effect/encoding/Hex";
 import * as Option from "effect/Option";
 import { ProviderRegistry } from "./provider/ProviderRegistry.ts";
 import { stableStringify } from "@t3tools/shared/relaySigning";
@@ -10,7 +9,8 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import {
   ConversationRoom,
-  isPiRoomModel,
+  sameRoomRoute,
+  roomRoute,
   isProviderAvailable,
   isProviderTextGenerationCapable,
   ProjectId,
@@ -35,7 +35,7 @@ import { ServerConfig } from "./config.ts";
 import * as Executor from "./orchestration-v2/ThreadCommandExecutor.ts";
 import { ProviderInstanceRegistry } from "./provider/ProviderInstanceRegistry.ts";
 import { ServerSettingsService } from "./serverSettings.ts";
-import { discussionPrompt, latestExchange, readContribution, sameRoute } from "./rooms/inline.ts";
+import { discussionPrompt, latestExchange, readContribution } from "./rooms/inline.ts";
 import { publicText, running, stop } from "./rooms/coordinator.ts";
 const reservedAccount = "claudeAgent_claude_api";
 const encodeDiscussion = Schema.encodeEffect(
@@ -167,9 +167,7 @@ const makeRuntime = Effect.gen(function* () {
         environment: entry?.environment ?? [],
         files,
       });
-      keys[seat.alias] = Hex.encode(
-        yield* digest.digest(Digest.sha256, new TextEncoder().encode(identity)),
-      );
+      keys[seat.alias] = yield* digest.digestHex(Digest.sha256, new TextEncoder().encode(identity));
     }
     return keys;
   }, Effect.mapError(failure));
@@ -225,13 +223,13 @@ const makeRuntime = Effect.gen(function* () {
     const labels: string[] = [...(r.heldLabels ?? [])];
     for (const route of r.seats) {
       const key = ProviderInstanceId.make(route.instanceId);
-      const required = route !== r.seats[0] || isPiRoomModel(route.model) || simulated;
+      const instance = yield* registry.getInstance(key).pipe(Effect.mapError(failure));
+      const required = route !== r.seats[0] || instance?.driverKind === "pi" || simulated;
       if (
         required &&
         !resolveProjectProviderInstanceEnabled(config, ProjectId.make(owner.project_id), key)
       )
         return yield* error("Provider disabled for this project");
-      const instance = yield* registry.getInstance(key).pipe(Effect.mapError(failure));
       if (!instance && !required) continue;
       if (!instance) return yield* error("No matching provider");
       const p = yield* instance.snapshot.getSnapshot;
@@ -480,7 +478,6 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             const next =
               following ??
               guests[(guests.findIndex((g) => g.alias === seat.alias) + 1) % guests.length];
-            const route = ({ instanceId, model }: typeof seat) => ({ instanceId, model });
             return yield* save(id, {
               ...room,
               next: next?.alias ?? "",
@@ -494,8 +491,8 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
                   {
                     id: room.version,
                     anchor: inline.anchor,
-                    primary: route(primary),
-                    speaker: route(seat),
+                    primary: roomRoute(primary),
+                    speaker: roomRoute(seat),
                     alias: seat.alias,
                     text: reply.text,
                   },
@@ -545,7 +542,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           if (action.type === "leaveThread" && action.guest) {
             const target = action.guest;
             const seats = current.seats.filter(
-              (seat, index) => index === 0 || !sameRoute(seat, target),
+              (seat, index) => index === 0 || !sameRoomRoute(seat, target),
             );
             if (seats.length === current.seats.length)
               return yield* error("Guest is no longer here.");
@@ -594,8 +591,8 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
         const primary = joining ? action.primary : existing?.seats[0];
         if (
           !primary ||
-          !sameRoute(primary, latest) ||
-          (existing && (!existing.seats[0] || !sameRoute(existing.seats[0], primary)))
+          !sameRoomRoute(primary, latest) ||
+          (existing && (!existing.seats[0] || !sameRoomRoute(existing.seats[0], primary)))
         )
           return yield* error("Check the current thread model.");
         const present = existing?.seats.slice(1) ?? [];
@@ -606,7 +603,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           (!joining ||
             !reviewed ||
             requested.length > present.length + 1 ||
-            present.some((s, i) => !requested[i] || !sameRoute(s, requested[i])))
+            present.some((s, i) => !requested[i] || !sameRoomRoute(s, requested[i])))
         )
           return yield* error("Invite the group again to confirm the accounts.");
         if (existing && running(existing)) return yield* error("Wait for the current reply.");
@@ -628,8 +625,8 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           guests.length > 3 ||
           guests.some(
             (g, i) =>
-              sameRoute(g, primary) ||
-              guests.slice(0, i).some((other) => sameRoute(other, g)) ||
+              sameRoomRoute(g, primary) ||
+              guests.slice(0, i).some((other) => sameRoomRoute(other, g)) ||
               g.instanceId === reservedAccount ||
               (g.instanceId === "devReplay"
                 ? !dev || primary.instanceId !== "devReplay"
@@ -672,7 +669,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
         if (
           participants.length === 1 &&
           state.seats[0] &&
-          (isPiRoomModel(primary.model) || primary.instanceId === "devReplay")
+          (latest.driver === "pi" || primary.instanceId === "devReplay")
         ) {
           if (more && current?.inline.next === "primary") order.unshift(state.seats[0]);
           else order.push(state.seats[0]);

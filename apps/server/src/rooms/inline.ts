@@ -9,9 +9,6 @@ import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 import { publicText } from "./coordinator.ts";
 
-export const sameRoute = (a: RoomRoute, b: RoomRoute) =>
-  a.instanceId === b.instanceId && a.model === b.model;
-
 export const latestExchange = Effect.fn("Rooms.latestExchange")(function* (
   sql: SqlClient.SqlClient,
   id: ThreadId,
@@ -19,12 +16,13 @@ export const latestExchange = Effect.fn("Rooms.latestExchange")(function* (
   const [row] = yield* sql<{
     anchor: string;
     run: string;
+    driver: string;
     ordinal: number;
     question: string;
     answer: string;
     instanceId: string;
     model: string;
-  }>`SELECT a.message_id AS anchor, r.run_id AS run, r.ordinal,
+  }>`SELECT a.message_id AS anchor, r.run_id AS run, r.ordinal, r.provider AS driver,
         json_extract(q.payload_json,'$.text') AS question, json_extract(a.payload_json,'$.text') AS answer,
         r.provider_instance_id AS instanceId, json_extract(r.payload_json,'$.modelSelection.model') AS model
       FROM orchestration_v2_projection_runs r

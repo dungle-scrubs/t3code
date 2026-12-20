@@ -5,6 +5,8 @@ import { isProviderInstancePickerReady, type ProviderInstanceEntry } from "../..
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import {
   ProviderDriverKind,
+  sameRoomRoute,
+  roomRoute,
   type EnvironmentId,
   type ResolvedKeybindingsConfig,
   type ConversationRoom,
@@ -64,9 +66,7 @@ type Discussion = {
   act: (action: RoomCommand["action"]) => Promise<boolean>;
 };
 const DiscussionContext = createContext<Discussion | null>(null);
-const same = (a: RoomRoute, b: RoomRoute) => a.instanceId === b.instanceId && a.model === b.model;
-const routeOnly = ({ instanceId, model }: RoomRoute): RoomRoute => ({ instanceId, model });
-const groupKey = (group: readonly RoomRoute[]) => JSON.stringify(group.map(routeOnly));
+const groupKey = (group: readonly RoomRoute[]) => JSON.stringify(group.map(roomRoute));
 const activeGuest = (room: ConversationRoom | null) =>
   room?.inline && room.phase !== "ended" ? room.seats[1] : undefined;
 
@@ -133,13 +133,13 @@ function SpeakerIcon({
   const driver = route.model.startsWith("openai-codex/")
     ? ProviderDriverKind.make("codex")
     : provider?.driver;
-  const seat = alias ?? d?.room?.seats.find((s) => same(s, route))?.alias;
+  const seat = alias ?? d?.room?.seats.find((s) => sameRoomRoute(s, route))?.alias;
   const tone =
     seat === "C"
       ? "text-discussion-sky"
       : seat === "D"
         ? "text-discussion-rose"
-        : seat === "A" || (d && same(d.primary, route))
+        : seat === "A" || (d && sameRoomRoute(d.primary, route))
           ? "text-discussion-mint"
           : "text-discussion-peach";
   return (
@@ -243,7 +243,7 @@ export function DiscussionPicker(props: PickerProps) {
           </PopoverTrigger>
           <PopoverPopup width="sm" align="end" padding="compact">
             <div className="flex flex-col gap-3 px-3 py-1 text-sm">
-              <div className="text-xs font-medium text-muted-foreground">{gt`Group conversation`}</div>
+              <div className="text-balance text-xs font-medium text-muted-foreground">{gt`Group conversation`}</div>
               <div className="flex items-center gap-1.5">
                 <span className="inline-grid size-5.5 place-items-center rounded-full bg-current/10 text-discussion-sky">
                   <UserRoundIcon className="size-3.5" />
@@ -268,7 +268,7 @@ export function DiscussionPicker(props: PickerProps) {
                           await d.act(
                             guests.length === 1
                               ? { type: "leaveThread" }
-                              : { type: "leaveThread", guest: routeOnly(s) },
+                              : { type: "leaveThread", guest: roomRoute(s) },
                           )
                         )
                           d.setOpen(false);
@@ -286,7 +286,7 @@ export function DiscussionPicker(props: PickerProps) {
                     d.updateFavorites(
                       saved
                         ? favorites.filter((f) => groupKey(f) !== groupKey(guests))
-                        : [...favorites, guests.map(routeOnly)],
+                        : [...favorites, guests.map(roomRoute)],
                     )
                   }
                 >
@@ -347,7 +347,7 @@ function InvitePicker({
         (catalog.get(instanceId) ?? []).filter(
           (m) =>
             offered.has(m.slug) &&
-            ![d.primary, ...present].some((s) => same(s, { instanceId, model: m.slug })),
+            ![d.primary, ...present].some((s) => sameRoomRoute(s, { instanceId, model: m.slug })),
         ),
       ] as const;
     }),
@@ -363,7 +363,7 @@ function InvitePicker({
   const savedGroups =
     !present.length && favorites.length > 0 ? (
       <div className="flex max-h-36 flex-col gap-1 overflow-y-auto pb-2">
-        <span className="font-medium">{gt`Favorite groups`}</span>
+        <span className="text-balance font-medium">{gt`Favorite groups`}</span>
         {favorites.map((group) => {
           const [guest, ...additionalGuests] = group;
           const names = group.map((g) => speakerName(g, d.providers)).join(" + ");
@@ -421,7 +421,7 @@ function InvitePicker({
         <PopoverPopup width="sm" align="end">
           <div className="px-4 text-xs">
             {savedGroups}
-            <p>{unavailable}</p>
+            <p className="text-balance">{unavailable}</p>
           </div>
         </PopoverPopup>
       </Popover>
@@ -448,7 +448,7 @@ function InvitePicker({
           <div className="max-w-90 border-t border-border px-3 py-2 text-xs text-muted-foreground">
             {savedGroups}
             {d.problem ? <p role="alert">{d.problem}</p> : null}
-            {gt`Share this exchange and future text with the guests. No files or tools. Up to three guest calls and two short replies per message.`}
+            {gt`Share this exchange and future text with the guests. No files or tools. Up to three guest calls and two short replies each time you send or continue.`}
           </div>
         }
         onInstanceModelChange={(instanceId, model) => {
@@ -474,7 +474,9 @@ function InvitePicker({
         >
           <AlertDialogPopup>
             <AlertDialogHeader>
-              <AlertDialogTitle>{gt`Resume the group and add ${{ model: speakerName(pending, d.providers) }}?`}</AlertDialogTitle>
+              <AlertDialogTitle>
+                <span className="text-balance">{gt`Resume the group and add ${{ model: speakerName(pending, d.providers) }}?`}</span>
+              </AlertDialogTitle>
               <AlertDialogDescription>{gt`Confirm the guest accounts. Share this exchange and future messages with these guests? They can’t use tools or open files.`}</AlertDialogDescription>
             </AlertDialogHeader>
             <div className="flex flex-col gap-2 px-6 pb-4 text-sm">
@@ -508,8 +510,8 @@ function InvitePicker({
                   void d.act({
                     type: "joinThread",
                     primary: d.primary,
-                    guest: routeOnly(existing),
-                    additionalGuests: [...present.slice(1).map(routeOnly), pending],
+                    guest: roomRoute(existing),
+                    additionalGuests: [...present.slice(1).map(roomRoute), pending],
                     anchor: d.anchor,
                   });
                 }}
@@ -590,9 +592,9 @@ export function DiscussionReplies({ id }: { id: string }) {
               void d.act({
                 type: "joinThread",
                 primary: d.primary,
-                guest: routeOnly(guest),
+                guest: roomRoute(guest),
                 ...(room.seats.length > 2
-                  ? { additionalGuests: room.seats.slice(2).map(routeOnly) }
+                  ? { additionalGuests: room.seats.slice(2).map(roomRoute) }
                   : {}),
                 anchor: id,
               })

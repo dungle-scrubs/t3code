@@ -70,7 +70,6 @@ export class RoomError extends Schema.TaggedError<RoomError>()("RoomError", {
   message: Schema.String,
 }) {}
 
-export const isPiRoomModel = (model: string) =>
-  /^(?:zai\/glm-[\w.-]+|minimax\/minimax-[\w.-]+|opencode-go\/deepseek-[\w.-]+|openai-codex\/gpt-[\w.-]+)$/i.test(
-    model,
-  );
+export const sameRoomRoute = (a: RoomRoute, b: RoomRoute) =>
+  a.instanceId === b.instanceId && a.model === b.model;
+export const roomRoute = ({ instanceId, model }: RoomRoute): RoomRoute => ({ instanceId, model });
