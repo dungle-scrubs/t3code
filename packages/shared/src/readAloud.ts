@@ -30,6 +30,8 @@ const SPACE = /\s/;
 // One closing mark of any kind, then only directional ones: a second straight quote may open the next sentence.
 const WORD = /[^\s。！？؟]*[。！？؟]+["'”’)\]）」』]?[”’)\]）」』]*|[^\s。！？؟]+/gu;
 const PAUSE = /[,.;:!?…]/;
+// A raw `<br>` (or `</br>`) renders as a line break, matching markdown hard breaks.
+const HTML_BREAK = /^<\/?br[\s/>]/i;
 
 /** Marks a spoken character that the markdown does not contain, such as an added full stop. */
 const ADDED = -1;
@@ -425,7 +427,8 @@ export function readAloudSpeech(
     return run;
   };
   const inline = (node: RootContent): Run => {
-    if (node.type === "break") return added("\n");
+    if (node.type === "break" || (node.type === "html" && HTML_BREAK.test(node.value)))
+      return added("\n");
     if (node.type === "html" || node.type === "image" || node.type === "imageReference")
       return added("");
     if (node.type === "inlineMath") return padded(spread(formula(node.value, node), node));
@@ -496,8 +499,12 @@ export function splitReadAloudSpans(text: string, limit = 3500) {
   while (rest.length > limit) {
     const part = rest.slice(0, limit);
     const sentence = [
-      ...part.matchAll(/[.!?]["'”’)\]]*(?:\s|$)|[؟۔।॥](?:\s|$)|[。！？]["'”’）」』]?[”’）」』]*/gu),
-    ].at(-1);
+      ...rest
+        .slice(0, limit + 1)
+        .matchAll(/[.!?]["'”’)\]]*(?=\s)|[؟۔।॥](?=\s)|[。！？]["'”’）」』]?[”’）」』]*/gu),
+    ]
+      .filter((match) => match.index + match[0].length <= limit)
+      .at(-1);
     let at = sentence ? sentence.index + sentence[0].length : part.lastIndexOf(" ");
     if (at <= 0) at = limit;
     if (/[\uD800-\uDBFF]/.test(rest[at - 1] ?? "")) at--;
