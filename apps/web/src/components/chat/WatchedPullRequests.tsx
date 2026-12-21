@@ -15,12 +15,12 @@ import {
   pullRequestWaitEvidence,
   pullRequestWaitNextAction,
 } from "@t3tools/shared/pullRequestWaitStatusCopy";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { Atom } from "effect/reactivity";
 import { useGT, useMessages, plural, part } from "gt-react";
 import { useState, type MouseEvent } from "react";
 
 import { cn } from "~/lib/utils";
-import { formatRelativeTimeLabel } from "~/timestampFormat";
 import { textDirection } from "~/textDirection";
 import { useOpenPrLink } from "~/lib/openPullRequestLink";
 import { useProjects, useQuietThreadShell } from "~/state/entities";
@@ -199,7 +199,7 @@ function WatchedPullRequestWait({
   const status = resolvePullRequestWaitStatus({ watch, now, activeRunId });
   const evidence = pullRequestWaitEvidence(
     status,
-    { formatAge: (at) => formatRelativeTimeLabel(at, now, gt) },
+    { formatAge: (at) => formatRelativeTimeLabel(at, gt, now) },
     gt,
   );
   return (

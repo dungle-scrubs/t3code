@@ -210,6 +210,10 @@ export const animateSidebarLayoutChanges: AnimateLayoutChanges = (args) =>
 
 export type SidebarSection = ThreadListSection | "ready";
 
+// Ready rows are active threads lifted above Working, so shared list rules treat them as Active.
+export const threadListSectionOf = (section: SidebarSection): ThreadListSection =>
+  section === "ready" ? "active" : section;
+
 const SIDEBAR_MARKER_PREFIX = "sidebar-marker-";
 
 export type SidebarListMarker =
