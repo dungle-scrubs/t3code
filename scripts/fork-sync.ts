@@ -363,7 +363,7 @@ const resolverArgs = (timeoutSeconds: number, route = opus) => [
 // Failures a code change can fix: graybox resolves, verifies and pushes these itself.
 const PUSH_STEPS = new Set(["merge", "deps", "typecheck", "build"]);
 const LOCAL_MACHINE = "mini";
-const FORK_ONLY = process.argv.includes("--fork-only");
+type RolloutTarget = "all" | "pro";
 const BAD_UPGRADE = "68216e51eaa9d95ee726d07bc120eeae64d1c844";
 
 // Only the initial SSH probe can report unreachable. Once installation starts,
@@ -378,6 +378,7 @@ export function rollout(
   trial: () => void,
   install: (machine: string) => string,
   publish: () => boolean = () => true,
+  target: RolloutTarget = "all",
 ) {
   const rejected = NodePath.join(state, "quarantine", commit);
   const results: Record<string, string> = {};
@@ -394,7 +395,7 @@ export function rollout(
     throw error;
   }
   if (!publish()) return results;
-  for (const machine of ["air", "pro", "mini"]) {
+  for (const machine of target === "pro" ? ["pro"] : ["air", "pro", "mini"]) {
     const result = install(machine);
     results[machine] = result;
     if (canContinueRollout(result)) continue;
@@ -555,12 +556,12 @@ function writeState(state: State) {
   NodeFS.writeFileSync(STATE_FILE, `${JSON.stringify(state, null, 2)}\n`);
 }
 
-function fetchRefs(): Refs {
+function fetchRefs(forkOnly: boolean): Refs {
   git("fetch", "fetch", "--quiet", "origin", "main");
-  if (!FORK_ONLY) git("fetch", "fetch", "--quiet", "upstream", "main");
+  if (!forkOnly) git("fetch", "fetch", "--quiet", "upstream", "main");
   return {
     originMain: git("fetch", "rev-parse", "origin/main"),
-    upstreamMain: FORK_ONLY ? "skipped" : git("fetch", "rev-parse", "upstream/main"),
+    upstreamMain: forkOnly ? "skipped" : git("fetch", "rev-parse", "upstream/main"),
   };
 }
 
@@ -1311,7 +1312,7 @@ function handoff(step: string, reason: string, key: string, refs: Refs) {
     );
     return;
   }
-  const push = canHandOffMerge(step, refs.upstreamMain, FORK_ONLY);
+  const push = canHandOffMerge(step, refs.upstreamMain, refs.upstreamMain === "skipped");
   const what =
     step === "install"
       ? "The nightly fork sync built and pushed production, but installing it failed on some machines. Machines that report installed or already are fine; a failed machine was rolled back where it could be."
@@ -1372,19 +1373,19 @@ ${logTail(60).slice(-8_000)}
   }
 }
 
-async function main(): Promise<Outcome> {
+async function main(target: RolloutTarget, forkOnly: boolean): Promise<Outcome> {
   say(`fork sync ${runId} in ${REPO}${DRY_RUN ? " (dry run)" : ""}`);
   let refs: Refs = { originMain: "unknown", upstreamMain: "unknown" };
   let commitBefore: string | undefined;
   try {
-    refs = fetchRefs();
+    refs = fetchRefs(forkOnly);
     commitBefore = prepareCheckout(refs.originMain);
-    const merged = !FORK_ONLY && mergeUpstream();
+    const merged = !forkOnly && mergeUpstream();
     let commit = git("merge", "rev-parse", "HEAD");
     say(
       merged
         ? `merged upstream/main into production as ${commit}`
-        : FORK_ONLY
+        : forkOnly
           ? `fork-only build of ${commit}`
           : `production ${commit} already has upstream/main`,
     );
@@ -1460,7 +1461,10 @@ async function main(): Promise<Outcome> {
         commitBefore = undefined;
         return !SKIP_INSTALL;
       },
+      target,
     );
+    if (target === "pro" && results.pro !== "installed" && results.pro !== "already")
+      throw new StepFailed("install", "Pro update failed: " + results.pro);
     const failed = Object.entries(results).filter(([, result]) => !canContinueRollout(result));
     if (failed.length > 0) {
       handoff(
@@ -1526,6 +1530,7 @@ async function main(): Promise<Outcome> {
         }
       }
     }
+    if (target === "pro") throw new StepFailed(step, reason);
     handoff(
       step,
       reason,
@@ -1540,17 +1545,20 @@ async function main(): Promise<Outcome> {
   }
 }
 
-if (import.meta.main) {
+export async function runForkSync(target: RolloutTarget) {
+  const forkOnly = target === "pro" || process.argv.includes("--fork-only");
   initializeLog();
   if (DRY_RUN) {
     say(
-      FORK_ONLY
-        ? "dry run: build origin/main without upstream, run signed trial, verify Air, Pro and Mini in order, skipping unreachable Macs"
-        : `dry run: would fetch origin/main and upstream/main, prepare production (checking index.lock), merge upstream/main, and on at most ${MAX_CONFLICT_FILES} conflicts run hcn ${resolverArgs(RESOLVER_TIMEOUT_SECONDS).join(" ")} with the conflict list and fork commit context on stdin, falling back to ${astra.model} on rate limits; verify conflicts, vp i and the merge commit (no commit hook); then typecheck, build, sign, run the signed trial, push and install on Air, Pro and Mini in order, skipping unreachable Macs. A typecheck or build that fails after the merge would run the same resolver once per step with a ${REPAIR_TIMEOUT_SECONDS}-second limit, commit its change and check again. Failures would hand off to graybox, re-notifying after ${parseRenotifyDays(process.env.FORK_SYNC_RENOTIFY_DAYS)} days. No commands executed.`,
+      target === "pro"
+        ? "dry run: build origin/main without upstream, run signed trial and install on Pro only"
+        : forkOnly
+          ? "dry run: build origin/main without upstream, run signed trial, verify Air, Pro and Mini in order, skipping unreachable Macs"
+          : `dry run: would fetch origin/main and upstream/main, prepare production (checking index.lock), merge upstream/main, and on at most ${MAX_CONFLICT_FILES} conflicts run hcn ${resolverArgs(RESOLVER_TIMEOUT_SECONDS).join(" ")} with the conflict list and fork commit context on stdin, falling back to ${astra.model} on rate limits; verify conflicts, vp i and the merge commit (no commit hook); then typecheck, build, sign, run the signed trial, push and install on Air, Pro and Mini in order, skipping unreachable Macs. A typecheck or build that fails after the merge would run the same resolver once per step with a ${REPAIR_TIMEOUT_SECONDS}-second limit, commit its change and check again. Failures would hand off to graybox, re-notifying after ${parseRenotifyDays(process.env.FORK_SYNC_RENOTIFY_DAYS)} days. No commands executed.`,
     );
   } else {
-    const outcome = await main();
-    if (outcome.kind !== "handoff") {
+    const outcome = await main(target, forkOnly);
+    if (target === "all" && outcome.kind !== "handoff") {
       const state = readState();
       delete state.failureKey;
       delete state.failureNights;
@@ -1561,3 +1569,5 @@ if (import.meta.main) {
     process.exitCode = outcome.kind === "handoff" ? 1 : 0;
   }
 }
+
+if (import.meta.main) await runForkSync("all");

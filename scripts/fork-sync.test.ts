@@ -789,6 +789,20 @@ describe("signed fork rollout", () => {
         },
       );
       expect(stages).toEqual(["trial", "publish", "air", "pro", "mini"]);
+      const targeted: string[] = [];
+      const pro = rollout(
+        "targeted",
+        state,
+        () => targeted.push("trial"),
+        (machine) => {
+          targeted.push(machine);
+          return "installed";
+        },
+        () => true,
+        "pro",
+      );
+      expect(targeted).toEqual(["trial", "pro"]);
+      expect(pro).toEqual({ pro: "installed" });
       expect(attempt("app-closed")).toEqual({ air: "app-closed" });
       expect(attempt("unreachable")).toEqual({
         air: "unreachable",
