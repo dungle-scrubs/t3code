@@ -557,6 +557,12 @@ it.layer(layer)("Public text", (test) => {
         anonymizeModels("Microsoft invoice. Ask Neon."),
         "Microsoft invoice. Ask the assistant.",
       );
+      assert.strictEqual(
+        anonymizeModels("Claude Code asks Grok Build and Muse Code to move the cursor."),
+        "the assistant asks the assistant and the assistant to move the cursor.",
+      );
+      assert.isTrue(publicText("Move the cursor up.", room, []));
+      assert.isFalse(publicText("Ask Cursor for help.", room, []));
       assert.isFalse(publicText("Astra suggests Friday", room, []));
       assert.isFalse(publicText("Sol suggests Friday", room, []));
       assert.isFalse(publicText("MyBot suggests Friday", room, ["MyBot"]));
