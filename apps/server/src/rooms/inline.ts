@@ -1,4 +1,5 @@
 import {
+  ThreadContextRecord,
   type ConversationRoom,
   type RoomRoute,
   type ThreadId,
@@ -7,7 +8,32 @@ import {
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
-import { publicText } from "./coordinator.ts";
+import {
+  collectComposerContextReferences,
+  replaceComposerContextReferences,
+} from "@t3tools/shared/composerContextReferences";
+import { replaceThreadLinks } from "@t3tools/shared/threadLinks";
+import { anonymizeModels, publicText } from "./coordinator.ts";
+
+const neutralReference = "an earlier thread";
+const validContext = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      version: Schema.Literal(1),
+      records: Schema.Array(ThreadContextRecord).check(Schema.isMinLength(1)),
+    }),
+  ),
+);
+const threadReferencesOnly = (text: string) =>
+  collectComposerContextReferences(text).every((reference) => reference.kind === "thread");
+
+const guestText = (text: string) =>
+  anonymizeModels(
+    replaceThreadLinks(
+      replaceComposerContextReferences(text, () => neutralReference),
+      () => neutralReference,
+    ),
+  );
 
 export const latestExchange = Effect.fn("Rooms.latestExchange")(function* (
   sql: SqlClient.SqlClient,
@@ -17,11 +43,12 @@ export const latestExchange = Effect.fn("Rooms.latestExchange")(function* (
     anchor: string;
     run: string;
     ordinal: number;
+    context: string | null;
     question: string;
     answer: string;
     instanceId: string;
     model: string;
-  }>`SELECT a.message_id AS anchor, r.run_id AS run, r.ordinal,
+  }>`SELECT a.message_id AS anchor, r.run_id AS run, r.ordinal, json_extract(q.payload_json,'$.context') AS context,
         json_extract(q.payload_json,'$.text') AS question, json_extract(a.payload_json,'$.text') AS answer,
         r.provider_instance_id AS instanceId, json_extract(r.payload_json,'$.modelSelection.model') AS model
       FROM orchestration_v2_projection_runs r
@@ -36,7 +63,8 @@ export const latestExchange = Effect.fn("Rooms.latestExchange")(function* (
         AND q.role='user' AND json_extract(q.payload_json,'$.createdBy')='user'
         AND json_extract(q.payload_json,'$.creationSource') IN ('web','mobile')
         AND json_type(q.payload_json,'$.scheduledTaskId') IS NULL
-        AND json_type(q.payload_json,'$.context') IS NULL
+        AND json_type(q.payload_json,'$.context.guest') IS NULL
+        AND (json_type(q.payload_json,'$.context') IS NULL OR json_type(q.payload_json,'$.context') = 'object')
         AND json_type(r.payload_json,'$.freshContext') IS NULL
         AND json_type(q.payload_json,'$.workflowScript') IS NULL
         AND json_array_length(q.payload_json,'$.attachments')=0
@@ -50,15 +78,23 @@ export const latestExchange = Effect.fn("Rooms.latestExchange")(function* (
     !row?.question?.trim() ||
     !row.answer?.trim() ||
     row.question.trimStart().startsWith("/") ||
-    row.question.length + row.answer.length > 12000
+    row.question.length + row.answer.length > 12000 ||
+    (row.context !== null && validContext(row.context)._tag === "None") ||
+    !threadReferencesOnly(row.question) ||
+    !threadReferencesOnly(row.answer)
   )
     return yield* new RoomError({
       message: "Choose a completed, text-only exchange under 12,000 characters.",
     });
   // Only change the guest copy. The complete anonymity check still runs before dispatch.
   return {
-    ...row,
-    answer: row.answer.replace(/\b(?:Codex|Claude)\b(?![. -]*\d)/giu, "the assistant"),
+    anchor: row.anchor,
+    run: row.run,
+    ordinal: row.ordinal,
+    model: row.model,
+    instanceId: row.instanceId,
+    question: guestText(row.question),
+    answer: guestText(row.answer),
   };
 });
 

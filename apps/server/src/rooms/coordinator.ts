@@ -5,6 +5,20 @@ export const stop = (room: Room, reason: string, phase: Room["phase"] = "paused"
   phase,
   reason,
 });
+
+export const blockedExchange =
+  "Guests couldn't join because this exchange may reveal a participant, account, link or path. Send a new message without those details.";
+
+// Match model names and adjacent versions without swallowing paths or sentence punctuation.
+const name = String.raw`(?:openai|anthropic|codex|chatgpt|gpt|claude|opus|sonnet|haiku|fable|gemini|antigravity|astra|neon|sol|grok|glm|zai|opencode|openrouter|deepseek|qwen|mistral|moonshot|minimax|kimi|llama|vertexai|bedrock|ollama|xai|muse|cursor|kiro|pi)`;
+const version = String.raw`\d+(?:o)?`;
+const model = String.raw`${name}(?:${version})?`;
+const mention = new RegExp(
+  String.raw`\b(?:${version}(?:\.\d+)?[ -])?${model}(?:(?:[ \t._-]+|/)(?:${model}|${version}))*\b`,
+  "giu",
+);
+export const anonymizeModels = (text: string) => text.replace(mention, "the assistant");
+
 const compact = (s: string) =>
   s
     .normalize("NFKD")
@@ -23,13 +37,14 @@ export const publicText = (s: string, room: Room, labels: readonly string[] = []
     return canonical.includes(value);
   };
   return (
-    !/(?:@|:\/\/|\/Users\/|\/home\/|\b(?:API key|subscription|provider|instance id|model id)\b)/iu.test(
+    !/(?:@|:\/\/|\/Users\/|\/home\/|\b(?:API key|subscription|instance id|model id)\b)/iu.test(
       text,
     ) &&
     !labels.some(mentions) &&
     !/(?:glm|zai|opencode|claude|anthropic|openai|gpt[- .]?\d*|codex|gemini|antigravity|deepseek|qwen|haiku|sonnet|opus|grok|openrouter|modelselection|providerinstance|t3thread|devreplay|mistral|moonshot|minimax|kimi|llama|astra|vertexai|bedrock)/iu.test(
       canonical,
     ) &&
+    anonymizeModels(text) === text &&
     !room.seats.some((r) => [r.instanceId, r.model].some(mentions))
   );
 };

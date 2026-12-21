@@ -37,7 +37,7 @@ import * as Executor from "./orchestration-v2/ThreadCommandExecutor.ts";
 import { ProviderInstanceRegistry } from "./provider/ProviderInstanceRegistry.ts";
 import { ServerSettingsService } from "./serverSettings.ts";
 import { discussionPrompt, latestExchange, readContribution } from "./rooms/inline.ts";
-import { publicText, running, stop } from "./rooms/coordinator.ts";
+import { blockedExchange, publicText, running, stop } from "./rooms/coordinator.ts";
 const reservedAccount = "claudeAgent_claude_api";
 const encodeDiscussion = Schema.encodeEffect(
   Schema.fromJsonString(Schema.Struct({ action: Schema.String, text: Schema.String })),
@@ -278,7 +278,7 @@ const makeRuntime = Effect.gen(function* () {
         return yield* error("Replay unavailable");
     }
     if (r.messages.some((m) => !publicText(m.text, r, labels)))
-      return yield* error("Nothing shared. This exchange may identify a participant or account.");
+      return yield* error(blockedExchange);
     return { simulated, primaryCanReply, labels: [...new Set(labels.filter(Boolean))] };
   });
   const accounts = Effect.fn("Rooms.accounts")(function* (threadId: ThreadId) {
@@ -584,6 +584,34 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
       ),
     );
   });
+  // Failed automatic invitations have no client waiting for an RPC error.
+  const recordBlocked = Effect.fn("Rooms.recordBlocked")(function* (
+    id: ThreadId,
+    run: string,
+    reason: string,
+  ) {
+    yield* requireEnabled();
+    const current = yield* read(id);
+    if (!current || current.phase === "ended") return;
+    const [latest] = yield* sql<{ anchor: string; ordinal: number }>`
+      SELECT a.message_id AS anchor, r.ordinal
+      FROM orchestration_v2_projection_runs r
+      JOIN orchestration_v2_projection_messages a ON a.thread_id=r.thread_id AND a.run_id=r.run_id
+      JOIN orchestration_v2_projection_turn_items t ON t.thread_id=r.thread_id AND t.run_id=r.run_id
+        AND t.type='assistant_message' AND json_extract(t.payload_json,'$.messageId')=a.message_id
+      WHERE r.thread_id=${id} AND r.run_id=${run} AND r.status='completed'
+        AND r.ordinal=(SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=${id})
+        AND a.role='assistant' AND a.streaming=0 AND t.status='completed' AND t.parent_item_id IS NULL
+      ORDER BY t.ordinal DESC LIMIT 1`.pipe(Effect.mapError(failure));
+    if (!latest || latest.ordinal <= current.inline.ordinal) return;
+    yield* save(id, {
+      ...current,
+      phase: "human",
+      reason,
+      messages: [],
+      inline: { ...current.inline, ...latest, run, next: "guest" },
+    });
+  });
   const command = Effect.fn("Rooms.command")(function* ({
     threadId: id,
     action,
@@ -730,7 +758,8 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           reason: "",
         };
         const participants = state.seats.slice(1);
-        const adding = joining && existing?.inline.anchor === anchor;
+        const adding =
+          joining && existing?.inline.anchor === anchor && existing.messages.length > 0;
         const offset = more
           ? Math.max(
               0,
@@ -794,7 +823,14 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           yield* FiberMap.remove(workers, id);
         const updated = yield* save(id, checked);
         yield* FiberMap.run(workers, id, discuss(id, updated, order, remaining));
-      }),
+      }).pipe(
+        Effect.catchTags({
+          RoomError: (failure) =>
+            action.type === "respond"
+              ? recordBlocked(id, action.runId, failure.message)
+              : Effect.fail(failure),
+        }),
+      ),
     );
   });
   // Live milestones only. Reopening a thread or restarting the server must never spend a guest call.
