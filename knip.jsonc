@@ -33,8 +33,9 @@
       // release-desktop.yml runs the desktop launch check through xvfb-run, which knip
       // does not trace.
       "entry": [
-        // Fleet's queue on the mini runs the nightly fork sync by path.
+        // Fleet's queue on the mini runs both fork sync jobs by path.
         "fork-sync.ts",
+        "fork-sync-pro.ts",
         // These fixture scripts are injected into a browser page by path.
         "fixtures/*/*.js",
         "knip-schemas.ts",
