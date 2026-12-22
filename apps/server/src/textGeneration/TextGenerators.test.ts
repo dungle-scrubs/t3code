@@ -429,6 +429,7 @@ it.effect("summarizes working activity with the local model", () =>
       temperature: 0,
       max_tokens: 64,
       reasoning_effort: "none",
+      chat_template_kwargs: { enable_thinking: false },
     });
     const messages = bodies[0]?.messages as Array<{ role: string; content: string }>;
     expect(messages.map((message) => message.role)).toEqual(["system", "user"]);

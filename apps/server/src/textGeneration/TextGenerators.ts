@@ -279,6 +279,7 @@ export const make = Effect.gen(function* () {
       temperature: 0,
       maxTokens: 64,
       reasoningEffort: "none",
+      disableThinking: true,
     }).pipe(
       Effect.provideService(HttpClient.HttpClient, http),
       Effect.timeoutOrElse({ duration: SUMMARY_TIMEOUT, orElse: () => Effect.succeed(null) }),

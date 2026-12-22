@@ -169,6 +169,7 @@ function describeActivity(
     ({ item }) =>
       item.type !== "todo_list" &&
       item.type !== "assistant_message" &&
+      item.type !== "reasoning" &&
       (item.status === "running" || item.status === "waiting"),
   )?.item;
   if (!item) {
