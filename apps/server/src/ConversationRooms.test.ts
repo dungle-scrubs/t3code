@@ -382,6 +382,176 @@ for (const source of [
   });
 }
 
+for (const status of ["interrupted", "cancelled", "running", "empty"] as const) {
+  it.layer(layer)("Invite during " + status, (test) => {
+    test.effect("waits for the next prompt even if the current run finishes", () =>
+      Effect.gen(function* () {
+        yield* seed;
+        const sql = yield* SqlClient.SqlClient;
+        if (status !== "empty") {
+          yield* seedExchange({ question: "Earlier prompt", answer: "In progress" });
+          yield* sql`UPDATE orchestration_v2_projection_runs SET status=${status} WHERE run_id='run'`;
+          yield* sql`DELETE FROM orchestration_v2_projection_turn_items WHERE run_id='run'`;
+        }
+        const prompts: string[] = [];
+        const rooms = yield* fixture(({ prompt }) => {
+          prompts.push(prompt);
+          return Effect.succeed('{"action":"HUMAN","text":"Which day?"}');
+        }, "ok");
+        yield* rooms.command({
+          threadId,
+          consent: "ok",
+          version: 0,
+          action: { type: "joinThread", primary: primarySeat, guest: guestSeat, anchor: null },
+        });
+        const joined = yield* waitFor(rooms, "human");
+        assert.strictEqual(joined.seats.length, 2);
+        assert.isEmpty(prompts);
+        if (status === "running") {
+          yield* sql`UPDATE orchestration_v2_projection_runs SET status='completed' WHERE run_id='run'`;
+          yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json) VALUES ('finished','room','run',1,'assistant_message','completed','2026','{"messageId":"answer"}')`;
+          yield* settled("run");
+        }
+        yield* seedExchange({
+          run: "next",
+          ordinal: 2,
+          questionId: "q2",
+          answerId: "a2",
+          question: "Next prompt",
+          answer: "Friday.",
+        });
+        yield* settled("next");
+        yield* waitForRoom(rooms, (r) => r?.inline.run === "next" && r.phase === "human");
+        assert.lengthOf(prompts, 1);
+        assert.include(prompts[0]!, "Next prompt");
+        assert.notInclude(prompts[0]!, "Earlier prompt");
+      }),
+    );
+  });
+}
+
+it.layer(layer)("Invite during a main reply with existing guests", (test) => {
+  test.effect("only the original guest answers the current prompt", () =>
+    Effect.gen(function* () {
+      yield* seed;
+      yield* beforeInvite;
+      const speakers: string[] = [];
+      const rooms = yield* fixture(({ model }) => {
+        speakers.push(model);
+        return Effect.succeed('{"action":"HUMAN","text":"Which day?"}');
+      }, "ok");
+      yield* rooms.command({
+        threadId,
+        version: 0,
+        consent: "ok",
+        action: { type: "joinThread", primary: primarySeat, guest: guestSeat, anchor: "old-a" },
+      });
+      const initial = yield* waitFor(rooms, "human");
+      const sql = yield* SqlClient.SqlClient;
+      yield* seedExchange({ ordinal: 2, question: "When?", answer: "Friday." });
+      yield* sql`UPDATE orchestration_v2_projection_runs SET status='running' WHERE run_id='run'`;
+      const second = { ...guestSeat, model: "other" };
+      yield* rooms.command({
+        threadId,
+        version: initial.version,
+        consent: "ok",
+        action: { type: "joinThread", primary: primarySeat, guest: second, anchor: null },
+      });
+      yield* sql`UPDATE orchestration_v2_projection_runs SET status='completed' WHERE run_id='run'`;
+      yield* settled("run");
+      const done = yield* waitForRoom(rooms, (r) => r?.inline.run === "run" && r.phase === "human");
+      assert.strictEqual(done.seats.length, 3);
+      assert.deepEqual(speakers, [guestSeat.model]);
+      yield* seedExchange({
+        run: "next",
+        ordinal: 3,
+        questionId: "q2",
+        answerId: "a2",
+        question: "@Riley your opinion?",
+        answer: "Friday.",
+      });
+      yield* settled("next");
+      yield* waitForRoom(rooms, (r) => r?.inline.run === "next" && r.phase === "human");
+      assert.deepEqual(speakers, [guestSeat.model, second.model]);
+    }),
+  );
+});
+
+for (const confirm of [false, true]) {
+  it.layer(layer)(
+    confirm ? "Confirm and invite during guest reply" : "Invite during guest reply",
+    (test) => {
+      test.effect("keeps the reply and delays the new guest until the next prompt", () =>
+        Effect.gen(function* () {
+          yield* seed;
+          yield* beforeInvite;
+          const started = yield* Deferred.make<void>();
+          const finish = yield* Deferred.make<void>();
+          const speakers: string[] = [];
+          const rooms = yield* makeRooms({
+            consent: Effect.succeed("ok"),
+            invitationAccounts: () => Effect.succeed({ A: "primary", B: "guest", C: "other" }),
+            access: labelledAccess,
+            dev: false,
+            accounts: () => Effect.succeed([]),
+            invoke: ({ model }) =>
+              Effect.gen(function* () {
+                speakers.push(model);
+                if (speakers.length === 1) {
+                  yield* Deferred.succeed(started, undefined);
+                  yield* Deferred.await(finish);
+                }
+                return { text: '{"action":"HUMAN","text":"Which day?"}' };
+              }),
+          });
+          yield* rooms.command({
+            threadId,
+            consent: "ok",
+            version: 0,
+            action: { type: "joinThread", primary: primarySeat, guest: guestSeat, anchor: "old-a" },
+          });
+          yield* seedExchange({ question: "When?", answer: "Friday." });
+          yield* settled("run");
+          yield* Deferred.await(started);
+          const current = yield* waitFor(rooms, "answer");
+          const second = { ...guestSeat, model: "other" };
+          yield* rooms.command({
+            threadId,
+            consent: "ok",
+            version: current.version,
+            action: {
+              type: "joinThread",
+              primary: primarySeat,
+              guest: confirm ? guestSeat : second,
+              ...(confirm ? { additionalGuests: [second] } : {}),
+              anchor: "answer",
+            },
+          });
+          const joined = yield* waitForRoom(rooms, (r) => !!r && r.version > current.version);
+          assert.strictEqual(joined.phase, "answer");
+          assert.strictEqual(joined.seats.length, 3);
+          const active = yield* rooms.subscribe(threadId).pipe(Stream.runHead);
+          assert.isTrue(active._tag === "Some" && active.value.responding);
+          yield* Deferred.succeed(finish, undefined);
+          const done = yield* waitFor(rooms, "human");
+          assert.strictEqual(done.inline.replies[0]?.text, "Which day?");
+          assert.deepEqual(speakers, [guestSeat.model]);
+          yield* seedExchange({
+            run: "next",
+            ordinal: 2,
+            questionId: "q2",
+            answerId: "a2",
+            question: "@Riley your opinion?",
+            answer: "Friday.",
+          });
+          yield* settled("next");
+          yield* waitForRoom(rooms, (r) => r?.inline.run === "next" && r.phase === "human");
+          assert.deepEqual(speakers, [guestSeat.model, second.model]);
+        }),
+      );
+    },
+  );
+}
 it.layer(layer)("Reinvite after restart", (test) => {
   test.effect(
     "confirms all guests after a group follow-up even if readiness recovers during the click",
@@ -907,14 +1077,6 @@ it.layer(layer)("Single guest", (test) => {
       });
       yield* Deferred.await(started);
       const running = yield* waitFor(rooms, "answer");
-      const busyInvite = yield* Effect.flip(
-        rooms.command({
-          ...join,
-          version: running.version,
-          action: { ...join.action, guest: { ...guest, model: "another" }, anchor: "answer" },
-        }),
-      );
-      assert.strictEqual(busyInvite.message, "Wait for the current reply.");
       const activity = yield* rooms.subscribe(null).pipe(Stream.runHead);
       assert.deepEqual(activity._tag === "Some" && activity.value.workingRooms, [threadId]);
       yield* rooms.command({

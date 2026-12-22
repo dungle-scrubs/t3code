@@ -10676,7 +10676,6 @@
   "20ff74d5a41c867f": "Save group",
   "19b96b2b718764e8": "Pick a model to choose its thinking level.",
   "5bf13aaa368208fc": "Invite a model",
-  "f00d674a79b5c2af": "Finish the current message before inviting a model.",
   "025a65f75daf6ad5": "No other models are available for this discussion. Check provider settings.",
   "e44c0a08fde7f404": "Favorite groups",
   "6aed82523fc3a72f": ["Remove ", ["model"], " from favorites"],

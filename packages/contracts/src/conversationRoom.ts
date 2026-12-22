@@ -128,7 +128,7 @@ export const RoomCommand = Schema.Struct({
       primary: RoomRoute,
       guest: RoomRoute,
       additionalGuests: Schema.optionalKey(Schema.Array(RoomRoute).check(Schema.isMaxLength(2))),
-      anchor: Short,
+      anchor: Schema.NullOr(Short),
     }),
     Schema.Struct({
       type: Schema.Literal("editBrief"),

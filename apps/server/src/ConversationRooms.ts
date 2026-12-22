@@ -89,6 +89,7 @@ const StoredRoom = Schema.Struct({
   priorLead: Schema.optionalKey(
     Schema.Struct({ ...RoomRoute.fields, alias: Schema.String, key: Schema.String }),
   ),
+  waiting: Schema.optionalKey(Schema.Record(Schema.String, Schema.Int)),
   lastHumanSend: Schema.optionalKey(Schema.Int),
   heldLabels: Schema.optionalKey(Schema.Array(Schema.String)),
   consent: Schema.optionalKey(Schema.String),
@@ -242,14 +243,18 @@ const makeRuntime = Effect.gen(function* () {
     );
   }, Effect.mapError(failure));
   const sql = yield* SqlClient.SqlClient;
-  const access = Effect.fn("Rooms.access")(function* (id: ThreadId, r: StoredRoom) {
+  const access = Effect.fn("Rooms.access")(function* (
+    id: ThreadId,
+    r: StoredRoom,
+    inviting = false,
+  ) {
     const [owner] = yield* sql<{
       project_id: string;
       original_instance: string;
       original_model: string;
     }>`SELECT project_id, json_extract(payload_json,'$.modelSelection.instanceId') as original_instance,
       json_extract(payload_json,'$.modelSelection.model') as original_model FROM orchestration_v2_projection_threads
-      WHERE NOT (json_extract(payload_json,'$.creationSource') IS 'provider' AND json_extract(payload_json,'$.lineage.relationshipToParent') IS 'subagent') AND thread_id=${id} AND archived_at IS NULL AND deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=${id} AND status IN ('queued','preparing','running','starting','waiting'))`.pipe(
+      WHERE NOT (json_extract(payload_json,'$.creationSource') IS 'provider' AND json_extract(payload_json,'$.lineage.relationshipToParent') IS 'subagent') AND thread_id=${id} AND archived_at IS NULL AND deleted_at IS NULL AND (${inviting ? 1 : 0}=1 OR NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=${id} AND status IN ('queued','preparing','running','starting','waiting')))`.pipe(
       Effect.mapError(failure),
     );
     if (!owner) return yield* error("Choose an idle, open thread");
@@ -435,6 +440,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
   access: (
     id: ThreadId,
     r: StoredRoom,
+    inviting?: boolean,
   ) => Effect.Effect<
     { simulated: boolean; primaryCanReply: boolean; labels: readonly string[] },
     RoomError
@@ -524,6 +530,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             snapshots: _snapshots,
             pinned: _pinned,
             lastHumanSend: _lastSend,
+            waiting: _waiting,
             priorLead: _priorLead,
             heldLabels: _,
             consent: _revision,
@@ -532,7 +539,8 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           } = value;
           return {
             ...base,
-            responding: responding.get(id) === value.version,
+            responding:
+              running(value) && responding.get(id) === (value.lastHumanSend ?? value.version),
             room,
             needsConfirmation:
               room.phase !== "ended" &&
@@ -680,6 +688,16 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
     cycle: StoredRoom["seats"],
     prior: readonly (readonly [string, string])[],
   ) {
+    // Adding a guest advances the roster version while the same discussion keeps its original speakers.
+    const currentDiscussion = Effect.fn("Rooms.currentDiscussion")(function* () {
+      const current = yield* read(id);
+      return current &&
+        running(current) &&
+        current.lastHumanSend === initial.lastHumanSend &&
+        current.inline.run === initial.inline.run
+        ? current
+        : null;
+    });
     let room = initial;
     let published = 0;
     const support = new Set([room.messages.at(-1)?.author]);
@@ -705,7 +723,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
         const guestLabels = maskSet(room, allowed.labels);
         const latest = yield* latestExchange(sql, id);
         if (latest.anchor !== inline.anchor) return yield* error("The conversation moved on.");
-        responding.set(id, room.version);
+        responding.set(id, initial.version);
         yield* PubSub.publish(changes, id);
         const lookup =
           !!room.snapshots?.length && !searched.has(seat.alias) && turn + 1 < callLimit;
@@ -810,7 +828,8 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
         const updated = yield* executor.withLock(
           id,
           Effect.gen(function* () {
-            if ((yield* read(id))?.version !== room.version) return;
+            const current = yield* currentDiscussion();
+            if (!current) return;
             if ((yield* latestExchange(sql, id)).anchor !== inline.anchor)
               return yield* error("The conversation moved on.");
             yield* requireEnabled();
@@ -830,7 +849,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
                 speaker: roomRoute(seat),
                 action: reply.action,
               });
-            const reacted = { ...room, usage: usage.slice(), inline: { ...inline, reactions } };
+            const reacted = { ...current, usage: usage.slice(), inline: { ...inline, reactions } };
             if (!reply || reply.action === "PASS") {
               if (reply && following && again)
                 return yield* save(id, { ...reacted, next: following.alias });
@@ -906,13 +925,13 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           });
           return;
         }
-        room = updated;
+        room = { ...updated, seats: initial.seats };
       }
     });
     yield* run.pipe(
       Effect.ensuring(
         Effect.sync(() => {
-          if (responding.get(id) === room.version) responding.delete(id);
+          if (responding.get(id) === initial.version) responding.delete(id);
         }),
       ),
       Effect.catchCause((cause) =>
@@ -921,15 +940,33 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           : executor.withLock(
               id,
               Effect.gen(function* () {
-                if ((yield* read(id))?.version === room.version)
+                const current = yield* currentDiscussion();
+                if (current)
                   yield* save(
                     id,
-                    stop(room, "Discussion stopped. Check the latest reply and model access."),
+                    stop(current, "Discussion stopped. Check the latest reply and model access."),
                   );
               }),
             ),
       ),
     );
+  });
+  const invitationRun = Effect.fn("Rooms.invitationRun")(function* (
+    id: ThreadId,
+    primary: RoomRoute,
+  ) {
+    const [latest] = yield* sql<{
+      run: string;
+      ordinal: number;
+    }>`SELECT run_id AS run, ordinal FROM orchestration_v2_projection_runs WHERE thread_id=${id} ORDER BY ordinal DESC LIMIT 1`.pipe(
+      Effect.mapError(failure),
+    );
+    return {
+      ...primary,
+      run: latest?.run ?? "pending",
+      ordinal: latest?.ordinal ?? -1,
+      anchor: "pending",
+    };
   });
   const latestReply = Effect.fn("Rooms.latestReply")(function* (id: ThreadId) {
     const [latest] = yield* sql<{
@@ -1104,14 +1141,18 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           requested.length <= present.length + 1 &&
           present.every((s, i) => requested[i] && sameRoomRoute(s, requested[i]));
         const exchange = joining ? null : yield* latestExchange(sql, id);
-        const latest = exchange ?? (yield* latestReply(id));
+        const latest =
+          joining && action.anchor === null
+            ? yield* invitationRun(id, action.primary)
+            : (exchange ?? (yield* latestReply(id)));
         if (!latest) return yield* error("Choose the latest reply.");
         if (action.type === "respond") {
           // A wake the provider sent itself is not an answer to the human. It never spends a guest.
           if (exchange?.question === null) return;
           if (latest.run !== action.runId || !current || latest.ordinal <= current.inline.ordinal)
             return;
-        } else if (latest.anchor !== action.anchor) return yield* error("Choose the latest reply.");
+        } else if (action.anchor !== null && latest.anchor !== action.anchor)
+          return yield* error("Choose the latest reply.");
         const { anchor, run, ordinal } = latest;
         const more = action.type === "continueDiscussion";
         const primary = joining ? action.primary : existing?.seats[0];
@@ -1123,7 +1164,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           return yield* error("Check the current thread model.");
         if (renewing && !reconfirm)
           return yield* error("Invite the group again to confirm the accounts.");
-        if (existing && running(existing) && action.type !== "respond")
+        if (existing && running(existing) && !joining && action.type !== "respond")
           return yield* error("Wait for the current reply.");
         const guests = reconfirm ? requested : [...present, ...requested];
         if (
@@ -1153,7 +1194,15 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           phase: "answer" as const,
           reason: "",
         };
-        const participants = state.seats.slice(1);
+        const waiting = Object.fromEntries(
+          Object.entries(existing?.waiting ?? {}).filter(
+            ([alias, until]) => until >= ordinal && present.some((s) => s.alias === alias),
+          ),
+        );
+        const eligible = state.seats.filter(
+          (s, index) => index === 0 || waiting[s.alias] === undefined,
+        );
+        const participants = eligible.slice(1);
         const offset = more
           ? Math.max(
               0,
@@ -1161,7 +1210,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             )
           : (ordinal - 1) % participants.length;
         const addressed =
-          action.type === "respond" ? addressedSeats(exchange?.question ?? "", state.seats) : [];
+          action.type === "respond" ? addressedSeats(exchange?.question ?? "", eligible) : [];
         let order = addressed.length
           ? addressed.filter((seat) => seat.alias !== leadAlias)
           : [...participants.slice(offset), ...participants.slice(0, offset)];
@@ -1176,6 +1225,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
         };
         const next: StoredRoom = {
           ...state,
+          waiting,
           pinned: existing?.pinned ?? [],
           ...(existing?.brief ? { brief: existing.brief } : {}),
           ...(existing?.snapshots
@@ -1214,15 +1264,28 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           !matchesInvitation(existing, next.invitationAccounts ?? {})
         )
           return yield* error("A participant account changed. Confirm the group again.");
-        const allowed = yield* access(id, next);
+        const allowed = yield* access(id, next, joining);
         if (joining) {
+          if (existing && (running(existing) || action.anchor === null)) {
+            for (const seat of next.seats.slice(existing.seats.length))
+              waiting[seat.alias] = ordinal;
+            yield* save(id, {
+              ...existing,
+              seats: next.seats,
+              waiting,
+              consent: next.consent ?? "",
+              heldLabels: allowed.labels,
+              ...(next.invitationAccounts ? { invitationAccounts: next.invitationAccounts } : {}),
+            });
+            return;
+          }
           yield* save(id, { ...next, phase: "human", heldLabels: allowed.labels });
           return;
         }
         const guestLabels = maskSet(next, allowed.labels);
         const cycle = addressed.length
           ? []
-          : state.seats.filter((s) => s.alias !== leadAlias || allowed.primaryCanReply);
+          : eligible.filter((s) => s.alias !== leadAlias || allowed.primaryCanReply);
         const last = next.messages.at(-1)?.author;
         const lastReply = roomReactionTarget(next);
         const lastRoute =
@@ -1295,7 +1358,11 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           }
         }
         const updated = yield* save(id, checked);
-        yield* FiberMap.run(workers, id, discuss(id, updated, order, cycle, prior));
+        yield* FiberMap.run(
+          workers,
+          id,
+          discuss(id, { ...updated, seats: eligible }, order, cycle, prior),
+        );
       }).pipe(
         Effect.catchTags({
           RoomError: (failure) =>

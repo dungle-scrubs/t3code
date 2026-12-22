@@ -257,11 +257,13 @@ it.each([390, 1440, 1920])(
     const updateFavorites = vi.fn();
     function Header({
       joined,
+      pending,
       promoted,
       expired = false,
       full,
       favorite,
     }: {
+      pending?: "stopped" | "running" | "draft";
       promoted?: boolean;
       joined?: boolean;
       expired?: boolean;
@@ -275,10 +277,10 @@ it.each([390, 1440, 1920])(
             updateFavorites,
             room: promoted ? switched : full ? trio : joined ? room : null,
             needsConfirmation: expired,
-            editing: false,
-            busy: false,
+            editing: pending === "draft",
+            busy: pending === "running",
             primary,
-            anchor: "answer",
+            anchor: pending ? null : "answer",
             act,
             providers,
             accounts: providers.map((p) => p.instanceId),
@@ -465,6 +467,18 @@ it.each([390, 1440, 1920])(
         primary,
         guest: { instanceId: provider.instanceId, model: provider.driver + "-sample" },
         anchor: "answer",
+      });
+    }
+    for (const pending of ["stopped", "running", "draft"] as const) {
+      await screen.rerender(<Header pending={pending} />);
+      await invite.click();
+      await search.fill("GLM");
+      await option.click();
+      expect(act).toHaveBeenLastCalledWith({
+        type: "joinThread",
+        primary,
+        guest: { instanceId, model: "zai/glm-5.3" },
+        anchor: null,
       });
     }
   },

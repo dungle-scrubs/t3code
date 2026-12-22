@@ -462,12 +462,9 @@ function InvitePicker({
   );
   const available = eligible.filter((e) => options.get(e.instanceId)?.length);
   const first = available[0];
-  const unavailable =
-    !d.anchor || d.busy || d.editing || d.room?.phase === "answer"
-      ? gt`Finish the current message before inviting a model.`
-      : !first
-        ? gt`No other models are available for this discussion. Check provider settings.`
-        : null;
+  const unavailable = !first
+    ? gt`No other models are available for this discussion. Check provider settings.`
+    : null;
   const savedGroups =
     !present.length && favorites.length > 0 ? (
       <div className="flex max-h-36 flex-col gap-1 overflow-y-auto pb-2">
@@ -506,7 +503,7 @@ function InvitePicker({
               <InlineButton
                 disabled={!ready || !!unavailable}
                 onClick={() => {
-                  if (!guest || !d.anchor || !ready || unavailable) return;
+                  if (!guest || !ready || unavailable) return;
                   d.setOpen(false);
                   void d.act({
                     type: "joinThread",
@@ -565,7 +562,7 @@ function InvitePicker({
         }
       : null;
   const inviteStaged = () => {
-    if (!staged || !d.anchor) return;
+    if (!staged) return;
     const guest: RoomRoute = {
       instanceId: staged.instanceId,
       model: staged.model,
@@ -619,7 +616,7 @@ function InvitePicker({
           </div>
         }
         onInstanceModelChange={(instanceId, model) => {
-          if (!d.anchor || !options.get(instanceId)?.some((m) => m.slug === model)) return;
+          if (!options.get(instanceId)?.some((m) => m.slug === model)) return;
           const entry = available.find((e) => e.instanceId === instanceId);
           const models = entry && reasoningOnlyModels(entry, model);
           if (entry && models) {
@@ -682,7 +679,6 @@ function InvitePicker({
               <Button
                 size="sm"
                 onClick={() => {
-                  if (!d.anchor) return;
                   setPending(null);
                   void d.act({
                     type: "joinThread",
@@ -857,7 +853,6 @@ export function DiscussionReplies({ id }: { id: string }) {
           <Button
             size="compact"
             variant="outline"
-            disabled={d.busy || d.editing}
             onClick={() =>
               void d.act({
                 type: "joinThread",

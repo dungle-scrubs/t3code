@@ -10833,7 +10833,6 @@
   "20ff74d5a41c867f": "Guardar grupo",
   "19b96b2b718764e8": "Elige un modelo para ajustar su nivel de razonamiento.",
   "5bf13aaa368208fc": "Invitar a un modelo",
-  "f00d674a79b5c2af": "Termina el mensaje actual antes de invitar a un modelo.",
   "025a65f75daf6ad5": "No hay otros modelos disponibles. Revisa los ajustes del proveedor.",
   "e44c0a08fde7f404": "Grupos favoritos",
   "6aed82523fc3a72f": ["Quitar ", ["model"], " de favoritos"],
