@@ -929,6 +929,107 @@ it.layer(layer)("Anonymous guest input: ordinary content", (test) => {
     }),
   );
 });
+it.layer(layer)("Shared brief", (test) => {
+  test.effect(
+    "keeps decisions across prompts and returns only a requested excerpt to its requester",
+    () =>
+      Effect.gen(function* () {
+        yield* seed;
+        yield* seedExchange({ question: "Before the group", answer: "Earlier history" });
+        const calls: RoomProviderInput[] = [];
+        const rooms = yield* fixture(
+          (input) => {
+            calls.push(input);
+            return Effect.succeed(
+              calls.length === 1
+                ? '{"action":"LOOKUP","text":"matchRows"}'
+                : '{"action":"PASS","text":""}',
+            );
+          },
+          "ok",
+          labelledAccess,
+        );
+        yield* rooms.command({
+          threadId,
+          version: 0,
+          consent: "ok",
+          action: { type: "joinThread", primary: primarySeat, guest: guestSeat, anchor: "answer" },
+        });
+        const edit = {
+          type: "editBrief",
+          brief: {
+            objective: "Fix duplicates",
+            constraints: "No downtime",
+            decisions: "Use SQL because it is atomic",
+            rejected: "No Redis per Neon",
+            progress: "",
+            questions: "",
+          },
+          keep: [],
+          add: [
+            {
+              name: "rows.ts",
+              text:
+                "function matchRows() { return uniqueIds; } // Astra " +
+                " ".repeat(2400) +
+                "unrelatedDetails",
+            },
+          ],
+        } as const;
+        yield* rooms.command({ threadId, version: 1, consent: "ok", action: edit });
+        assert.isEmpty(calls);
+        yield* seedExchange({
+          run: "run-2",
+          ordinal: 2,
+          questionId: "q2",
+          answerId: "a2",
+          question: "Let's go with a unique index because writes race.",
+          answer: "Astra: check existing rows." + "X".repeat(640),
+        });
+        yield* settled("run-2");
+        const room = yield* waitFor(rooms, "paused");
+        assert.notInclude(JSON.stringify(room), "uniqueIds");
+        assert.include(calls[1]!.prompt, "uniqueIds");
+        assert.notInclude(calls[0]!.prompt, "uniqueIds");
+        assert.strictEqual(calls[0]!.model, calls[1]!.model);
+        assert.deepEqual(
+          room.usage?.map((c) => c.outcome),
+          ["LOOKUP", "PASS"],
+        );
+        const sql = yield* SqlClient.SqlClient;
+        assert.include(yield* previousDiscussion(sql, threadId, 3, primarySeat), "writes race");
+        yield* rooms.command({
+          threadId,
+          version: room.version,
+          consent: "ok",
+          action: { ...edit, brief: room.brief!, add: [] },
+        });
+        yield* seedExchange({
+          run: "run-3",
+          ordinal: 3,
+          questionId: "q3",
+          answerId: "a3",
+          question: "Why?",
+          answer: "We need consistency.",
+        });
+        yield* settled("run-3");
+        const after = yield* waitForRoom(
+          rooms,
+          (r) => r?.inline.anchor === "a3" && r.phase === "paused",
+        );
+        assert.strictEqual(after.brief?.progress, "We need consistency.");
+        assert.include(calls[0]!.prompt.split("\n")[0]!, '"action":"LOOKUP"');
+        assert.notInclude(calls[1]!.prompt, '"action":"LOOKUP"');
+        assert.isAtLeast(calls.length, 3);
+        assert.notInclude(calls.at(-1)!.prompt, "rows.ts");
+        for (const call of calls) {
+          assert.include(call.prompt, "writes race");
+          assert.include(call.prompt, "No Redis");
+          assert.notMatch(call.prompt, /earlier history|unrelatedDetails|astra|neon/i);
+        }
+      }),
+  );
+});
 it.layer(layer)("Automatic turn", (test) => {
   test.effect("joins the next exchange, skips an attachment, then recovers", () =>
     Effect.gen(function* () {

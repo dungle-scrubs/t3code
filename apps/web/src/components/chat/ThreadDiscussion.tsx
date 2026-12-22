@@ -1,3 +1,4 @@
+import { RoomBriefEditor } from "./RoomBriefEditor";
 import type { HandoffTimelineRun } from "@t3tools/client-runtime/handoff";
 import { isReasoningControl } from "@t3tools/client-runtime/model-traits";
 import {
@@ -269,7 +270,7 @@ export function DiscussionPicker(props: PickerProps) {
               className="ml-0.5 size-3 text-muted-foreground"
             />
           </PopoverTrigger>
-          <PopoverPopup width="sm" align="end" padding="compact">
+          <PopoverPopup width="md" align="end" padding="compact">
             <div className="flex flex-col gap-3 px-3 py-1 text-sm">
               <div className="text-balance text-xs font-medium text-muted-foreground">{gt`Group conversation`}</div>
               <div className="flex items-center gap-1.5">
@@ -313,6 +314,14 @@ export function DiscussionPicker(props: PickerProps) {
                   </div>
                 </div>
               ))}
+              {d.room && (
+                <RoomBriefEditor
+                  key={JSON.stringify([d.room.inline.anchor, d.room.version])}
+                  room={d.room}
+                  act={d.act}
+                  close={() => d.setOpen(false)}
+                />
+              )}
               <div className="border-t border-border pt-2 text-xs">
                 <InlineButton
                   aria-pressed={saved}
@@ -590,7 +599,7 @@ function InvitePicker({
             ) : null}
             {savedGroups}
             {d.problem ? <p role="alert">{d.problem}</p> : null}
-            {gt`Guests start with your next message. They receive text from any device, even when this thread is closed. No files or tools. Up to six calls per discussion, including passes.`}
+            {gt`Guests start with your next message. They receive text from any device, even when this thread is closed. They see the shared brief and can request passages from selected files. Up to six calls including passes and lookups.`}
           </div>
         }
         onInstanceModelChange={(instanceId, model) => {
@@ -631,7 +640,7 @@ function InvitePicker({
               <AlertDialogTitle>
                 <span className="text-balance">{gt`Resume the group and add ${{ model: speakerName(pending, d.providers) }}?`}</span>
               </AlertDialogTitle>
-              <AlertDialogDescription>{gt`Confirm the guest accounts. Share future messages from all devices, even when this thread is closed? They can’t use tools or open files.`}</AlertDialogDescription>
+              <AlertDialogDescription>{gt`Confirm the guest accounts. Share the brief, selected file passages and future messages from all devices, even when this thread is closed?`}</AlertDialogDescription>
             </AlertDialogHeader>
             <div className="flex flex-col gap-2 px-6 pb-4 text-sm">
               {[...present, pending].map((route) => (
@@ -722,6 +731,7 @@ function ReactionStrip({
     AGREE: ["👍", gt`Agrees`],
     PARTIAL: ["🤝", gt`Partly agrees`],
     DISAGREE: ["👎", gt`Disagrees`],
+    LOOKUP: ["🔎", gt`Lookup`],
     PASS: ["➖", gt`Passed`],
     HUMAN: ["❓", gt`Asked you a question`],
     SPEAK: ["💬", gt`Replied`],

@@ -1,3 +1,5 @@
+import { estimateTextTokens } from "@t3tools/provider-core/server/handoffBudget";
+import { cleanBrief, cleanContext, evolveBrief, passage } from "./rooms/brief.ts";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Digest from "effect/crypto/Digest";
@@ -10,6 +12,9 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import {
   ConversationRoom,
+  RoomSources,
+  validRoomFileName,
+  validRoomFileText,
   sameRoomRoute,
   roomRoute,
   roomName,
@@ -73,6 +78,8 @@ const error = (message: string) => new RoomError({ message });
 const failure = () => error("Room state unavailable. Reconnect and try again.");
 const StoredRoom = Schema.Struct({
   ...ConversationRoom.fields,
+  snapshots: Schema.optionalKey(RoomSources),
+  pinned: Schema.optionalKey(Schema.Array(Schema.Literals(["progress", "questions"]))),
   lastHumanSend: Schema.optionalKey(Schema.Int),
   heldLabels: Schema.optionalKey(Schema.Array(Schema.String)),
   consent: Schema.optionalKey(Schema.String),
@@ -81,6 +88,8 @@ const StoredRoom = Schema.Struct({
 type StoredRoom = typeof StoredRoom.Type;
 const guestCopy = (room: StoredRoom, labels: readonly string[]) => ({
   ...room,
+  ...(room.brief ? { brief: cleanBrief(room.brief, labels) } : {}),
+  ...(room.sources ? { sources: room.sources.map((name) => cleanContext(name, labels)) } : {}),
   messages: room.messages.map((message) => ({
     ...message,
     text: sanitizeGuestText(message.text, labels),
@@ -448,6 +457,8 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           };
           if (!value) return { ...base, room: null, needsConfirmation: false };
           const {
+            snapshots: _snapshots,
+            pinned: _pinned,
             lastHumanSend: _lastSend,
             heldLabels: _,
             consent: _revision,
@@ -538,6 +549,9 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
     let published = 0;
     const support = new Set([room.messages.at(-1)?.author]);
     const callLimit = 6;
+    const usage: Array<NonNullable<ConversationRoom["usage"]>[number]> = [];
+    const searched = new Set<string>();
+    let evidence: string | undefined;
     const run = Effect.gen(function* () {
       for (let turn = 0; turn < callLimit; turn++) {
         const seat = order.shift();
@@ -555,6 +569,10 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
         if (latest.anchor !== inline.anchor) return yield* error("The conversation moved on.");
         responding.set(id, room.version);
         yield* PubSub.publish(changes, id);
+        const lookup =
+          !!room.snapshots?.length && !searched.has(seat.alias) && turn + 1 < callLimit;
+        const prompt = discussionPrompt(guestCopy(room, guestLabels), seat.alias, evidence, lookup);
+        evidence = undefined;
         const result = yield* (
           allowed.simulated
             ? Effect.succeed({
@@ -569,14 +587,28 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
               })
             : invoke({
                 ...roomRoute(seat),
-                prompt: discussionPrompt(guestCopy(room, guestLabels), seat.alias),
+                prompt,
                 ...(room.consent ? { consent: room.consent } : {}),
               })
         ).pipe(
           Effect.timeout("60 seconds"),
           Effect.mapError(() => error("No reply. Check the invited model.")),
         );
-        const reply = readContribution(result.text, room, allowed.labels);
+        const parsed = readContribution(result.text, room, allowed.labels);
+        const reply = parsed?.action === "LOOKUP" && !lookup ? null : parsed;
+        usage.push({
+          turn,
+          alias: seat.alias,
+          input: estimateTextTokens(prompt),
+          output: estimateTextTokens(result.text),
+          outcome: reply?.action ?? "INVALID",
+        });
+        if (reply?.action === "LOOKUP") {
+          searched.add(seat.alias);
+          evidence = passage(room.snapshots ?? [], reply.text, guestLabels);
+          order.unshift(seat);
+          continue;
+        }
         if (reply && reply.action !== "PASS") {
           if (reply.action !== "AGREE") support.clear();
           support.add(seat.alias);
@@ -616,7 +648,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
                 speaker: roomRoute(seat),
                 action: reply.action,
               });
-            const reacted = reply ? { ...room, inline: { ...inline, reactions } } : room;
+            const reacted = { ...room, usage: usage.slice(), inline: { ...inline, reactions } };
             if (!reply || reply.action === "PASS") {
               if (reply && following && again)
                 return yield* save(id, { ...reacted, next: following.alias });
@@ -633,7 +665,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             published++;
             const next = following;
             return yield* save(id, {
-              ...room,
+              ...reacted,
               next: next?.alias ?? "",
               reason: agreed ? "Agreed" : "",
               phase: again ? "answer" : reply.action === "HUMAN" ? "human" : "paused",
@@ -767,7 +799,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           yield* save(
             id,
             action.type === "leaveThread"
-              ? stop(current, "", "ended")
+              ? { ...stop(current, "", "ended"), snapshots: [], sources: [] }
               : stop(current, "Discussion stopped."),
           );
           yield* FiberMap.remove(workers, id);
@@ -784,6 +816,35 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           return yield* error(
             "Account settings changed. Refresh the thread before inviting again.",
           );
+        if (action.type === "editBrief") {
+          if (!current || current.phase === "ended" || running(current))
+            return yield* error("Wait for an idle group.");
+          const allowed = yield* access(id, current);
+          const labels = maskSet(current, allowed.labels);
+          const snapshots = (current.snapshots ?? []).filter((file) =>
+            action.keep.includes(file.name),
+          );
+          for (const file of action.add) {
+            if (!validRoomFileName(file.name) || !validRoomFileText(file.text))
+              return yield* error("Choose a plain text or source file without credentials.");
+            snapshots.push({ name: file.name, text: cleanContext(file.text, labels) });
+          }
+          const sources = snapshots.map((f) => f.name);
+          if (sources.length > 5 || new Set(sources).size !== sources.length)
+            return yield* error("Choose up to five distinct files.");
+          yield* save(id, {
+            ...current,
+            pinned: (["progress", "questions"] as const).filter(
+              (key) =>
+                action.brief[key].trim() &&
+                (current.pinned?.includes(key) || action.brief[key] !== current.brief?.[key]),
+            ),
+            brief: cleanBrief(action.brief, labels),
+            snapshots,
+            sources,
+          });
+          return;
+        }
         const latest = yield* latestExchange(sql, id);
         if (action.type === "respond") {
           // A wake the provider sent itself is not an answer to the human. It never spends a guest.
@@ -865,6 +926,12 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
         };
         const next: StoredRoom = {
           ...state,
+          pinned: existing?.pinned ?? [],
+          ...(existing?.brief ? { brief: existing.brief } : {}),
+          ...(existing?.snapshots
+            ? { snapshots: existing.snapshots, sources: existing.sources ?? [] }
+            : {}),
+          usage: [],
           next: order[0]?.alias ?? "",
           version,
           inline,
@@ -912,6 +979,20 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
         );
         const checked: StoredRoom = {
           ...guestCopy(next, guestLabels),
+          ...(!more && latest.question
+            ? {
+                brief: cleanBrief(
+                  evolveBrief(
+                    next.brief,
+                    cleanContext(latest.question, guestLabels),
+                    cleanContext(latest.answer, guestLabels),
+                    next.pinned ?? [],
+                  ),
+                  guestLabels,
+                ),
+              }
+            : {}),
+          ...(next.snapshots ? { sources: next.snapshots.map((f) => f.name) } : {}),
           heldLabels: allowed.labels,
           next: order[0]?.alias ?? "",
           inline: { ...inline, next: order[0]?.alias === "A" ? "primary" : "guest" },

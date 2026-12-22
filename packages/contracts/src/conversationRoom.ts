@@ -29,6 +29,7 @@ const Seat = Schema.Struct({
 });
 const Message = Schema.Struct({ author: Short, text: Text, lead: Schema.Boolean });
 export const DiscussionAction = Schema.Literals([
+  "LOOKUP",
   "SPEAK",
   "PASS",
   "HUMAN",
@@ -44,7 +45,43 @@ const Reaction = Schema.Struct({
   speaker: RoomRoute,
   action: DiscussionAction,
 });
+const Section = Schema.String.check(Schema.isMaxLength(2000));
+export const RoomBrief = Schema.Struct({
+  objective: Section,
+  constraints: Section,
+  decisions: Section,
+  rejected: Section,
+  progress: Section,
+  questions: Section,
+});
+export type RoomBrief = typeof RoomBrief.Type;
+export const roomFileExtensions =
+  ".ts,.tsx,.js,.jsx,.mjs,.cjs,.py,.rb,.rs,.go,.md,.txt,.css,.sql,.swift,.java,.kt,.php,.vue,.html,.cpp,.h,.cs";
+export const validRoomFileName = (name: string) =>
+  name.length <= 160 &&
+  name.trim() === name &&
+  !/^[.]|[/\\\x00-\x1f]/u.test(name) &&
+  roomFileExtensions.split(",").some((ext) => name.toLowerCase().endsWith(ext));
+export const validRoomFileText = (text: string) =>
+  !!text.trim() && text.length <= 12000 && !/private key|\x00|\ufffd/iu.test(text);
+const FileNames = Schema.Array(Short).check(Schema.isMaxLength(5));
+export const RoomSources = Schema.Array(Schema.Struct({ name: Short, text: Text })).check(
+  Schema.isMaxLength(5),
+);
 export const ConversationRoom = Schema.Struct({
+  brief: Schema.optionalKey(RoomBrief),
+  sources: Schema.optionalKey(FileNames),
+  usage: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        alias: Short,
+        turn: Schema.Int,
+        input: Schema.Int,
+        output: Schema.Int,
+        outcome: Schema.String,
+      }),
+    ),
+  ),
   inline: Schema.Struct({
     anchor: Short,
     run: Short,
@@ -86,6 +123,12 @@ export const RoomCommand = Schema.Struct({
       guest: RoomRoute,
       additionalGuests: Schema.optionalKey(Schema.Array(RoomRoute).check(Schema.isMaxLength(2))),
       anchor: Short,
+    }),
+    Schema.Struct({
+      type: Schema.Literal("editBrief"),
+      brief: RoomBrief,
+      keep: FileNames,
+      add: RoomSources,
     }),
     Schema.Struct({ type: Schema.Literal("continueDiscussion"), anchor: Short }),
     Schema.Struct({ type: Schema.Literal("leaveThread"), guest: Schema.optionalKey(RoomRoute) }),
