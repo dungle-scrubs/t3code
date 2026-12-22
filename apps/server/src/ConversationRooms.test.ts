@@ -293,6 +293,95 @@ it.layer(layer)("Recover a switched room", (test) => {
   );
 });
 
+for (const source of [
+  "monitor",
+  "tiny monitor",
+  "mcp",
+  "provider",
+  "web",
+  "attachment",
+  "long answer",
+  "server follow-up",
+] as const) {
+  it.layer(layer)("Silent invitations after " + source, (test) => {
+    test.effect("adds and reconfirms guests without sharing the previous exchange", () =>
+      Effect.gen(function* () {
+        yield* seed;
+        const sql = yield* SqlClient.SqlClient;
+        yield* seedExchange({
+          questionId: source === "server follow-up" ? "room-followup:room:before:1" : "question",
+          question: source === "tiny monitor" ? "Q" : "Prior request".padEnd(470, "Q"),
+          answer:
+            source === "tiny monitor"
+              ? "Z"
+              : "Prior result".padEnd(source === "long answer" ? 12001 : 555, "Z"),
+        });
+        if (source === "attachment") {
+          yield* sql`UPDATE orchestration_v2_projection_messages SET payload_json=json_set(payload_json,'$.attachments',json('[{"id":"file"}]')) WHERE role='user'`;
+        } else if (source === "mcp") {
+          yield* sql`UPDATE orchestration_v2_projection_messages SET payload_json=json_set(payload_json,'$.createdBy','agent','$.creationSource','mcp') WHERE role='user'`;
+        } else if (source !== "web" && source !== "long answer") {
+          const kind =
+            source === "monitor" || source === "tiny monitor" ? "monitor" : "background_task";
+          yield* sql`UPDATE orchestration_v2_projection_messages SET payload_json=json_set(payload_json,'$.createdBy','agent','$.creationSource',${source === "provider" ? "provider" : "server"},'$.notification.source.kind',${kind}) WHERE role='user'`;
+        }
+        let consent = "ok";
+        const prompts: string[] = [];
+        const rooms = yield* fixture(
+          ({ prompt }) => {
+            prompts.push(prompt);
+            return Effect.succeed('{"action":"HUMAN","text":"Which time?"}');
+          },
+          () => consent,
+        );
+        const second = { instanceId: "another", model: "other" };
+        const invite = (
+          version: number,
+          guest: typeof guestSeat,
+          additionalGuests: (typeof guestSeat)[] = [],
+        ) =>
+          rooms.command({
+            threadId,
+            version,
+            consent,
+            action: {
+              type: "joinThread",
+              primary: primarySeat,
+              guest,
+              additionalGuests,
+              anchor: "answer",
+            },
+          });
+        yield* invite(0, guestSeat);
+        const first = yield* waitFor(rooms, "human");
+        assert.strictEqual(first.seats.length, 2);
+        yield* invite(first.version, second);
+        const both = yield* waitFor(rooms, "human");
+        assert.strictEqual(both.seats.length, 3);
+        consent = "renewed";
+        yield* invite(both.version, guestSeat, [second]);
+        const confirmed = yield* waitFor(rooms, "human");
+        assert.deepEqual(confirmed.seats, both.seats);
+        assert.isEmpty(confirmed.messages);
+        assert.isEmpty(prompts);
+        yield* seedExchange({
+          run: "next",
+          ordinal: 2,
+          questionId: "new-q",
+          answerId: "new-a",
+          question: "Can we meet?",
+          answer: "Friday works.",
+        });
+        yield* settled("next");
+        yield* waitForRoom(rooms, (r) => r?.inline.anchor === "new-a" && r.phase === "human");
+        assert.lengthOf(prompts, 1);
+        assert.include(prompts[0]!, "Can we meet?");
+        assert.notMatch(prompts[0]!, /Prior request|Prior result|room-followup:room/);
+      }),
+    );
+  });
+}
+
 it.layer(layer)("Reinvite after restart", (test) => {
   test.effect(
     "confirms all guests after a group follow-up even if readiness recovers during the click",
@@ -818,6 +907,14 @@ it.layer(layer)("Single guest", (test) => {
       });
       yield* Deferred.await(started);
       const running = yield* waitFor(rooms, "answer");
+      const busyInvite = yield* Effect.flip(
+        rooms.command({
+          ...join,
+          version: running.version,
+          action: { ...join.action, guest: { ...guest, model: "another" }, anchor: "answer" },
+        }),
+      );
+      assert.strictEqual(busyInvite.message, "Wait for the current reply.");
       const activity = yield* rooms.subscribe(null).pipe(Stream.runHead);
       assert.deepEqual(activity._tag === "Some" && activity.value.workingRooms, [threadId]);
       yield* rooms.command({
@@ -994,9 +1091,17 @@ it.layer(layer)("Anonymous guest input: threads", (test) => {
   );
 });
 it.layer(layer)("Anonymous guest input: mixed context", (test) => {
-  test.effect("refuses an exchange that carries more than a thread", () =>
+  test.effect("blocks mixed context and oversized exchanges when sharing", () =>
     Effect.gen(function* () {
       yield* seed;
+      yield* beforeInvite;
+      const rooms = yield* fixture(() => Effect.die("Mixed context reached a guest"), "ok");
+      yield* rooms.command({
+        threadId,
+        version: 0,
+        consent: "ok",
+        action: { type: "joinThread", primary: primarySeat, guest: guestSeat, anchor: "old-a" },
+      });
       yield* seedExchange({
         question: "Read [the file](t3-context://v1/file/file_1) and answer.",
         answer: "The file says Friday is open.",
@@ -1025,24 +1130,25 @@ it.layer(layer)("Anonymous guest input: mixed context", (test) => {
           ],
         },
       });
-      const rooms = yield* fixture(() => Effect.succeed('{"action":"SPEAK","text":"No."}'), "ok");
-      const failure = yield* Effect.flip(
-        rooms.command({
-          threadId,
-          version: 0,
-          consent: "ok",
-          action: {
-            type: "joinThread",
-            primary: primarySeat,
-            guest: guestSeat,
-            anchor: "answer",
-          },
-        }),
-      );
+      yield* settled("run");
+      const blocked = yield* waitForRoom(rooms, (room) => room?.inline.anchor === "answer");
+      assert.isEmpty(blocked.messages);
       assert.strictEqual(
-        failure.message,
+        blocked.reason,
         "Choose a completed, text-only exchange under 12,000 characters.",
       );
+      yield* seedExchange({
+        run: "long",
+        ordinal: 2,
+        questionId: "q2",
+        answerId: "a2",
+        question: "Q",
+        answer: "X".repeat(12000),
+      });
+      yield* settled("long");
+      const oversized = yield* waitForRoom(rooms, (room) => room?.inline.anchor === "a2");
+      assert.isEmpty(oversized.messages);
+      assert.strictEqual(oversized.reason, blocked.reason);
     }),
   );
 });
@@ -1341,6 +1447,20 @@ it.layer(layer)("Automatic turn", (test) => {
         assert.isEmpty(invited.messages);
         assert.isEmpty(calls);
       }
+      const full = yield* Effect.flip(
+        rooms.command({
+          threadId,
+          version: 3,
+          consent: "ok",
+          action: {
+            type: "joinThread",
+            primary: primarySeat,
+            guest: { ...guestSeat, model: "four" },
+            anchor: "answer",
+          },
+        }),
+      );
+      assert.strictEqual(full.message, "Choose up to three different guests.");
       yield* settled("run");
       yield* seedExchange({
         run: "run-2",

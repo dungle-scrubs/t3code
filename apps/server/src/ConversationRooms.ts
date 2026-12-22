@@ -1103,7 +1103,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           (renewing || !!invitationAccounts) &&
           requested.length <= present.length + 1 &&
           present.every((s, i) => requested[i] && sameRoomRoute(s, requested[i]));
-        const exchange = reconfirm ? null : yield* latestExchange(sql, id);
+        const exchange = joining ? null : yield* latestExchange(sql, id);
         const latest = exchange ?? (yield* latestReply(id));
         if (!latest) return yield* error("Choose the latest reply.");
         if (action.type === "respond") {
@@ -1195,17 +1195,16 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
               }
             : {}),
           lastHumanSend: version + 1,
-          messages:
-            joining || !exchange
-              ? []
-              : more && current
-                ? current.messages
-                : exchange.question === null
-                  ? [{ author: leadAlias, text: exchange.answer, lead: true }]
-                  : [
-                      { author: "Human", text: exchange.question, lead: false },
-                      { author: leadAlias, text: exchange.answer, lead: true },
-                    ],
+          messages: !exchange
+            ? []
+            : more && current
+              ? current.messages
+              : exchange.question === null
+                ? [{ author: leadAlias, text: exchange.answer, lead: true }]
+                : [
+                    { author: "Human", text: exchange.question, lead: false },
+                    { author: leadAlias, text: exchange.answer, lead: true },
+                  ],
         };
         if (
           joining &&
