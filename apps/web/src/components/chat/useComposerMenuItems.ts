@@ -1,3 +1,4 @@
+import { useParticipantMentions } from "./ThreadDiscussion";
 import { msg, useGT, useMessages } from "gt-react";
 import {
   legacyThreadPullRequestKey,
@@ -141,6 +142,9 @@ export function useComposerMenuItems({
   const settledPullRequestTextQuery =
     pullRequestTextQuery === debouncedPullRequestTextQuery ? pullRequestTextQuery : null;
   const isPathTrigger = composerTriggerKind === "path";
+  const participants = useParticipantMentions(
+    isPathTrigger && questionAttachmentTarget === null ? pathTriggerQuery : null,
+  );
   const environmentThreadShells = useVisibleThreadShells(isPathTrigger);
   const projects = useProjects();
   // Mounts older settled threads matching the mention, here and on linked machines, which shells
@@ -230,6 +234,7 @@ export function useComposerMenuItems({
     if (!composerTrigger) return [];
     if (composerTrigger.kind === "path") {
       return [
+        ...participants,
         ...matchComposerThreadItems(
           {
             shells: environmentThreadShells,

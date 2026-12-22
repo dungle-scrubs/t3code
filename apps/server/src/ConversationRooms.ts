@@ -38,7 +38,7 @@ import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as Generators from "./textGeneration/TextGenerators.ts";
 import * as Queue from "effect/Queue";
-import { roomFollowup, type PendingFollowup } from "./rooms/followup.ts";
+import { roomFollowupKey, roomFollowup, type PendingFollowup } from "./rooms/followup.ts";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -257,8 +257,20 @@ const makeRuntime = Effect.gen(function* () {
     const simulated = dev && r.seats.every((s) => s.instanceId === "devReplay");
     if (!simulated && r.consent !== (yield* revision(config.providerInstances)))
       return yield* error("Accounts changed. Invite the model again before sharing.");
-    if (!simulated && !matchesInvitation(r, yield* invitationAccounts(r.seats)))
-      return yield* error("A participant account changed. Confirm the group again.");
+    if (!simulated) {
+      const identities = yield* invitationAccounts(r.seats);
+      const unavailable = r.seats.find(
+        (s) => !identities[s.alias] || !r.invitationAccounts?.[s.alias],
+      );
+      if (unavailable)
+        return yield* error(
+          "Couldn’t verify the sign-in for " +
+            unavailable.model +
+            ". Check the provider on the thread’s machine and try again.",
+        );
+      if (!matchesInvitation(r, identities))
+        return yield* error("A participant account changed. Confirm the group again.");
+    }
     let primaryCanReply = simulated;
     const labels: string[] = [...(r.heldLabels ?? [])];
     for (const route of r.seats) {
@@ -351,6 +363,20 @@ const makeRuntime = Effect.gen(function* () {
       )
       .map((instance) => String(instance.instanceId));
   });
+  const prepareInvite = Effect.fn("Rooms.prepareInvite")(function* (
+    id: ThreadId,
+    routes: readonly RoomRoute[],
+  ) {
+    const eligible = yield* accounts(id);
+    for (const key of new Set(routes.map((route) => route.instanceId))) {
+      if (!eligible.includes(key)) continue;
+      const instance = yield* registry.getInstance(ProviderInstanceId.make(key));
+      if (!instance || (yield* instance.snapshot.getSnapshot).auth.status !== "unknown") continue;
+      // Antigravity's health check can retain a cached account. Only catalog discovery verifies the live session.
+      if (instance.refreshModels) yield* instance.refreshModels().pipe(Effect.ignore);
+      else yield* instance.snapshot.refresh;
+    }
+  });
   const useSocket =
     !dev &&
     config.mode === "desktop" &&
@@ -371,6 +397,7 @@ const makeRuntime = Effect.gen(function* () {
         }
       : {}),
     access,
+    prepareInvite,
     invitationAccounts,
     providerChanges,
     invoke,
@@ -389,9 +416,11 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
   accounts,
   consent,
   invitationAccounts,
+  prepareInvite,
   classify,
   providerChanges = Stream.empty,
 }: {
+  prepareInvite?: (id: ThreadId, routes: readonly RoomRoute[]) => Effect.Effect<void, RoomError>;
   classify?: (signals: readonly string[]) => Effect.Effect<string | undefined>;
   providerChanges?: Stream.Stream<void>;
   invitationAccounts?: (
@@ -574,6 +603,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
     initial: StoredRoom,
     order: StoredRoom["seats"][number][],
     cycle: StoredRoom["seats"],
+    prior: readonly (readonly [string, string])[],
   ) {
     let room = initial;
     let published = 0;
@@ -604,7 +634,13 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
         yield* PubSub.publish(changes, id);
         const lookup =
           !!room.snapshots?.length && !searched.has(seat.alias) && turn + 1 < callLimit;
-        const prompt = discussionPrompt(guestCopy(room, guestLabels), seat.alias, evidence, lookup);
+        const prompt = discussionPrompt(
+          guestCopy(room, guestLabels),
+          seat.alias,
+          evidence,
+          lookup,
+          prior,
+        );
         evidence = undefined;
         const result = yield* (
           allowed.simulated
@@ -861,6 +897,12 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
         version?: never;
         consent?: never;
       }) {
+    if (action.type === "joinThread" && prepareInvite) {
+      yield* requireEnabled();
+      if (consent && reviewed !== (yield* consent))
+        return yield* error("Account settings changed. Refresh the thread before inviting again.");
+      yield* prepareInvite(id, [action.primary, action.guest, ...(action.additionalGuests ?? [])]);
+    }
     yield* executor.withLock(
       id,
       Effect.gen(function* () {
@@ -1068,6 +1110,14 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
                     { author: "A", text: latest.answer, lead: true },
                   ],
         };
+        if (
+          joining &&
+          existing &&
+          !renewing &&
+          invitationAccounts &&
+          !matchesInvitation(existing, next.invitationAccounts ?? {})
+        )
+          return yield* error("A participant account changed. Confirm the group again.");
         const allowed = yield* access(id, next);
         if (joining) {
           yield* save(id, { ...next, phase: "human", heldLabels: allowed.labels });
@@ -1115,8 +1165,36 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
         }
         if (action.type === "respond" && current && running(current))
           yield* FiberMap.remove(workers, id);
+        const prior: [string, string][] = [];
+        if (addressed.length && existing?.messages.length) {
+          const gap = ordinal - existing.inline.ordinal;
+          const followup =
+            gap === 2
+              ? yield* latestExchange(sql, id, {
+                  ordinal: ordinal - 1,
+                  key: roomFollowupKey(id, existing),
+                }).pipe(Effect.orElseSucceed(() => null))
+              : null;
+          if (gap === 1 || (followup && sameRoomRoute(primary, followup))) {
+            const previous = [...existing.messages];
+            if (followup) previous.push({ author: "A", lead: true, text: followup.answer });
+            let remaining = 6000;
+            for (const message of previous.reverse()) {
+              if (remaining < 100) break;
+              const text = cleanContext(message.text, guestLabels);
+              const excerpt =
+                text.length <= remaining
+                  ? text
+                  : text.slice(0, Math.floor(remaining / 2)) +
+                    "…" +
+                    text.slice(-Math.floor((remaining - 2) / 2));
+              prior.unshift([roomName(message.author), excerpt]);
+              remaining -= excerpt.length;
+            }
+          }
+        }
         const updated = yield* save(id, checked);
-        yield* FiberMap.run(workers, id, discuss(id, updated, order, cycle));
+        yield* FiberMap.run(workers, id, discuss(id, updated, order, cycle, prior));
       }).pipe(
         Effect.catchTags({
           RoomError: (failure) =>

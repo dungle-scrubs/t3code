@@ -48,6 +48,7 @@ import { ComposerBanner } from "./ComposerBanner";
 import { resolvePullRequestState } from "../pullRequest/pullRequestPresentation";
 
 export type ComposerCommandItem =
+  | { id: string; type: "participant"; label: string; description: string; icon: React.ReactNode }
   | {
       id: string;
       type: "path";
@@ -361,6 +362,7 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
         props.onSelect(props.item);
       }}
     >
+      {props.item.type === "participant" ? props.item.icon : null}
       {props.item.type === "path" ? (
         <PierreEntryIcon
           pathValue={props.item.path}

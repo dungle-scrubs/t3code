@@ -108,6 +108,20 @@ function speakerName(route: RoomRoute, providers: readonly ServerProvider[]) {
     : (route.model.split("/").at(-1) ?? route.model);
 }
 
+export function useParticipantMentions(query: string | null) {
+  const d = use(DiscussionContext);
+  if (query === null || !d?.room || d.needsConfirmation || !activeGuest(d.room)) return [];
+  return d.room.seats
+    .filter((s) => roomName(s.alias).toLowerCase().startsWith(query.toLowerCase()))
+    .map((s) => ({
+      type: "participant" as const,
+      id: "participant:" + s.alias,
+      label: "@" + roomName(s.alias),
+      description: speakerName(s, d.providers),
+      icon: <SpeakerIcon route={s} providers={d.providers} alias={s.alias} />,
+    }));
+}
+
 type SpeakerProps = {
   route: RoomRoute;
   providers: readonly ServerProvider[];

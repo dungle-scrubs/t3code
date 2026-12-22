@@ -2658,9 +2658,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     });
     const { snapshot, trigger } = resolveActiveComposerTrigger();
     if (!trigger) return;
-    if (item.type === "path") {
-      if (!isPathSuggestionCurrent(item.searchTarget, trigger, environmentId, gitCwd)) return;
-      const replacement = `${serializeComposerFileLink(item.path)} `;
+    if (item.type === "path" || item.type === "participant") {
+      if (trigger.kind !== "path") return;
+      if (
+        item.type === "path" &&
+        !isPathSuggestionCurrent(item.searchTarget, trigger, environmentId, gitCwd)
+      )
+        return;
+      const replacement =
+        item.type === "participant" ? item.label + " " : `${serializeComposerFileLink(item.path)} `;
       const replacementRangeEnd = extendReplacementRangeForTrailingSpace(
         snapshot.value,
         trigger.rangeEnd,

@@ -199,7 +199,9 @@ for (const scenario of ["clarification", "choice", "agreement", "verification"] 
         yield* seed;
         yield* beforeInvite;
         let calls = 0;
-        const rooms = yield* fixture(() => {
+        const prompts: string[] = [];
+        const rooms = yield* fixture(({ prompt }) => {
+          prompts.push(prompt);
           calls++;
           const action =
             scenario === "choice"
@@ -245,7 +247,7 @@ for (const scenario of ["clarification", "choice", "agreement", "verification"] 
           questionId: job.command.messageId,
           answerId: "next-a",
           question: job.command.text,
-          answer: "Verified.",
+          answer: "Verified. Start with cancellation tests.",
         });
         const sql = yield* SqlClient.SqlClient;
         yield* sql`UPDATE orchestration_v2_projection_messages SET payload_json=json_set(payload_json,'$.createdBy','agent','$.creationSource','server','$.notification',json(${JSON.stringify(job.command.notification)})) WHERE message_id=${job.command.messageId}`;
@@ -257,11 +259,23 @@ for (const scenario of ["clarification", "choice", "agreement", "verification"] 
           ordinal: 3,
           questionId: "new",
           answerId: "third-a",
-          question: "@Alex continue",
-          answer: "Done.",
+          question: scenario === "agreement" ? "@sam do you agree?" : "@Alex continue",
+          answer: scenario === "agreement" ? "@Sam, over to you." : "Done.",
         });
         yield* settled("third");
-        const after = yield* waitForRoom(rooms, (r) => r?.inline.run === "third");
+        const after = yield* waitForRoom(
+          rooms,
+          (r) => r?.inline.run === "third" && r.phase !== "answer",
+        );
+        if (scenario === "agreement") {
+          const prompt = prompts.at(-1)!;
+          assert.include(prompt, "Start with cancellation tests.");
+          assert.include(prompt, "Evidence 1");
+          assert.notInclude(prompt, "The group discussion ended");
+          assert.notInclude(prompt, "Prior answer");
+          assert.strictEqual(calls, 2);
+          return;
+        }
         assert.strictEqual(after.inline.replies.length, done.inline.replies.length);
       }),
     );
@@ -1313,6 +1327,10 @@ it.layer(layer)("Provider background task", (test) => {
         yield* waitForRoom(rooms, (r) => r?.phase === "paused" && r.inline.anchor === "answer-4");
         assert.strictEqual(calls.length, spent + 3);
         assert.strictEqual(calls.at(-1)?.model, guestSeat.model);
+        const direct = calls.at(-1)!.prompt;
+        assert.include(direct, "Monday is open.");
+        assert.include(direct, "Keep Friday open.");
+        assert.notInclude(direct, "Friday is open.");
         assert.isTrue(calls.every((call) => !call.prompt.includes("bt_42")));
         // The wake left no reply of its own.
         assert.strictEqual(
