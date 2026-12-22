@@ -164,14 +164,25 @@ function describeActivity(
       <CircleHelpIcon className="text-warning-foreground" />,
     );
   }
-  const item = items
-    .slice(-16)
-    .findLast(
-      ({ item }) =>
-        item.runId === runtime?.activeRunId &&
-        (item.status === "running" || item.status === "waiting"),
-    )?.item;
-  if (!item) return { title: m(msg("Working")), icon: <ActivityIcon />, evidence: "Active run" };
+  const recent = items.slice(-24).filter(({ item }) => item.runId === runtime?.activeRunId);
+  const item = recent.findLast(
+    ({ item }) =>
+      item.type !== "todo_list" &&
+      item.type !== "assistant_message" &&
+      (item.status === "running" || item.status === "waiting"),
+  )?.item;
+  if (!item) {
+    const plan = recent.findLast(({ item }) => item.type === "todo_list")?.item;
+    const step =
+      plan?.type === "todo_list"
+        ? plan.steps.find((step) => step.status === "running")?.text.trim()
+        : undefined;
+    return {
+      title: step || m(msg("Working")),
+      icon: <ActivityIcon />,
+      evidence: step ? "Current plan step: " + step : "Active run",
+    };
+  }
   const label =
     item.type === "command_execution"
       ? (item.description ?? m(msg("Running command")))
