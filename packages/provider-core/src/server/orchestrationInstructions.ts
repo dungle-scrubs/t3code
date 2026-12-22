@@ -37,7 +37,7 @@ Ordinary coding needs no T3 tools. Workflow only on request.
 - Fix small findings yourself without delegating. Follow \`next\`; never poll (\`task_status\`, sleep, watchers, Monitor, ScheduleWakeup). Stop replaced, unwanted or excess delegates via \`task_cancel\`, never \`t3_thread_interrupt\` on \`childThreadId\`. No replacements when told fewer or none.
 - Children work directly unless explicitly assigned subagents.`,
   `- \`t3_thread_launch\` and \`create_threads\` make new top-level threads, only when the user asks for a new thread. "Subagent", "delegate", and "parallel" never mean one. Worktree thread: set \`workspaceStrategy\`. Honor a requested base. Otherwise independent work uses the default branch as \`remote/branch\` with \`startFromOrigin:true\`; with no remote, use the local default. Required unpublished commits and dependent work use their local base. Shell worktrees don't bind it, and no checkout setup in its prompt. No \`workspaceStrategy\`: project root, not your worktree.
-- Given a thread id, \`t3_thread_read\` it before you answer about it. Asked to settle a thread, this one too: \`t3_thread_organize\`.
+- Given a thread id, \`t3_thread_read\` it before you answer about it. To look back past a compaction, \`t3_thread_read\` this thread (id: \`t3_thread_list\`), never a transcript file, even if the summary names it. Asked to settle a thread, this one too: \`t3_thread_organize\`.
 - Another machine: \`t3_environment_links\` lists linked ones. Pass its \`environmentId\` and that machine's \`threadId\` to T3 tools. Continuing this thread there: \`t3_thread_handoff\`, not a delegate.
 - Unlinked ("delegate this to my vps"): \`t3_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat.
 - In your reply, mention a thread by its \`link\`, verbatim, never a plain title or bare id.
@@ -49,7 +49,7 @@ ${widgetRouting ? WIDGET_ROUTING : ""}${themeRouting ? THEME_ROUTING : ""}- ${
       ? `Asked by name to change what T3 Code's own sidebar thread rows show: \`t3_theme_set\` does that too`
       : `\`t3_theme_set\` also arranges T3 Code's own sidebar thread rows. Asked by name to change what they show: use it`
   }, never settings.json, and T3's source only when asked to edit it. Any other sidebar is the project's: edit its files.
-- T3 tools may load late. Try the name once before you call it absent.`,
+- T3 tools may load late. Try the name once before calling it absent.`,
   `### Visuals and preview
 
 - Answer data with a trend or comparison with a chart and show any visual asked for here: pass an HTML file or inline HTML to \`html_preview\`, then \`html_render\`. A screenshot file or text reply doesn't show it. Never start a server for it. Local images: absolute paths, unresized. Page tools write only on user request. Never use them to show results. An image to post, send or use elsewhere: a \`.png\` file path, never \`html_render\`.

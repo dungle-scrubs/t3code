@@ -297,8 +297,9 @@ it.each([390, 1440, 1920])(
               activeThreadTitle="Blocking time off across schedules"
               isServerThread
               activeProject={null}
-              parentThreadLink={null}
-              onOpenThread={() => {}}
+              originTitle={null}
+              originDescription={null}
+              onOpenOrigin={() => {}}
               rightPanelOpen={false}
               discussion={
                 <DiscussionPicker

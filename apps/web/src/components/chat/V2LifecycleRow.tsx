@@ -41,6 +41,7 @@ import {
   ProviderDriverKind,
   type OrchestrationV2ModelSwitch,
   type OrchestrationV2Notification,
+  type OrchestrationV2ThreadReference,
   type OrchestrationV2TurnItem,
   type OrchestrationV2RemoteTaskChild,
   type OrchestrationV2Subagent,
@@ -80,6 +81,7 @@ import { getTriggerDisplayModelName } from "./providerIconUtils";
 import { ProviderInstanceIcon, providerTextColor } from "./ProviderInstanceIcon";
 import { keyboardHintProps } from "~/lib/keyboardHints";
 import { cn } from "~/lib/utils";
+import { ThreadNameLink } from "./ThreadNameLink";
 import { TimelineSystemDivider } from "./TimelineSystemDivider";
 import { subagentResumedSince } from "./V2LifecycleRow.logic";
 import { Button, InlineButton } from "../ui/button";
@@ -93,6 +95,8 @@ export function V2LifecycleRow(props: {
   readonly resourceSummary?: boolean | undefined;
   readonly runs: ReadonlyArray<HandoffTimelineRun>;
   readonly onRetryWorkspacePreparation?: (() => void) | undefined;
+  /** The thread whose agent stopped the run, when a person did not. */
+  readonly stoppedBy?: OrchestrationV2ThreadReference | undefined;
   readonly onOpenThread: (
     threadId: ThreadId,
     environmentId?: EnvironmentId,
@@ -116,6 +120,16 @@ export function V2LifecycleRow(props: {
           <span className="wrap-anywhere">
             {gt`Run interrupted`}
             {reason ? <span className="whitespace-pre-wrap opacity-70"> {reason}</span> : null}
+            {props.stoppedBy ? (
+              <>
+                {" "}
+                <ThreadNameLink
+                  environmentId={props.environmentId}
+                  reference={props.stoppedBy}
+                  onOpenThread={props.onOpenThread}
+                />
+              </>
+            ) : null}
           </span>
         }
         trailing={
@@ -614,7 +628,10 @@ function SubagentTimelineLink(props: {
               {props.title}
             </span>
             {showDetail ? (
-              <span className="truncate text-xs font-normal text-muted-foreground/60 max-sm:hidden">
+              <span
+                dir="auto"
+                className="truncate text-xs font-normal text-muted-foreground/60 max-sm:hidden"
+              >
                 {detail}
               </span>
             ) : null}

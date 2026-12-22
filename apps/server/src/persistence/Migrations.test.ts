@@ -359,7 +359,8 @@ describe("fork ScheduledTaskAwaitedRetry ledger upgrade", () => {
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
         yield* sql`SELECT * FROM scheduled_tasks WHERE task_id = 'retry-task'`,
-        task,
+        // Migrations after the retry may add columns; existing values must stay unchanged.
+        task.map((row) => ({ ...row, created_from_json: null })),
       );
       assert.deepStrictEqual(
         yield* sql`SELECT * FROM orchestration_v2_projection_threads WHERE thread_id = 'retry-thread'`,
