@@ -31,7 +31,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import {
-  backgroundWorkHoldsCompletion,
+  backgroundWorkShowsActivity,
   derivePendingBackgroundWork,
   isPullRequestWatchTask,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -526,7 +526,7 @@ export function deriveThreadStructureRuntime(
   const liveActivityRun = latestMatchingRun(projection, (run) =>
     ACTIVITY_RUN_STATUSES.has(run.status),
   );
-  const backgroundWorkHoldsRun = backgroundWorkHoldsCompletion(
+  const backgroundWorkHoldsRun = backgroundWorkShowsActivity(
     derivePendingBackgroundWork({
       latestRun: latestRunProjection,
       providerThreads: projection.providerThreads,
@@ -927,7 +927,7 @@ export function sidebarBackgroundActivity(
   if (status !== "waiting" && status !== "working") return null;
   const tasks =
     status === "waiting"
-      ? pending.filter((task) => !task.needsUserAction && backgroundWorkHoldsCompletion([task]))
+      ? pending.filter((task) => !task.needsUserAction && backgroundWorkShowsActivity([task]))
       : running
         ? [running]
         : [];
@@ -1013,7 +1013,7 @@ export function presentPendingBackgroundWork(
   resolve: M = mSource,
 ): PendingBackgroundWorkPresentation | null {
   if (tasks.length === 0) return null;
-  const waiting = backgroundWorkHoldsCompletion(tasks);
+  const waiting = backgroundWorkShowsActivity(tasks);
   const items = tasks
     .map((task): PendingBackgroundWorkItem => {
       const description = task.description?.trim();

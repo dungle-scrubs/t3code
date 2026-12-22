@@ -1,4 +1,4 @@
-import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { backgroundWorkShowsActivity } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { resolveThreadConnectionStatus, type EnvironmentThreadShell } from "./models.ts";
 import { hasUnseenRunFailure } from "./threadSettled.ts";
 
@@ -102,7 +102,7 @@ export function resolveThreadListStatus(thread: ThreadListStatusInput): ThreadLi
   }
   if (
     thread.runtime?.status === "idle" ||
-    (thread.runtime === null && backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []))
+    (thread.runtime === null && backgroundWorkShowsActivity(thread.pendingBackgroundTasks ?? []))
   ) {
     return "waiting";
   }

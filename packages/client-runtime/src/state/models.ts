@@ -1,5 +1,5 @@
 import {
-  backgroundWorkHoldsCompletion,
+  backgroundWorkShowsActivity,
   backgroundWorkNeedsUserAction,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { isThreadPullRequestDismissed, threadPullRequestsOf } from "../threadPullRequests.ts";
@@ -146,7 +146,7 @@ export function threadFollowsConnection(
   return (
     threadRuntimeIsActive(thread.runtime) ||
     (thread.runtime?.status === "idle" &&
-      backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []))
+      backgroundWorkShowsActivity(thread.pendingBackgroundTasks ?? []))
   );
 }
 
@@ -297,8 +297,7 @@ export function delegatedChildIsWorking(thread: OrchestrationV2ThreadShell): boo
 // remaining roster is stronger than checkpoint-oriented waiting.
 export function shellRuntime(thread: OrchestrationV2ThreadShell): ThreadRuntimeSummary | null {
   const parkAtIdle =
-    backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []) &&
-    thread.status !== "failed";
+    backgroundWorkShowsActivity(thread.pendingBackgroundTasks ?? []) && thread.status !== "failed";
   // A provider-native subagent's work has no run; the server reports it as activity alone.
   if (thread.latestRunId === null && !parkAtIdle && thread.activityRunStatus == null) {
     return null;

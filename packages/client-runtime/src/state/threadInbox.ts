@@ -1,5 +1,5 @@
 // oxlint-disable effecttsgo/global-timers -- Shelf placement timers run in web and native clients, outside an Effect runtime.
-import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { backgroundWorkShowsActivity } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { threadRuntimeIsActive, type EnvironmentThreadShell } from "./models.ts";
 import {
   activeOrderKeyAt,
@@ -36,7 +36,7 @@ export function isThreadRunWorking(thread: WorkingThreadInput): boolean {
   if (
     !threadRuntimeIsActive(thread.runtime) &&
     thread.runtime?.status !== "idle" &&
-    !(thread.runtime === null && backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []))
+    !(thread.runtime === null && backgroundWorkShowsActivity(thread.pendingBackgroundTasks ?? []))
   )
     return false;
   const run = thread.latestRun;

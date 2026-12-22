@@ -1546,6 +1546,22 @@ it("summarizes only the open Working thread and clears it after background work 
   stack.defer(() => style.remove());
   await page.viewport(1440, 900);
   const thread = threadWithHistory("login-review", 1);
+  using _ports = answerRpc(WS_METHODS.subscribeDiscoveredLocalServers, () =>
+    Stream.make({
+      scannedAt: "2026-12-22T10:00:00.000Z",
+      servers: [
+        {
+          host: "localhost",
+          port: 4173,
+          url: "http://localhost:4173",
+          pid: 42,
+          processName: "node",
+          terminal: null,
+          agent: { threadId: thread.id },
+        },
+      ],
+    }).pipe(Stream.concat(Stream.never)),
+  );
   const review = {
     taskId: "review",
     kind: "subagent",
@@ -1584,8 +1600,29 @@ it("summarizes only the open Working thread and clears it after background work 
   using _review = installFakeEnvironment([{ ...thread, pendingBackgroundTasks: [review] }, other]);
   const status = page.getByText("Reviewing how login redirects handle expired sessions.");
   await expect.element(status).toBeVisible();
+  const port = page.getByTestId("composer-server-port");
+  await expect.element(port).toHaveTextContent("localhost:4173");
+  await expect.element(port).toBeInViewport();
+  expect(port.element().getBoundingClientRect().left).toBeGreaterThan(
+    status.element().getBoundingClientRect().right,
+  );
+  const server = {
+    taskId: "web",
+    kind: "command",
+    description: "/bin/zsh -lc 'pnpm web --port 4173'",
+    awaited: true,
+  } as const;
+  using _server = installFakeEnvironment([{ ...thread, pendingBackgroundTasks: [server] }, other]);
+  await expect.element(page.getByText(/pnpm web --port 4173/).first()).toBeVisible();
+  await expect.element(page.getByText(/Waiting · pnpm web/)).not.toBeInTheDocument();
+  await expect
+    .element(page.getByText("Reviewing how login redirects handle expired sessions."))
+    .not.toBeInTheDocument();
+  expect(document.querySelector("[data-working-activity]")).toBeNull();
+  await expect.element(port).toBeInViewport();
   using _finished = installFakeEnvironment([thread, other]);
   await expect.element(status).not.toBeInTheDocument();
+  await expect.element(port).toBeInViewport();
   await expect.element(page.getByTestId("sidebar-working-header")).toBeVisible();
   expect(summarize).toHaveBeenCalledTimes(1);
 });

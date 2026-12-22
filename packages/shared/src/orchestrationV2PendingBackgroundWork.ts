@@ -99,12 +99,37 @@ export function hasPendingBackgroundSubagent(
   );
 }
 
+// Codex wakes on every command exit. After the turn, a standalone server can keep
+// its exit notification and Stop control without holding the thread open.
+export function isBackgroundServer(task: Pick<PendingBackgroundWorkTask, "kind" | "description">) {
+  if (task.kind !== "command" || !task.description) return false;
+  const raw = task.description.trim();
+  const command = /^(?:\/[^ ]+\/)?(?:zsh|bash|sh) -l?c (['"])(.*)\1$/u.exec(raw)?.[2] ?? raw;
+  if (/(?:^|\s)--(?:help|version)(?:\s|$)/u.test(command)) return false;
+  if (/[;&|<>`$\r\n]/u.test(command)) return false;
+  if (/^(?:(?:pnpm|yarn|bun) (?:run )?|npm run )(?:dev|web|serve)(?:\s|$)/u.test(command))
+    return true;
+  if (/^vite(?:\s|$)/u.test(command)) return !/\b(?:build|optimize)\b/u.test(command);
+  return /^(?:next dev|python3? -m http\.server|python3? manage\.py runserver|(?:bin\/)?rails server|php artisan serve)(?:\s|$)/u.test(
+    command,
+  );
+}
+
+// Settlement can detach a server's session, so only presentation ignores it.
+export function backgroundWorkShowsActivity(
+  tasks: ReadonlyArray<Pick<PendingBackgroundWorkTask, "kind" | "awaited" | "description">>,
+): boolean {
+  return tasks.some((task) => !isBackgroundServer(task) && holdsCompletion(task));
+}
+
 export function backgroundWorkHoldsCompletion(
   tasks: ReadonlyArray<Pick<PendingBackgroundWorkTask, "kind" | "awaited">>,
 ): boolean {
-  return tasks.some(
-    (task) => task.awaited === true || backgroundWorkKindHoldsCompletion(task.kind),
-  );
+  return tasks.some(holdsCompletion);
+}
+
+function holdsCompletion(task: Pick<PendingBackgroundWorkTask, "kind" | "awaited">) {
+  return task.awaited === true || backgroundWorkKindHoldsCompletion(task.kind);
 }
 
 /** The agent waits on work only a person can finish, such as a sign-in link, so the thread asks for input. */

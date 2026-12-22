@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { ProviderInstanceId, ProviderThreadId } from "@t3tools/contracts";
 import {
   backgroundWorkHoldsCompletion,
+  backgroundWorkShowsActivity,
   derivePendingBackgroundWork,
   deriveRunningSubagentCount,
   monitorHoldsWakeCompletion,
@@ -162,6 +163,39 @@ describe("derivePendingBackgroundWork", () => {
         kind: "command",
       },
     ]);
+  });
+
+  it.each([
+    ["/bin/zsh -lc 'pnpm web --port 4173 --db sample.sqlite'", false],
+    ["npm run dev", false],
+    ["python manage.py runserver", false],
+    ["bin/rails server", false],
+    ["php artisan serve", false],
+    ["npm run dev:test", true],
+    ["vite build", true],
+    ["vite --help", true],
+    ["pnpm web --port 4173 && npm test", true],
+    ["npm test --port 4173", true],
+    ["echo pnpm web --port 4173", true],
+  ] as const)("keeps %s controllable after the turn, shows activity: %s", (input, holds) => {
+    const tasks = derivePendingBackgroundWork({
+      latestRun: { id: "run-1" as never, ordinal: 1, status: "completed" },
+      providerThreads: [],
+      turnItems: [
+        {
+          id: "web",
+          type: "command_execution",
+          completionWake: "always",
+          status: "running",
+          title: null,
+          input,
+        },
+      ],
+    });
+    expect(tasks).toMatchObject([{ taskId: "web", kind: "command", description: input }]);
+    expect(backgroundWorkHoldsCompletion(tasks)).toBe(true);
+    expect(backgroundWorkShowsActivity(tasks)).toBe(holds);
+    expect(backgroundWorkShowsActivity([...tasks, { kind: "command", awaited: true }])).toBe(true);
   });
 
   it("keeps wake-on-completion commands awaited only while running", () => {

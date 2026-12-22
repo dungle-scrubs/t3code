@@ -10,6 +10,7 @@ import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import { presentPendingBackgroundWork } from "@t3tools/client-runtime/state/thread-execution";
 import { resolveThreadWaitStatus } from "@t3tools/client-runtime/state/thread-wait-status";
 import {
+  isBackgroundServer,
   isPullRequestWatchTask,
   pullRequestWatchTaskId,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -27,6 +28,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { useNowAfter } from "~/hooks/useDeadline";
 import { useThreadActions } from "~/hooks/useThreadActions";
 import { useEnvironmentScopeDenied } from "~/state/session";
+import { Tooltip, TooltipTrigger, TooltipPopup } from "../ui/tooltip";
 import { InlineButton } from "../ui/button";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { useNowMinute } from "~/hooks/useNowMinute";
@@ -37,6 +39,7 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useAssistantMessageText } from "~/state/entities";
 import { serverEnvironment } from "~/state/server";
 import { formatUpcomingTimestamp, formatElapsedDurationLabel } from "~/timestampFormat";
+import { useThreadDiscoveredPorts } from "../../portDiscoveryState";
 import { ThreadNowLine } from "./ThreadNow";
 
 interface ActivityProps {
@@ -260,12 +263,46 @@ function describeActivity(
   };
 }
 
-export function WorkingActivity(props: ActivityProps) {
+export function WorkingActivity({
+  onWorkingShelf,
+  ...props
+}: ActivityProps & { readonly onWorkingShelf: boolean }) {
+  const servers = useThreadDiscoveredPorts({
+    environmentId: props.thread.environmentId,
+    threadId: props.thread.id,
+  });
+  if (!onWorkingShelf && !servers.length) return null;
+  const first = servers[0];
+  return (
+    <div className="flex items-center gap-2 bg-background pt-1">
+      {onWorkingShelf ? <ActivitySummary {...props} /> : null}
+      {first ? (
+        <Tooltip>
+          <TooltipTrigger
+            render={<span data-testid="composer-server-port" />}
+            className="ms-auto shrink-0 text-xs text-muted-foreground tabular-nums"
+          >
+            localhost:{first.port}
+            {servers.length > 1 ? ` +${servers.length - 1}` : null}
+          </TooltipTrigger>
+          <TooltipPopup>
+            {servers.map((s) => (
+              <div key={s.url}>{s.url}</div>
+            ))}
+          </TooltipPopup>
+        </Tooltip>
+      ) : null}
+    </div>
+  );
+}
+
+function ActivitySummary(props: ActivityProps) {
   const m = useMessages();
   const locale = useLocale();
   const minute = useNowMinute();
   const format = useClientSettings((settings) => settings.timestampFormat);
-  const details = describeActivity(props, Date.parse(`${minute}:00.000Z`), m, format);
+  const tasks = props.tasks.filter((task) => !isBackgroundServer(task));
+  const details = describeActivity({ ...props, tasks }, Date.parse(`${minute}:00.000Z`), m, format);
   const evidence = details?.evidence;
   const { thread, items } = props;
   const lastUpdate = items
@@ -292,15 +329,13 @@ export function WorkingActivity(props: ActivityProps) {
       : null,
   );
   if (!details) return null;
-  const { title, icon } = details;
-  const text = summary ?? title;
   return (
-    <div data-working-activity="" className="bg-background pt-1">
+    <div data-working-activity="" className="min-w-0 flex-1">
       <ThreadNowLine
         item={{
           id: "working-activity",
-          icon,
-          title: text,
+          icon: details.icon,
+          title: summary ?? details.title,
           actions: "actions" in details ? details.actions : null,
         }}
       />

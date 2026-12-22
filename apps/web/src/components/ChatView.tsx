@@ -4560,8 +4560,9 @@ export default function ChatView(props: ChatViewProps) {
                           : undefined
                       }
                     >
-                      {onWorkingShelf && serverThread && !backgroundThread ? (
+                      {serverThread && !backgroundThread ? (
                         <WorkingActivity
+                          onWorkingShelf={onWorkingShelf}
                           key={routeThreadKey}
                           thread={serverThread}
                           items={serverVisibleTurnItems}

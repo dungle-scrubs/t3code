@@ -474,6 +474,17 @@ describe("unseen completion with background work", () => {
       pill: "Completed",
     },
     {
+      roster: "dev server with a completion wake",
+      task: {
+        kind: "command",
+        awaited: true,
+        description: "/bin/zsh -lc 'pnpm web --port 4173 --db sample.sqlite'",
+      },
+      status: "ready",
+      receded: false,
+      pill: "Completed",
+    },
+    {
       roster: "awaited command",
       task: { kind: "command", awaited: true },
       status: "waiting",
