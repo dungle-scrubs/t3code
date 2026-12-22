@@ -17,6 +17,7 @@ import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import {
   ProviderDriverKind,
   roomName,
+  availableRoomAliases,
   roomReactionTarget,
   sameRoomRoute,
   roomRoute,
@@ -157,7 +158,7 @@ function SpeakerIcon({
       ? "text-discussion-sky"
       : seat === "D"
         ? "text-discussion-rose"
-        : seat === "A" || (d && sameRoomRoute(d.primary, route))
+        : seat === "A" || (!seat && d && sameRoomRoute(d.primary, route))
           ? "text-discussion-mint"
           : "text-discussion-peach";
   return (
@@ -243,6 +244,7 @@ export function DiscussionPicker(props: PickerProps) {
   const [adding, setAdding] = useState(false);
   if (!d) return null;
   const guest = activeGuest(d.room);
+  const lead = d.room?.seats[0] ?? d.primary;
   const guests = guest ? (d.room?.seats.slice(1) ?? []) : [];
   const favorites = props.settings.favoriteDiscussionGroups ?? [];
   const saved = favorites.some((f) => groupKey(f) === groupKey(guests));
@@ -262,7 +264,7 @@ export function DiscussionPicker(props: PickerProps) {
           >
             <span className="inline-flex items-center -space-x-1.5 *:bg-background *:ring-2 *:ring-background *:rounded-full">
               <span className="inline-flex">
-                <SpeakerIcon route={d.primary} providers={d.providers} />
+                <SpeakerIcon route={lead} providers={d.providers} />
               </span>
               {guests.map((s) => (
                 <span key={s.alias} className="relative inline-flex">
@@ -295,8 +297,8 @@ export function DiscussionPicker(props: PickerProps) {
               </div>
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 flex-col">
-                  <ParticipantName route={d.primary} />
-                  <Speaker route={d.primary} providers={d.providers} />
+                  <ParticipantName route={lead} />
+                  <Speaker route={lead} providers={d.providers} />
                 </div>
                 <span className="shrink-0 text-xs text-muted-foreground">{gt`Thread model`}</span>
               </div>
@@ -663,9 +665,7 @@ function InvitePicker({
                     route={route}
                     providers={d.providers}
                     alias={
-                      route === pending
-                        ? ["B", "C", "D"].find((alias) => !present.some((s) => s.alias === alias))
-                        : undefined
+                      route === pending ? availableRoomAliases(d.room?.seats ?? [])[0] : undefined
                     }
                   />
                   <span className="truncate text-xs text-muted-foreground">
@@ -719,11 +719,8 @@ export function DiscussionAuthor({
   const inline = d?.room?.inline;
   const primary =
     inline?.replies.find((r) => r.anchor === id)?.primary ??
-    (inline?.anchor === id
-      ? d?.room?.seats[0]
-      : activeGuest(d?.room ?? null)
-        ? runs?.find((run) => run.id === runId)?.modelSelection
-        : null);
+    (activeGuest(d?.room ?? null) ? runs?.find((run) => run.id === runId)?.modelSelection : null) ??
+    (inline?.anchor === id ? d?.room?.seats[0] : null);
   return d && primary ? <MessageSpeaker route={primary} providers={d.providers} /> : null;
 }
 function ReactionStrip({

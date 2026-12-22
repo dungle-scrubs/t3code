@@ -192,6 +192,107 @@ const layer = Layer.mergeAll(
   NodeCrypto.layerSecureRandom,
   Executor.layer,
 );
+it.layer(layer)("Thread model handoff", (test) => {
+  test.effect("swaps the lead and guest without changing names or replaying the last answer", () =>
+    Effect.gen(function* () {
+      yield* seed;
+      yield* beforeInvite;
+      const calls: RoomProviderInput[] = [];
+      const rooms = yield* fixture((input) => {
+        calls.push(input);
+        return Effect.succeed('{"action":"HUMAN","text":"Which time?"}');
+      }, "ok");
+      const sql = yield* SqlClient.SqlClient;
+      const other = { instanceId: "third", model: "other" };
+      yield* rooms.command({
+        threadId,
+        version: 0,
+        consent: "ok",
+        action: {
+          type: "joinThread",
+          primary: primarySeat,
+          guest: guestSeat,
+          additionalGuests: [other],
+          anchor: "old-a",
+        },
+      });
+      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json=${JSON.stringify({ modelSelection: guestSeat })} WHERE thread_id=${threadId}`;
+      yield* rooms.interruptForRun(threadId, 1);
+      const switched = yield* waitFor(rooms, "human");
+      assert.deepEqual(switched.seats, [
+        { ...guestSeat, alias: "B" },
+        { ...primarySeat, alias: "A" },
+        { ...other, alias: "C" },
+      ]);
+      assert.strictEqual(calls.length, 0);
+      assert.include(
+        yield* previousDiscussion(sql, threadId, 1, guestSeat),
+        "Your name here is Sam. Others: @Alex, @Riley",
+      );
+      yield* seedExchange({ question: "@Alex your take?", answer: "Over to you." });
+      yield* sql`UPDATE orchestration_v2_projection_runs SET provider_instance_id=${guestSeat.instanceId},payload_json=json_set(payload_json,'$.modelSelection.model',${guestSeat.model}) WHERE run_id='run'`;
+      yield* settled("run");
+      const done = yield* waitForRoom(
+        rooms,
+        (r) => r?.inline.anchor === "answer" && r.phase !== "answer",
+      );
+      assert.strictEqual(calls[0]?.model, primarySeat.model);
+      assert.include(calls[0]?.prompt ?? "", '["Sam","Over to you."]');
+      assert.strictEqual(done.inline.replies[0]?.alias, "A");
+      assert.include((yield* rooms.takeFollowup).command.text, "You are Sam");
+    }),
+  );
+});
+
+it.layer(layer)("Recover a switched room", (test) => {
+  test.effect("keeps guests and history across restart and a full room switch", () =>
+    Effect.gen(function* () {
+      yield* seed;
+      yield* beforeInvite;
+      const first = yield* fixture(
+        () => Effect.succeed('{"action":"HUMAN","text":"Which time?"}'),
+        "ok",
+      );
+      const sql = yield* SqlClient.SqlClient;
+      const other = { instanceId: "third", model: "other" };
+      yield* first.command({
+        threadId,
+        version: 0,
+        consent: "ok",
+        action: {
+          type: "joinThread",
+          primary: primarySeat,
+          guest: guestSeat,
+          additionalGuests: [other],
+          anchor: "old-a",
+        },
+      });
+      yield* seedExchange({ question: "Plan the rollout", answer: "Friday." });
+      yield* settled("run");
+      const before = yield* waitForRoom(first, (r) => r?.inline.replies.length === 1);
+      const newLead = { instanceId: "fourth", model: "next" };
+      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json=${JSON.stringify({ modelSelection: newLead })} WHERE thread_id=${threadId}`;
+      const restarted = yield* fixture(() => Effect.die("No replay"), "ok");
+      const restored = yield* waitFor(restarted, "human");
+      assert.deepEqual(restored.seats, [
+        { ...newLead, alias: "D" },
+        ...before.seats.slice(1),
+        { ...primarySeat, alias: "A" },
+      ]);
+      assert.deepEqual(restored.inline.replies, before.inline.replies);
+      assert.deepEqual(restored.brief, before.brief);
+      assert.include(yield* previousDiscussion(sql, threadId, 2, newLead), "Which time?");
+      const replacement = { instanceId: "fifth", model: "last" };
+      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json=${JSON.stringify({ modelSelection: replacement })} WHERE thread_id=${threadId}`;
+      yield* restarted.interruptForRun(threadId, 2);
+      const full = yield* waitFor(restarted, "human");
+      assert.deepEqual(full.seats, [{ ...replacement, alias: "E" }, ...restored.seats.slice(1)]);
+      yield* restarted.interruptForRun(threadId, 2);
+      assert.strictEqual((yield* waitFor(restarted, "human")).version, full.version);
+    }),
+  );
+});
+
 it.layer(layer)("Reinvite after restart", (test) => {
   test.effect(
     "confirms all guests after a group follow-up even if readiness recovers during the click",
@@ -249,7 +350,13 @@ it.layer(layer)("Reinvite after restart", (test) => {
   );
 });
 
-for (const scenario of ["clarification", "choice", "agreement", "verification"] as const) {
+for (const scenario of [
+  "clarification",
+  "choice",
+  "agreement",
+  "handoff",
+  "verification",
+] as const) {
   it.layer(layer)("Group handback " + scenario, (test) => {
     test.effect("hands back once and expires when the thread advances", () =>
       Effect.gen(function* () {
@@ -263,7 +370,7 @@ for (const scenario of ["clarification", "choice", "agreement", "verification"] 
           const action =
             scenario === "choice"
               ? "HUMAN"
-              : scenario === "agreement"
+              : scenario === "agreement" || scenario === "handoff"
                 ? "AGREE"
                 : scenario === "verification"
                   ? calls === 1
@@ -311,20 +418,37 @@ for (const scenario of ["clarification", "choice", "agreement", "verification"] 
         assert.include(yield* previousDiscussion(sql, threadId, 3, primarySeat), "Evidence 1");
         assert.isFalse(yield* job.current);
         yield* settled("next");
+        if (scenario === "handoff") {
+          yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json=${JSON.stringify({ modelSelection: guestSeat })} WHERE thread_id=${threadId}`;
+          yield* rooms.interruptForRun(threadId, 3);
+          assert.include(yield* previousDiscussion(sql, threadId, 3, guestSeat), "Evidence 1");
+        }
         yield* seedExchange({
           run: "third",
           ordinal: 3,
           questionId: "new",
           answerId: "third-a",
-          question: scenario === "agreement" ? "@sam do you agree?" : "@Alex continue",
-          answer: scenario === "agreement" ? "@Sam, over to you." : "Done.",
+          question:
+            scenario === "handoff"
+              ? "@Alex do you agree?"
+              : scenario === "agreement"
+                ? "@sam do you agree?"
+                : "@Alex continue",
+          answer:
+            scenario === "handoff"
+              ? "@Alex over to you."
+              : scenario === "agreement"
+                ? "@Sam, over to you."
+                : "Done.",
         });
+        if (scenario === "handoff")
+          yield* sql`UPDATE orchestration_v2_projection_runs SET provider_instance_id=${guestSeat.instanceId},payload_json=json_set(payload_json,'$.modelSelection.model',${guestSeat.model}) WHERE run_id='third'`;
         yield* settled("third");
         const after = yield* waitForRoom(
           rooms,
           (r) => r?.inline.run === "third" && r.phase !== "answer",
         );
-        if (scenario === "agreement") {
+        if (scenario === "agreement" || scenario === "handoff") {
           const prompt = prompts.at(-1)!;
           assert.include(prompt, "Start with cancellation tests.");
           assert.include(prompt, "Evidence 1");

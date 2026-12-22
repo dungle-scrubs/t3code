@@ -8,8 +8,12 @@ const names = new Map([
   ["B", "Sam"],
   ["C", "Riley"],
   ["D", "Jordan"],
+  ["E", "Taylor"],
 ]);
 export const roomName = (alias: string) => names.get(alias) ?? alias;
+
+export const availableRoomAliases = (seats: readonly { alias: string }[]) =>
+  [...names.keys()].filter((alias) => !seats.some((s) => s.alias === alias));
 
 const Short = TrimmedNonEmptyString.check(Schema.isMaxLength(160));
 const Text = TrimmedNonEmptyString.check(Schema.isMaxLength(12000));

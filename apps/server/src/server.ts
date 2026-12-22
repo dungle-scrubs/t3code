@@ -805,6 +805,16 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.effectDiscard(
     Effect.gen(function* () {
       const rooms = yield* ConversationRooms.ConversationRooms;
+      const orchestrator = yield* OrchestratorV2;
+      yield* orchestrator.streamReactorEvents("lifecycle").pipe(
+        Stream.runForEach((event) =>
+          event.type === "thread.provider-switched" ||
+          event.type === "thread.model-selection-updated"
+            ? rooms.syncThreadModel(event.threadId)
+            : Effect.void,
+        ),
+        Effect.forkScoped,
+      );
       const threads = yield* ThreadManagementService;
       yield* Effect.forever(
         Effect.gen(function* () {

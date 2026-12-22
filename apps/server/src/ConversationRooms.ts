@@ -18,6 +18,7 @@ import {
   sameRoomRoute,
   roomRoute,
   roomName,
+  availableRoomAliases,
   roomReactionTarget,
   isProviderAvailable,
   isProviderTextGenerationCapable,
@@ -26,7 +27,7 @@ import {
   resolveProjectProviderInstanceEnabled,
   RoomError,
   type ServerSettings,
-  type RoomRoute,
+  RoomRoute,
   type RoomCommand,
   type RoomSnapshot,
   ThreadId,
@@ -63,6 +64,7 @@ export class ConversationRooms extends Context.Service<
   {
     readonly takeFollowup: Effect.Effect<PendingFollowup>;
     readonly subscribe: (id: ThreadId | null) => Stream.Stream<RoomSnapshot, RoomError>;
+    readonly syncThreadModel: (id: ThreadId) => Effect.Effect<void>;
     readonly interruptForRun: (id: ThreadId, ordinal: number) => Effect.Effect<void>;
     readonly command: (command: RoomCommand) => Effect.Effect<void, RoomError>;
   }
@@ -84,6 +86,9 @@ const StoredRoom = Schema.Struct({
   ...ConversationRoom.fields,
   snapshots: Schema.optionalKey(RoomSources),
   pinned: Schema.optionalKey(Schema.Array(Schema.Literals(["progress", "questions"]))),
+  priorLead: Schema.optionalKey(
+    Schema.Struct({ ...RoomRoute.fields, alias: Schema.String, key: Schema.String }),
+  ),
   lastHumanSend: Schema.optionalKey(Schema.Int),
   heldLabels: Schema.optionalKey(Schema.Array(Schema.String)),
   consent: Schema.optionalKey(Schema.String),
@@ -519,6 +524,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             snapshots: _snapshots,
             pinned: _pinned,
             lastHumanSend: _lastSend,
+            priorLead: _priorLead,
             heldLabels: _,
             consent: _revision,
             invitationAccounts: _accounts,
@@ -563,6 +569,75 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
     yield* PubSub.publish(changes, id);
     return { ...r, version };
   });
+  // Read the committed selection under the thread lock. Picker drafts and stale events
+  // cannot decide who receives the next exchange.
+  const syncThreadModel = Effect.fn("Rooms.syncThreadModel")(function* (id: ThreadId) {
+    yield* executor
+      .withLock(
+        id,
+        Effect.gen(function* () {
+          const room = yield* read(id);
+          const old = room?.seats[0];
+          if (!room || !old || room.phase === "ended" || !(yield* enabled)) return;
+          const [lead] = yield* sql<{ instanceId: string | null; model: string | null }>`
+        SELECT json_extract(payload_json,'$.modelSelection.instanceId') AS instanceId,
+          json_extract(payload_json,'$.modelSelection.model') AS model
+        FROM orchestration_v2_projection_threads
+        WHERE thread_id=${id} AND archived_at IS NULL AND deleted_at IS NULL`.pipe(
+            Effect.mapError(failure),
+          );
+          if (!lead?.instanceId || !lead.model) return;
+          const route = { instanceId: lead.instanceId, model: lead.model };
+          if (sameRoomRoute(old, route)) return;
+          const promoted = room.seats.find((s) => sameRoomRoute(s, route));
+          const guests = room.seats.slice(1);
+          const accounts = { ...room.invitationAccounts };
+          let primary = promoted;
+          if (primary) {
+            guests[guests.indexOf(primary)] = old;
+          } else {
+            const [alias] = availableRoomAliases(room.seats);
+            if (!alias) return;
+            primary = { ...route, alias };
+            if (guests.length < 3) guests.push(old);
+            else delete accounts[old.alias];
+            delete accounts[alias];
+            if (invitationAccounts) {
+              const identity = (yield* invitationAccounts([primary]))[alias];
+              if (identity) accounts[alias] = identity;
+            }
+          }
+          yield* FiberMap.remove(workers, id);
+          yield* save(id, {
+            ...room,
+            priorLead: room.priorLead ?? { ...old, key: roomFollowupKey(id, room) },
+            seats: [primary, ...guests],
+            ...(invitationAccounts ? { invitationAccounts: accounts } : {}),
+            phase: "human",
+            reason: "",
+            next: guests[0]?.alias ?? "",
+            inline: { ...room.inline, next: "guest" },
+          });
+        }),
+      )
+      .pipe(
+        Effect.catch(() =>
+          Effect.logWarning("Could not update the group after a thread model switch", {
+            threadId: id,
+          }),
+        ),
+      );
+  });
+  const staleRooms = yield* sql<{ thread_id: string }>`
+    SELECT c.thread_id FROM conversation_rooms c
+    JOIN orchestration_v2_projection_threads t ON c.thread_id=t.thread_id
+    WHERE json_extract(c.state,'$.phase') <> 'ended'
+      AND t.archived_at IS NULL AND t.deleted_at IS NULL
+      AND (json_extract(c.state,'$.seats[0].instanceId') <> json_extract(t.payload_json,'$.modelSelection.instanceId')
+        OR json_extract(c.state,'$.seats[0].model') <> json_extract(t.payload_json,'$.modelSelection.model'))`.pipe(
+    Effect.orDie,
+  );
+  for (const row of staleRooms) yield* syncThreadModel(ThreadId.make(row.thread_id));
   const pauseWorker = Effect.fn("Rooms.pauseWorker")(function* (
     id: ThreadId,
     beforeOrdinal?: number,
@@ -1067,8 +1142,9 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           return yield* error("Choose up to three different guests.");
         if (more && (current?.phase !== "paused" || current.inline.anchor !== anchor))
           return yield* error("Send a new message to continue.");
-        const aliases = ["B", "C", "D"].filter((alias) => !present.some((s) => s.alias === alias));
-        const names = ["A", ...present.map((s) => s.alias), ...aliases];
+        const leadAlias = existing?.seats[0]?.alias ?? "A";
+        const aliases = availableRoomAliases([{ alias: leadAlias }, ...present]);
+        const names = [leadAlias, ...present.map((s) => s.alias), ...aliases];
         const state = {
           seats: [primary, ...guests].map((route, index) => ({
             ...roomRoute(route),
@@ -1087,7 +1163,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
         const addressed =
           action.type === "respond" ? addressedSeats(exchange?.question ?? "", state.seats) : [];
         let order = addressed.length
-          ? addressed.filter((seat) => seat.alias !== "A")
+          ? addressed.filter((seat) => seat.alias !== leadAlias)
           : [...participants.slice(offset), ...participants.slice(0, offset)];
 
         const inline = {
@@ -1125,10 +1201,10 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
               : more && current
                 ? current.messages
                 : exchange.question === null
-                  ? [{ author: "A", text: exchange.answer, lead: true }]
+                  ? [{ author: leadAlias, text: exchange.answer, lead: true }]
                   : [
                       { author: "Human", text: exchange.question, lead: false },
-                      { author: "A", text: exchange.answer, lead: true },
+                      { author: leadAlias, text: exchange.answer, lead: true },
                     ],
         };
         if (
@@ -1147,13 +1223,13 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
         const guestLabels = maskSet(next, allowed.labels);
         const cycle = addressed.length
           ? []
-          : state.seats.filter((s) => s.alias !== "A" || allowed.primaryCanReply);
+          : state.seats.filter((s) => s.alias !== leadAlias || allowed.primaryCanReply);
         const last = next.messages.at(-1)?.author;
         const lastReply = roomReactionTarget(next);
         const lastRoute =
           lastReply === null ? primary : inline.replies.find((r) => r.id === lastReply)?.speaker;
         if (cycle.length && allowed.primaryCanReply && state.seats[0]) {
-          if (more && (current?.next === "A" || participants.length === 1))
+          if (more && (current?.next === leadAlias || participants.length === 1))
             order.unshift(state.seats[0]);
           else order.push(state.seats[0]);
         }
@@ -1178,7 +1254,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           ...(next.snapshots ? { sources: next.snapshots.map((f) => f.name) } : {}),
           heldLabels: allowed.labels,
           next: order[0]?.alias ?? "",
-          inline: { ...inline, next: order[0]?.alias === "A" ? "primary" : "guest" },
+          inline: { ...inline, next: order[0]?.alias === leadAlias ? "primary" : "guest" },
         };
         if (!order.length) {
           yield* save(id, stop(checked, "", existing?.phase === "human" ? "human" : "paused"));
@@ -1193,12 +1269,17 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             gap === 2
               ? yield* latestExchange(sql, id, {
                   ordinal: ordinal - 1,
-                  key: roomFollowupKey(id, existing),
+                  key: existing.priorLead?.key ?? roomFollowupKey(id, existing),
                 }).pipe(Effect.orElseSucceed(() => null))
               : null;
-          if (gap === 1 || (followup && sameRoomRoute(primary, followup))) {
+          if (gap === 1 || (followup && sameRoomRoute(existing.priorLead ?? primary, followup))) {
             const previous = [...existing.messages];
-            if (followup) previous.push({ author: "A", lead: true, text: followup.answer });
+            if (followup)
+              previous.push({
+                author: existing.priorLead?.alias ?? leadAlias,
+                lead: true,
+                text: followup.answer,
+              });
             let remaining = 6000;
             for (const message of previous.reverse()) {
               if (remaining < 100) break;
@@ -1248,7 +1329,11 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
     takeFollowup: Queue.take(followups),
     command,
     subscribe,
-    interruptForRun: pauseWorker,
+    syncThreadModel,
+    interruptForRun: Effect.fn("Rooms.interruptForRun")(function* (id, ordinal) {
+      yield* pauseWorker(id, ordinal);
+      yield* syncThreadModel(id);
+    }),
   });
 });
 export const layer = Layer.effect(ConversationRooms, Effect.flatMap(makeRuntime, makeRooms)).pipe(

@@ -253,13 +253,16 @@ it.each([390, 1440, 1920])(
         ...extras.map((route, i) => ({ ...seat, ...route, alias: i ? "D" : "C" })),
       ],
     };
+    const switched = { ...trio, seats: [seat, ...trio.seats.filter((s) => s !== seat)] };
     const updateFavorites = vi.fn();
     function Header({
       joined,
+      promoted,
       expired = false,
       full,
       favorite,
     }: {
+      promoted?: boolean;
       joined?: boolean;
       expired?: boolean;
       full?: boolean;
@@ -270,7 +273,7 @@ it.each([390, 1440, 1920])(
         <ThreadDiscussion
           value={{
             updateFavorites,
-            room: full ? trio : joined ? room : null,
+            room: promoted ? switched : full ? trio : joined ? room : null,
             needsConfirmation: expired,
             editing: false,
             busy: false,
@@ -428,6 +431,12 @@ it.each([390, 1440, 1920])(
     ).toBe(4);
     await save.click();
     expect(updateFavorites).toHaveBeenCalledExactlyOnceWith([[guest, ...extras]]);
+    // A roster update can reach the client before the thread projection.
+    await screen.rerender(<Header promoted />);
+    const leadRow = page.getByText("Thread model", { exact: true }).element().parentElement;
+    expect(leadRow?.textContent).toContain("Sam");
+    expect(leadRow?.textContent).toContain("GLM");
+    await expect.element(page.getByRole("button", { name: /Remove Astra/ })).toBeVisible();
     await page.getByRole("button", { name: /Remove MiniMax/ }).click();
     expect(act).toHaveBeenLastCalledWith({ type: "leaveThread", guest: extras[0] });
     await screen.rerender(<Header favorite />);
