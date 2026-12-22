@@ -130,7 +130,11 @@ it("leaves the composer mounted, yields on typing and keeps the exchange after r
       value={{
         updateFavorites: vi.fn(),
         mention,
-        room: { ...room, phase },
+        room: {
+          ...room,
+          phase,
+          inline: phase === "human" ? { ...room.inline, replies: [] } : room.inline,
+        },
         editing,
         busy: false,
         primary,
@@ -151,7 +155,10 @@ it("leaves the composer mounted, yields on typing and keeps the exchange after r
       <DiscussionPicker environmentId={null} entries={[]} settings={DEFAULT_UNIFIED_SETTINGS} />
     </ThreadDiscussion>
   );
-  await using screen = await render(ui("paused"));
+  await using screen = await render(ui("human"));
+  await expect.element(screen.getByText("Guests will join on your next message.")).toBeVisible();
+  expect(screen.getByText("Let them keep talking").elements()).toHaveLength(0);
+  await screen.rerender(ui("paused"));
   await expect.element(screen.getByText("Keep existing bookings?")).toBeVisible();
   const group = screen.getByRole("button", { name: /Group.*GLM/i });
   await expect.element(group).toBeVisible();

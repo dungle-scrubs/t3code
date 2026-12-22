@@ -590,7 +590,7 @@ function InvitePicker({
             ) : null}
             {savedGroups}
             {d.problem ? <p role="alert">{d.problem}</p> : null}
-            {gt`Guests receive this exchange and future text from any device, even when this thread is closed. No files or tools. Up to six calls per discussion, including passes.`}
+            {gt`Guests start with your next message. They receive text from any device, even when this thread is closed. No files or tools. Up to six calls per discussion, including passes.`}
           </div>
         }
         onInstanceModelChange={(instanceId, model) => {
@@ -631,7 +631,7 @@ function InvitePicker({
               <AlertDialogTitle>
                 <span className="text-balance">{gt`Resume the group and add ${{ model: speakerName(pending, d.providers) }}?`}</span>
               </AlertDialogTitle>
-              <AlertDialogDescription>{gt`Confirm the guest accounts. Share this exchange and future messages from all devices, even when this thread is closed? They can’t use tools or open files.`}</AlertDialogDescription>
+              <AlertDialogDescription>{gt`Confirm the guest accounts. Share future messages from all devices, even when this thread is closed? They can’t use tools or open files.`}</AlertDialogDescription>
             </AlertDialogHeader>
             <div className="flex flex-col gap-2 px-6 pb-4 text-sm">
               {[...present, pending].map((route) => (
@@ -830,11 +830,7 @@ export function DiscussionReplies({ id }: { id: string }) {
           {room.seats.slice(1).map((s) => (
             <Speaker key={s.alias} route={s} providers={d.providers} />
           ))}
-          <span>
-            {room.inline.anchor === id
-              ? gt`Confirm the guest accounts to share future messages.`
-              : gt`Confirm the guest accounts to share the latest exchange and future messages.`}
-          </span>
+          <span>{gt`Confirm the guest accounts to share future messages.`}</span>
           <Button
             size="compact"
             variant="outline"
@@ -880,7 +876,9 @@ export function DiscussionReplies({ id }: { id: string }) {
             <span>
               {d.problem ||
                 (room.reason === "Agreed" ? gt`Discussion concluded` : room.reason) ||
-                gt`Your turn`}
+                (room.phase === "human" && room.messages.length === 0
+                  ? gt`Guests will join on your next message.`
+                  : gt`Your turn`)}
             </span>
           )}
           {running ? (

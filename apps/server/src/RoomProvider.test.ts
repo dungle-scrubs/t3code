@@ -175,7 +175,7 @@ it.effect(
       const sql = yield* SqlClient.SqlClient;
       yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,updated_at,payload_json) VALUES ('group','project','discussion','codex','full-access','default','2026','2026','{"modelSelection":{"instanceId":"private-4","model":"grok"}}')`;
       yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,provider_instance_id,status,requested_at,payload_json)
-      VALUES ('run','group',1,'private-4','private-4','completed','2026','{"userMessageId":"question","modelSelection":{"model":"grok"}}')`;
+      VALUES ('run','group',0,'private-4','private-4','completed','2026','{"userMessageId":"question","modelSelection":{"model":"grok"}}')`;
       yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json) VALUES
       ('question','group','run','user',0,'2026','2026','{"createdBy":"user","creationSource":"web","text":"Can I take Friday off?","attachments":[]}'),
       ('answer','group','run','assistant',0,'2026','2026','{"text":"Use a calendar.","attachments":[]}')`;
@@ -207,6 +207,24 @@ it.effect(
           additionalGuests: [{ instanceId: "private-2", model: "opus" }],
         },
       });
+      const advance = Effect.fn("advance")(function* (ordinal: number) {
+        yield* sql`UPDATE orchestration_v2_projection_runs SET ordinal=${ordinal} WHERE run_id='run'`;
+        const hub = yield* Milestones.MilestoneHub;
+        yield* hub.publish({
+          id: MilestoneId.make(`web-complete-${ordinal}`),
+          type: "thread.run_settled",
+          threadId,
+          runId: RunId.make("run"),
+          projectId: null,
+          parentThreadId: null,
+          isSubagentChild: false,
+          actor: { type: "agent" },
+          occurredAt: "2026-12-20T00:00:00.000Z",
+          outcome: "completed",
+        });
+      });
+      assert.isEmpty(used);
+      yield* advance(1);
       const result = yield* rooms.subscribe(threadId).pipe(
         Stream.filter((s) => s.room?.phase === "paused"),
         Stream.runHead,
@@ -241,24 +259,11 @@ it.effect(
         profiles.set("private-3", "other-profile");
         assert.strictEqual((yield* snapshotAfterRestart).paused, false);
         assert.strictEqual(used.length, 3);
-        yield* sql`UPDATE orchestration_v2_projection_runs SET ordinal=2 WHERE run_id='run'`;
         yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json) VALUES
          ('next','group','run','assistant',0,'2026','2026','{"text":"Block Friday.","attachments":[]}')`;
         yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
          VALUES ('next','group','run',2,'assistant_message','completed','2026','{"messageId":"next"}')`;
-        const hub = yield* Milestones.MilestoneHub;
-        yield* hub.publish({
-          id: MilestoneId.make("web-complete"),
-          type: "thread.run_settled",
-          threadId,
-          runId: RunId.make("run"),
-          projectId: null,
-          parentThreadId: null,
-          isSubagentChild: false,
-          actor: { type: "agent" },
-          occurredAt: "2026-12-20T00:00:00.000Z",
-          outcome: "completed",
-        });
+        yield* advance(2);
         const done = yield* restarted.subscribe(threadId).pipe(
           Stream.filter((s) => s.room?.phase === "paused" && s.room.inline.anchor === "next"),
           Stream.runHead,
@@ -284,7 +289,7 @@ it.effect(
           }),
         );
         assert.strictEqual(used.length, 6);
-      }).pipe(Effect.provide(Layer.fresh(roomsLayer)));
+      }).pipe(Effect.provide(Layer.fresh(roomsLayer.pipe(Layer.provideMerge(Milestones.layer)))));
 
       profiles.clear();
       yield* sql`UPDATE conversation_rooms SET state=json_set(state,'$.phase','answer') WHERE thread_id=${threadId}`;
@@ -321,12 +326,14 @@ it.effect(
             },
           },
         });
+        assert.strictEqual(used.length, 6);
+        yield* advance(3);
         yield* recovered.subscribe(threadId).pipe(
           Stream.filter((s) => s.room?.phase === "paused"),
           Stream.runHead,
         );
         assert.deepEqual(used.slice(6), ["private-1", "private-5"]);
-      }).pipe(Effect.provide(Layer.fresh(roomsLayer)));
+      }).pipe(Effect.provide(Layer.fresh(roomsLayer.pipe(Layer.provideMerge(Milestones.layer)))));
     }).pipe(
       Effect.provide(
         roomsLayer.pipe(

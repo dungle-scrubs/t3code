@@ -122,11 +122,13 @@ const labelledAccess: RoomAccess = () =>
   });
 const fixture = (
   invoke: (input: RoomProviderInput) => Effect.Effect<string>,
-  consent?: string,
+  consent?: string | (() => string),
   access?: RoomAccess,
 ) =>
   makeRooms({
-    ...(consent ? { consent: Effect.succeed(consent) } : {}),
+    ...(consent
+      ? { consent: typeof consent === "string" ? Effect.succeed(consent) : Effect.sync(consent) }
+      : {}),
     access:
       access ?? (() => Effect.succeed({ simulated: false, primaryCanReply: true, labels: [] })),
     invoke: (input) => invoke(input).pipe(Effect.map((text) => ({ text }))),
@@ -160,6 +162,29 @@ const waitForRoom = (
       return x.value.room;
     }),
   );
+const beforeInvite = seedExchange({
+  run: "before",
+  ordinal: 0,
+  questionId: "old-q",
+  answerId: "old-a",
+  question: "Prior question",
+  answer: "Prior answer",
+});
+const settled = Effect.fn("settled")(function* (runId: string, tag = "done") {
+  const hub = yield* Milestones.MilestoneHub;
+  yield* hub.publish({
+    id: MilestoneId.make(`settled-${runId}-${tag}`),
+    type: "thread.run_settled" as const,
+    threadId,
+    runId: RunId.make(runId),
+    projectId: null,
+    parentThreadId: null,
+    isSubagentChild: false,
+    actor: { type: "agent" as const },
+    occurredAt: "2026-12-21T00:00:00.000Z",
+    outcome: "completed" as const,
+  });
+});
 const layer = Layer.mergeAll(
   ServerSettingsService.layerTest({ groupConversationsEnabled: true }),
   Milestones.layer,
@@ -173,7 +198,8 @@ it.layer(layer)("Discussion turns", (test) => {
     () =>
       Effect.gen(function* () {
         yield* seed;
-        yield* seedExchange({ question: "What now?", answer: "Start small." });
+        yield* beforeInvite;
+
         const calls: RoomProviderInput[] = [];
         const rooms = yield* fixture((input) => {
           calls.push(input);
@@ -184,8 +210,11 @@ it.layer(layer)("Discussion turns", (test) => {
           threadId,
           consent: "ok",
           version: 0,
-          action: { type: "joinThread", primary: primarySeat, guest: guestSeat, anchor: "answer" },
+          action: { type: "joinThread", primary: primarySeat, guest: guestSeat, anchor: "old-a" },
         });
+        yield* seedExchange({ question: "What now?", answer: "Start small." });
+        yield* settled("run");
+
         const first = yield* waitFor(rooms, "paused");
         assert.deepEqual(
           first.inline.replies.map((r) => r.alias),
@@ -219,7 +248,8 @@ it.layer(layer)("Participant mentions", (test) => {
   test.effect("a named reply moves the addressed guest ahead without another turn", () =>
     Effect.gen(function* () {
       yield* seed;
-      yield* seedExchange({ question: "When?", answer: "Friday." });
+      yield* beforeInvite;
+
       const calls: RoomProviderInput[] = [];
       const rooms = yield* fixture((input) => {
         calls.push(input);
@@ -236,21 +266,24 @@ it.layer(layer)("Participant mentions", (test) => {
         consent: "ok",
         action: {
           type: "joinThread",
-          anchor: "answer",
+          anchor: "old-a",
           primary: seat("openai-codex/gpt-6.3-astra"),
           guest: seat("one"),
           additionalGuests: [seat("two"), seat("three")],
         },
       });
-      const settled = yield* waitFor(rooms, "paused");
+      yield* seedExchange({ question: "When?", answer: "Friday." });
+      yield* settled("run");
+
+      const completed = yield* waitFor(rooms, "paused");
       assert.deepEqual(
-        settled.inline.reactions?.map((r) => [r.alias, r.replyId, r.action]),
+        completed.inline.reactions?.map((r) => [r.alias, r.replyId, r.action]),
         [
           ["B", null, "SPEAK"],
-          ["D", settled.inline.replies[0]!.id, "AGREE"],
-          ["A", settled.inline.replies[1]!.id, "AGREE"],
-          ["B", settled.inline.replies[2]!.id, "AGREE"],
-          ["C", settled.inline.replies[3]!.id, "AGREE"],
+          ["D", completed.inline.replies[0]!.id, "AGREE"],
+          ["A", completed.inline.replies[1]!.id, "AGREE"],
+          ["B", completed.inline.replies[2]!.id, "AGREE"],
+          ["C", completed.inline.replies[3]!.id, "AGREE"],
         ],
       );
       assert.deepEqual(
@@ -283,13 +316,7 @@ it.layer(layer)("Inline discussion", (test) => {
     Effect.gen(function* () {
       yield* seed;
       const sql = yield* SqlClient.SqlClient;
-      yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,provider_instance_id,status,requested_at,payload_json)
-      VALUES ('run','room',1,'private-primary','private-primary','completed','2026','{"userMessageId":"question","modelSelection":{"model":"openai-codex/gpt-6.3-astra"}}')`;
-      yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json) VALUES
-      ('question','room','run','user',0,'2026','2026','{"createdBy":"user","creationSource":"web","text":"Can I take Friday off?","attachments":[]}'),
-      ('answer','room','run','assistant',0,'2026','2026','{"text":"Codex suggests blocking Friday on your calendar.","attachments":[]}')`;
-      yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
-      VALUES ('item','room','run',1,'assistant_message','completed','2026','{"messageId":"answer"}')`;
+      yield* beforeInvite;
       const primary = { instanceId: "private-primary", model: "openai-codex/gpt-6.3-astra" };
       const guest = { instanceId: "private-guest", model: "zai/glm-5.3" };
       const second = { instanceId: "codex-work", model: "gpt-6.1-sol" };
@@ -327,7 +354,13 @@ it.layer(layer)("Inline discussion", (test) => {
           additionalGuests: [second, third],
         },
       };
-      yield* rooms.command(join);
+      yield* rooms.command({ ...join, action: { ...join.action, anchor: "old-a" } });
+      yield* seedExchange({
+        question: "Can I take Friday off?",
+        answer: "Codex suggests blocking Friday on your calendar.",
+      });
+      yield* settled("run");
+
       const paused = yield* waitFor(rooms, "paused");
       assert.deepEqual(
         calls.map((c) => c.model),
@@ -339,10 +372,22 @@ it.layer(layer)("Inline discussion", (test) => {
       assert.isTrue(
         calls.every((c) => !/private-|glm|codex|deepseek|minimax|claude|opus|gpt/i.test(c.prompt)),
       );
+      yield* rooms.command({
+        ...join,
+        version: paused.version,
+        action: { type: "continueDiscussion", anchor: "answer" },
+      });
+      const continued = yield* waitFor(rooms, "paused");
+      assert.strictEqual(continued.inline?.replies.length, 11);
+      assert.strictEqual(calls.length, 12);
+      assert.include(calls[6]!.prompt, "Idea 6");
+      assert.include(calls[7]!.prompt, "Idea 7");
+      assert.include(calls[7]!.prompt, "recommendation");
+      assert.include(calls[7]!.prompt, "@Sam");
       yield* Effect.flip(
         rooms.command({
           ...join,
-          version: paused.version,
+          version: continued.version,
           action: {
             ...join.action,
             additionalGuests: [],
@@ -352,7 +397,7 @@ it.layer(layer)("Inline discussion", (test) => {
       );
       yield* rooms.command({
         ...join,
-        version: paused.version,
+        version: continued.version,
         action: { type: "leaveThread", guest: second },
       });
       const smaller = yield* waitFor(rooms, "paused");
@@ -362,7 +407,7 @@ it.layer(layer)("Inline discussion", (test) => {
         smaller.seats.map((s) => s.model),
         [primary.model, guest.model, third.model],
       );
-      assert.deepEqual(smaller.inline?.replies, paused.inline?.replies);
+      assert.deepEqual(smaller.inline?.replies, continued.inline?.replies);
       yield* Effect.flip(
         rooms.command({
           ...join,
@@ -375,21 +420,9 @@ it.layer(layer)("Inline discussion", (test) => {
         version: smaller.version,
         action: { ...join.action, guest: second, additionalGuests: [] },
       });
-      const full = yield* waitFor(rooms, "paused");
+      const full = yield* waitFor(rooms, "human");
       assert.strictEqual(full.seats.length, 4);
-      assert.strictEqual(calls.length, 6);
-      yield* rooms.command({
-        ...join,
-        version: full.version,
-        action: { type: "continueDiscussion", anchor: "answer" },
-      });
-      const continued = yield* waitFor(rooms, "paused");
-      assert.strictEqual(continued.inline?.replies.length, 11);
       assert.strictEqual(calls.length, 12);
-      assert.include(calls[6]!.prompt, "Idea 6");
-      assert.include(calls[7]!.prompt, "Idea 7");
-      assert.include(calls[7]!.prompt, "recommendation");
-      assert.include(calls[7]!.prompt, "@Sam");
       yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,provider_instance_id,status,requested_at,payload_json)
       VALUES ('mobile-run','room',2,'private-primary','private-primary','completed','2026','{"userMessageId":"mobile-q","modelSelection":{"model":"openai-codex/gpt-6.3-astra"}}')`;
       yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json) VALUES
@@ -445,32 +478,30 @@ it.layer(layer)("Single guest", (test) => {
     Effect.gen(function* () {
       yield* seed;
       const sql = yield* SqlClient.SqlClient;
-      yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,provider_instance_id,status,requested_at,payload_json)
-      VALUES ('run','room',1,'private-primary','private-primary','completed','2026','{"userMessageId":"question","modelSelection":{"model":"openai-codex/gpt-6.3-astra"}}')`;
-      yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json) VALUES
-      ('question','room','run','user',0,'2026','2026','{"createdBy":"user","creationSource":"web","text":"Can I take Friday off?","attachments":[]}'),
-      ('answer','room','run','assistant',0,'2026','2026','{"text":"Codex suggests blocking Friday on your calendar.","attachments":[]}')`;
-      yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
-      VALUES ('item','room','run',1,'assistant_message','completed','2026','{"messageId":"answer"}')`;
+      yield* beforeInvite;
       const calls: RoomProviderInput[] = [];
       const started = yield* Deferred.make<void>();
       const pending = yield* Deferred.make<void>();
       const cancelled = yield* Deferred.make<void>();
-      const rooms = yield* fixture((input) => {
-        calls.push(input);
-        if (calls.length === 7)
-          return Effect.andThen(Deferred.succeed(pending, undefined), Effect.never).pipe(
-            Effect.onInterrupt(() => Deferred.succeed(cancelled, undefined)),
+      let revision = "ok";
+      const rooms = yield* fixture(
+        (input) => {
+          calls.push(input);
+          if (calls.length === 5)
+            return Effect.andThen(Deferred.succeed(pending, undefined), Effect.never).pipe(
+              Effect.onInterrupt(() => Deferred.succeed(cancelled, undefined)),
+            );
+          if (calls.length >= 4) return Effect.succeed('{"action":"PASS","text":""}');
+          if (calls.length === 3)
+            return Effect.andThen(Deferred.succeed(started, undefined), Effect.never);
+          return Effect.succeed(
+            calls.length === 1
+              ? '{"action":"SPEAK","text":"Keep existing bookings?"}'
+              : '{"action":"AGREE","text":"Yes, flag conflicts."}',
           );
-        if (calls.length >= 4) return Effect.succeed('{"action":"PASS","text":""}');
-        if (calls.length === 3)
-          return Effect.andThen(Deferred.succeed(started, undefined), Effect.never);
-        return Effect.succeed(
-          calls.length === 1
-            ? '{"action":"SPEAK","text":"Keep existing bookings?"}'
-            : '{"action":"AGREE","text":"Yes, flag conflicts."}',
-        );
-      });
+        },
+        () => revision,
+      );
       const primary = { instanceId: "private-primary", model: "openai-codex/gpt-6.3-astra" };
       const guest = { instanceId: "private-guest", model: "zai/glm-5.3" };
       const join = {
@@ -479,8 +510,14 @@ it.layer(layer)("Single guest", (test) => {
         consent: "ok",
         action: { type: "joinThread" as const, anchor: "answer", primary, guest },
       };
-      yield* rooms.command(join);
+      yield* rooms.command({ ...join, action: { ...join.action, anchor: "old-a" } });
       yield* Effect.flip(rooms.command(join));
+      yield* seedExchange({
+        question: "Can I take Friday off?",
+        answer: "Codex suggests blocking Friday on your calendar.",
+      });
+      yield* settled("run");
+
       const paused = yield* waitFor(rooms, "paused");
       assert.strictEqual(calls.length, 2);
       assert.deepEqual(
@@ -535,33 +572,36 @@ it.layer(layer)("Single guest", (test) => {
       VALUES ('followup-item','room','run',2,'assistant_message','completed','2026','{"messageId":"followup"}')`;
       const rejoin = { ...join, action: { ...join.action, anchor: "followup" } };
       yield* rooms.command({ ...rejoin, version: ended.version });
-      const silent = yield* waitFor(rooms, "paused");
+      const silent = yield* waitFor(rooms, "human");
       const context = yield* previousDiscussion(sql, threadId, 2, primary);
       assert.include(context, "Do not delegate");
       assert.notMatch(context, /private-|astra|glm|codex/i);
       yield* Effect.flip(rooms.command({ ...rejoin, version: silent.version, consent: "ok" }));
+      revision = "renewed";
       yield* rooms.command({ ...rejoin, version: silent.version, consent: "renewed" });
-      const renewed = yield* waitFor(rooms, "paused");
+      const renewed = yield* waitFor(rooms, "human");
       assert.deepEqual(renewed.inline?.replies, silent.inline?.replies);
-      assert.strictEqual(calls.length, 5);
+      assert.strictEqual(calls.length, 4);
       const second = { ...guest, model: "minimax/MiniMax-M4" };
+      revision = "next";
       const resume = { ...rejoin, version: renewed.version, consent: "next" };
       yield* Effect.flip(rooms.command({ ...resume, action: { ...rejoin.action, guest: second } }));
       yield* rooms.command({ ...resume, action: { ...rejoin.action, additionalGuests: [second] } });
-      const expanded = yield* waitFor(rooms, "paused");
+      const expanded = yield* waitFor(rooms, "human");
       assert.deepEqual(
         expanded.seats.map((s) => s.model),
         [primary.model, guest.model, second.model],
       );
-      assert.deepEqual(
-        calls.slice(5).map((c) => c.model),
-        [second.model],
-      );
-      yield* rooms.command({
-        ...resume,
-        version: expanded.version,
-        action: { type: "continueDiscussion", anchor: "followup" },
+      assert.strictEqual(calls.length, 4);
+      yield* seedExchange({
+        run: "new",
+        ordinal: 2,
+        questionId: "new-q",
+        answerId: "new-a",
+        question: "Next?",
+        answer: "Another idea.",
       });
+      yield* settled("new");
       yield* Deferred.await(pending);
       const settings = yield* ServerSettingsService;
       yield* settings.updateSettings({ groupConversationsEnabled: false });
@@ -574,7 +614,7 @@ it.layer(layer)("Single guest", (test) => {
       const restored = yield* waitFor(rooms, "paused");
       assert.deepEqual(restored.inline.replies, expanded.inline.replies);
       assert.deepEqual(restored.seats, expanded.seats);
-      assert.strictEqual(calls.length, 7);
+      assert.strictEqual(calls.length, 5);
     }),
   );
 });
@@ -582,10 +622,8 @@ it.layer(layer)("Anonymous guest input: names", (test) => {
   test.effect("keeps model names out of the question and the answer", () =>
     Effect.gen(function* () {
       yield* seed;
-      yield* seedExchange({
-        question: "Should I ask Astra about Friday, or wait for Sol?",
-        answer: "GPT-6.3 Astra says yes. Claude Opus 5.5 disagrees, and Gemini 4 Neon stays quiet.",
-      });
+      yield* beforeInvite;
+
       const calls: RoomProviderInput[] = [];
       const rooms = yield* fixture(
         (input) => {
@@ -599,8 +637,14 @@ it.layer(layer)("Anonymous guest input: names", (test) => {
         threadId,
         version: 0,
         consent: "ok",
-        action: { type: "joinThread", primary: primarySeat, guest: guestSeat, anchor: "answer" },
+        action: { type: "joinThread", primary: primarySeat, guest: guestSeat, anchor: "old-a" },
       });
+      yield* seedExchange({
+        question: "Should I ask Astra about Friday, or wait for Sol?",
+        answer: "GPT-6.3 Astra says yes. Claude Opus 5.5 disagrees, and Gemini 4 Neon stays quiet.",
+      });
+      yield* settled("run");
+
       const room = yield* waitFor(rooms, "paused");
       const prompt = calls[0]?.prompt ?? "";
       assert.notMatch(prompt, /astra|sol|gpt|opus|claude|gemini|neon|codex/i);
@@ -624,6 +668,23 @@ it.layer(layer)("Anonymous guest input: threads", (test) => {
   test.effect("replaces a thread behind the exchange with neutral words", () =>
     Effect.gen(function* () {
       yield* seed;
+      yield* beforeInvite;
+
+      const calls: RoomProviderInput[] = [];
+      const rooms = yield* fixture(
+        (input) => {
+          calls.push(input);
+          return Effect.succeed('{"action":"SPEAK","text":"Keep Friday open."}');
+        },
+        "ok",
+        labelledAccess,
+      );
+      yield* rooms.command({
+        threadId,
+        version: 0,
+        consent: "ok",
+        action: { type: "joinThread", primary: primarySeat, guest: guestSeat, anchor: "old-a" },
+      });
       yield* seedExchange({
         question:
           "Continue with [Postgres migration](t3-context://v1/thread/thread_pg) and [earlier work](t3-thread://v2/env-1/thread-1)?",
@@ -643,21 +704,8 @@ it.layer(layer)("Anonymous guest input: threads", (test) => {
           ],
         },
       });
-      const calls: RoomProviderInput[] = [];
-      const rooms = yield* fixture(
-        (input) => {
-          calls.push(input);
-          return Effect.succeed('{"action":"SPEAK","text":"Keep Friday open."}');
-        },
-        "ok",
-        labelledAccess,
-      );
-      yield* rooms.command({
-        threadId,
-        version: 0,
-        consent: "ok",
-        action: { type: "joinThread", primary: primarySeat, guest: guestSeat, anchor: "answer" },
-      });
+      yield* settled("run");
+
       yield* waitFor(rooms, "paused");
       const prompt = calls[0]?.prompt ?? "";
       assert.include(prompt, "an earlier thread");
@@ -826,11 +874,8 @@ it.layer(layer)("Anonymous guest input: ordinary content", (test) => {
   test.effect("shares a provider instance, links and mentions without leaking a name", () =>
     Effect.gen(function* () {
       yield* seed;
-      yield* seedExchange({
-        question:
-          "Can the provider-instance read file:///Users/demo/notes.md? See https://example.com/notes and ping @demo. The Work Account belongs to kevin@example.com.",
-        answer: "Yes. Keep antigravity_test on the Neon plan.",
-      });
+      yield* beforeInvite;
+
       const calls: RoomProviderInput[] = [];
       const rooms = yield* fixture(
         (input) => {
@@ -844,8 +889,15 @@ it.layer(layer)("Anonymous guest input: ordinary content", (test) => {
         threadId,
         version: 0,
         consent: "ok",
-        action: { type: "joinThread", primary: primarySeat, guest: guestSeat, anchor: "answer" },
+        action: { type: "joinThread", primary: primarySeat, guest: guestSeat, anchor: "old-a" },
       });
+      yield* seedExchange({
+        question:
+          "Can the provider-instance read file:///Users/demo/notes.md? See https://example.com/notes and ping @demo. The Work Account belongs to kevin@example.com.",
+        answer: "Yes. Keep antigravity_test on the Neon plan.",
+      });
+      yield* settled("run");
+
       const room = yield* waitFor(rooms, "paused");
       const prompt = calls[0]?.prompt ?? "";
       // The ordinary content travels as text.
@@ -891,27 +943,24 @@ it.layer(layer)("Automatic turn", (test) => {
         "ok",
         labelledAccess,
       );
-      yield* rooms.command({
-        threadId,
-        version: 0,
-        consent: "ok",
-        action: { type: "joinThread", primary: primarySeat, guest: guestSeat, anchor: "answer" },
-      });
-      yield* waitFor(rooms, "paused");
-      const hub = yield* Milestones.MilestoneHub;
-      const settled = (runId: string) =>
-        hub.publish({
-          id: MilestoneId.make(`settled-${runId}`),
-          type: "thread.run_settled" as const,
+      for (const [version, guest] of [
+        guestSeat,
+        { ...guestSeat, model: "two" },
+        { ...guestSeat, model: "three" },
+      ].entries()) {
+        yield* rooms.command({
           threadId,
-          runId: RunId.make(runId),
-          projectId: null,
-          parentThreadId: null,
-          isSubagentChild: false,
-          actor: { type: "agent" as const },
-          occurredAt: "2026-12-21T00:00:00.000Z",
-          outcome: "completed" as const,
+          version,
+          consent: "ok",
+          action: { type: "joinThread", primary: primarySeat, guest, anchor: "answer" },
         });
+        const invited = yield* waitForRoom(rooms, (r) => r !== null);
+        assert.strictEqual(invited.phase, "human");
+        assert.strictEqual(invited.seats.length, version + 2);
+        assert.isEmpty(invited.messages);
+        assert.isEmpty(calls);
+      }
+      yield* settled("run");
       yield* seedExchange({
         run: "run-2",
         ordinal: 2,
@@ -925,6 +974,11 @@ it.layer(layer)("Automatic turn", (test) => {
       const joined = yield* waitFor(rooms, "paused");
       assert.strictEqual(joined.phase, "paused");
       assert.strictEqual(joined.inline.anchor, "answer-2");
+      assert.isTrue(calls.every((c) => !c.prompt.includes("Can I take Friday off?")));
+      assert.sameMembers(
+        [...new Set(calls.map((c) => c.model))],
+        [primarySeat.model, guestSeat.model, "two", "three"],
+      );
       assert.strictEqual(joined.reason, "");
       // The account of a participant never reaches a guest.
       assert.notInclude(JSON.stringify(joined.messages), "kevin@example.com");
@@ -1030,45 +1084,16 @@ it.layer(layer)("Provider background task", (test) => {
           },
         };
         yield* rooms.command(join);
-        const joined = yield* waitFor(rooms, "paused");
-        // The wake is not a question. The room opens on the visible answer, with no human turn.
-        assert.deepEqual(
-          joined.messages.map((message) => message.text),
-          ["Friday is open.", "Keep Friday open.", "Keep Friday open."],
+        const joined = yield* waitFor(rooms, "human");
+        assert.isEmpty(joined.messages);
+        assert.isEmpty(calls);
+        yield* Effect.flip(
+          rooms.command({
+            ...join,
+            version: joined.version,
+            action: { type: "continueDiscussion", anchor: "answer-2" },
+          }),
         );
-        assert.isFalse(joined.messages.some((message) => message.author === "Human"));
-        assert.notInclude(JSON.stringify(joined.messages), "bt_42");
-        assert.include(calls[0]?.prompt ?? "", "Friday is open.");
-        assert.notInclude(calls[0]?.prompt ?? "", "bt_42");
-        assert.notInclude(calls[0]?.prompt ?? "", "private task metadata");
-        // The human asks for another voice on the same answer.
-        yield* rooms.command({
-          ...join,
-          version: joined.version,
-          action: { type: "continueDiscussion", anchor: "answer-2" },
-        });
-        const continued = yield* waitForRoom(
-          rooms,
-          (room) => room?.phase === "paused" && room.inline.replies.length === 4,
-        );
-        assert.strictEqual(continued.inline.anchor, "answer-2");
-        // The room still holds no human turn: the wake supplied none.
-        assert.isFalse(continued.messages.some((message) => message.author === "Human"));
-        assert.notInclude(JSON.stringify(continued.messages), "bt_42");
-        const hub = yield* Milestones.MilestoneHub;
-        const settled = (runId: string, tag: string) =>
-          hub.publish({
-            id: MilestoneId.make(`settled-${runId}-${tag}`),
-            type: "thread.run_settled" as const,
-            threadId,
-            runId: RunId.make(runId),
-            projectId: null,
-            parentThreadId: null,
-            isSubagentChild: false,
-            actor: { type: "agent" as const },
-            occurredAt: "2026-12-22T00:00:00.000Z",
-            outcome: "completed" as const,
-          });
         const spent = calls.length;
         // The wake settles again and again. It never invites a guest and never moves the room.
         yield* settled("run-2", "one");
@@ -1106,7 +1131,7 @@ it.layer(layer)("Provider background task", (test) => {
         // The wake left no reply of its own.
         assert.strictEqual(
           resumed.inline?.replies.filter((reply) => reply.anchor === "answer-2").length,
-          4,
+          0,
         );
         assert.strictEqual(
           resumed.inline?.replies.filter((reply) => reply.anchor === "answer-3").length,

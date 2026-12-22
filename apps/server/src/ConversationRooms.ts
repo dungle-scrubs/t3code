@@ -756,12 +756,14 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
                     inline: { ...current.inline, next: "guest" },
                   },
                   "",
+                  current.phase === "human" ? "human" : "paused",
                 ),
               );
               yield* FiberMap.remove(workers, id);
               return;
             }
           }
+          if (action.type === "interruptDiscussion" && !running(current)) return;
           yield* save(
             id,
             action.type === "leaveThread"
@@ -813,18 +815,6 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           return yield* error("Invite the group again to confirm the accounts.");
         if (existing && running(existing) && action.type !== "respond")
           return yield* error("Wait for the current reply.");
-        if (renewing && requested.length === present.length && existing?.inline.anchor === anchor) {
-          const renewed = {
-            ...existing,
-            consent: revision ?? "",
-            ...(invitationAccounts
-              ? { invitationAccounts: yield* invitationAccounts(existing.seats) }
-              : {}),
-          };
-          const allowed = yield* access(id, renewed);
-          yield* save(id, { ...renewed, heldLabels: allowed.labels });
-          return;
-        }
         const guests = renewing ? requested : [...present, ...requested];
         if (
           !guests.length ||
@@ -853,23 +843,17 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           reason: "",
         };
         const participants = state.seats.slice(1);
-        const adding =
-          joining && existing?.inline.anchor === anchor && existing.messages.length > 0;
         const offset = more
           ? Math.max(
               0,
               participants.findIndex((g) => g.alias === current?.next),
             )
-          : joining
-            ? 0
-            : (ordinal - 1) % participants.length;
+          : (ordinal - 1) % participants.length;
         const addressed =
           action.type === "respond" ? addressedSeats(latest.question ?? "", state.seats) : [];
         let order = addressed.length
           ? addressed.filter((seat) => seat.alias !== "A")
-          : adding
-            ? participants.slice(present.length)
-            : [...participants.slice(offset), ...participants.slice(0, offset)];
+          : [...participants.slice(offset), ...participants.slice(0, offset)];
 
         const inline = {
           anchor,
@@ -894,8 +878,9 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
               }
             : {}),
           lastHumanSend: version + 1,
-          messages:
-            (more || adding) && current
+          messages: joining
+            ? []
+            : more && current
               ? current.messages
               : latest.question === null
                 ? [{ author: "A", text: latest.answer, lead: true }]
@@ -905,11 +890,14 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
                   ],
         };
         const allowed = yield* access(id, next);
+        if (joining) {
+          yield* save(id, { ...next, phase: "human", heldLabels: allowed.labels });
+          return;
+        }
         const guestLabels = maskSet(next, allowed.labels);
-        const cycle =
-          addressed.length || adding
-            ? []
-            : state.seats.filter((s) => s.alias !== "A" || allowed.primaryCanReply);
+        const cycle = addressed.length
+          ? []
+          : state.seats.filter((s) => s.alias !== "A" || allowed.primaryCanReply);
         const last = next.messages.at(-1)?.author;
         const lastReply = roomReactionTarget(next);
         const lastRoute =
@@ -928,12 +916,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           next: order[0]?.alias ?? "",
           inline: { ...inline, next: order[0]?.alias === "A" ? "primary" : "guest" },
         };
-        if (
-          !order.length ||
-          (adding &&
-            (existing.phase === "human" ||
-              inline.replies.filter((r) => r.anchor === anchor).length >= 2))
-        ) {
+        if (!order.length) {
           yield* save(id, stop(checked, "", existing?.phase === "human" ? "human" : "paused"));
           return;
         }
