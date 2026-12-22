@@ -192,10 +192,10 @@ function ParticipantName({ route, alias }: Pick<SpeakerProps, "route" | "alias">
         d.mention?.(name);
       }}
     >
-      @{name}
+      {name}
     </InlineButton>
   ) : (
-    <span>@{name}</span>
+    <span>{name}</span>
   );
 }
 
@@ -730,7 +730,7 @@ function ReactionStrip({
     <div className="mt-1.5 flex flex-wrap gap-1">
       {reactions.map(({ speaker, alias, action }) => {
         const [emoji, status] = states[action];
-        const label = `@${roomName(alias)} · ${speakerName(speaker, providers)} · ${status}`;
+        const label = `${roomName(alias)} · ${speakerName(speaker, providers)} · ${status}`;
         return (
           <Tooltip key={JSON.stringify([speaker.instanceId, speaker.model])}>
             <TooltipTrigger

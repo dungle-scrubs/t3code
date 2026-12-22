@@ -101,13 +101,13 @@ it("updates one named reaction under the message being discussed", async () => {
     </ThreadDiscussion>
   );
   await using screen = await render(ui(false));
-  const reaction = page.getByRole("img", { name: /@Alex/ });
+  const reaction = page.getByRole("img", { name: /^Alex ·/ });
   await expect.element(reaction).toHaveTextContent("👀");
   await screen.rerender(ui(true));
   await expect.element(reaction).toHaveTextContent("🤔");
   await screen.rerender(ui(false, true));
   await expect.element(reaction).toHaveTextContent("👎");
-  const sam = page.getByRole("img", { name: /@Sam/ });
+  const sam = page.getByRole("img", { name: /^Sam ·/ });
   const body = page.getByText("Block off Friday.").element().getBoundingClientRect();
   const chip = sam.elements()[0]!.getBoundingClientRect();
   expect(chip.left).toBeCloseTo(body.left, 0);
@@ -156,7 +156,7 @@ it("leaves the composer mounted, yields on typing and keeps the exchange after r
   const group = screen.getByRole("button", { name: /Group.*GLM/i });
   await expect.element(group).toBeVisible();
   expect(group.element().textContent).not.toMatch(/Astra/i);
-  await screen.getByRole("button", { name: "@Sam" }).click();
+  await screen.getByRole("button", { name: "Sam", exact: true }).click();
   expect(mention).toHaveBeenCalledWith("Sam");
   expect(act).not.toHaveBeenCalled();
   await screen.getByRole("button", { name: "Let them keep talking" }).click();
