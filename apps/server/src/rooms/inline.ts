@@ -13,7 +13,7 @@ import {
   replaceComposerContextReferences,
 } from "@t3tools/shared/composerContextReferences";
 import { replaceThreadLinks } from "@t3tools/shared/threadLinks";
-import { anonymizeModels, publicText } from "./coordinator.ts";
+import { maskSet, sanitizeGuestText } from "./coordinator.ts";
 
 const neutralReference = "an earlier thread";
 const validContext = Schema.decodeUnknownOption(
@@ -28,11 +28,9 @@ const threadReferencesOnly = (text: string) =>
   collectComposerContextReferences(text).every((reference) => reference.kind === "thread");
 
 const guestText = (text: string) =>
-  anonymizeModels(
-    replaceThreadLinks(
-      replaceComposerContextReferences(text, () => neutralReference),
-      () => neutralReference,
-    ),
+  replaceThreadLinks(
+    replaceComposerContextReferences(text, () => neutralReference),
+    () => neutralReference,
   );
 
 export const latestExchange = Effect.fn("Rooms.latestExchange")(function* (
@@ -86,7 +84,7 @@ export const latestExchange = Effect.fn("Rooms.latestExchange")(function* (
     return yield* new RoomError({
       message: "Choose a completed, text-only exchange under 12,000 characters.",
     });
-  // Only change the guest copy. The complete anonymity check still runs before dispatch.
+  // Only the guest copy changes. The room masks the rest before dispatch.
   return {
     anchor: row.anchor,
     run: row.run,
@@ -111,8 +109,11 @@ export function readContribution(text: string, room: ConversationRoom, labels: r
   if (result._tag === "None") return null;
   const reply = result.value;
   if (reply.action === "PASS") return { action: reply.action, text: "" };
-  if (!reply.text.trim() || !publicText(reply.text, room, labels)) return null;
-  return { action: reply.action, text: reply.text.trim() };
+  if (!reply.text.trim()) return null;
+  return {
+    action: reply.action,
+    text: sanitizeGuestText(reply.text.trim(), maskSet(room, labels)),
+  };
 }
 
 export function discussionPrompt(room: ConversationRoom, speaker: string) {

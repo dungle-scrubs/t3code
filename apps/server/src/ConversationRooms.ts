@@ -37,7 +37,7 @@ import * as Executor from "./orchestration-v2/ThreadCommandExecutor.ts";
 import { ProviderInstanceRegistry } from "./provider/ProviderInstanceRegistry.ts";
 import { ServerSettingsService } from "./serverSettings.ts";
 import { discussionPrompt, latestExchange, readContribution } from "./rooms/inline.ts";
-import { blockedExchange, publicText, running, stop } from "./rooms/coordinator.ts";
+import { maskSet, running, sanitizeGuestText, stop } from "./rooms/coordinator.ts";
 const reservedAccount = "claudeAgent_claude_api";
 const encodeDiscussion = Schema.encodeEffect(
   Schema.fromJsonString(Schema.Struct({ action: Schema.String, text: Schema.String })),
@@ -66,6 +66,13 @@ const StoredRoom = Schema.Struct({
   invitationAccounts: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
 });
 type StoredRoom = typeof StoredRoom.Type;
+const guestCopy = (room: StoredRoom, labels: readonly string[]) => ({
+  ...room,
+  messages: room.messages.map((message) => ({
+    ...message,
+    text: sanitizeGuestText(message.text, labels),
+  })),
+});
 const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(StoredRoom));
 const encode = Schema.encodeEffect(Schema.fromJsonString(StoredRoom));
 const matchesInvitation = (room: StoredRoom, keys: Readonly<Record<string, string>>) =>
@@ -277,8 +284,6 @@ const makeRuntime = Effect.gen(function* () {
       )
         return yield* error("Replay unavailable");
     }
-    if (r.messages.some((m) => !publicText(m.text, r, labels)))
-      return yield* error(blockedExchange);
     return { simulated, primaryCanReply, labels: [...new Set(labels.filter(Boolean))] };
   });
   const accounts = Effect.fn("Rooms.accounts")(function* (threadId: ThreadId) {
@@ -488,6 +493,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
         const following = order[turn + 1];
         yield* requireEnabled();
         const allowed = yield* access(id, room);
+        const guestLabels = maskSet(room, allowed.labels);
         const latest = yield* latestExchange(sql, id);
         if (latest.anchor !== inline.anchor) return yield* error("The conversation moved on.");
         const result = yield* (
@@ -505,7 +511,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             : invoke({
                 instanceId: seat.instanceId,
                 model: seat.model,
-                prompt: discussionPrompt(room, seat.alias),
+                prompt: discussionPrompt(guestCopy(room, guestLabels), seat.alias),
                 ...(room.consent ? { consent: room.consent } : {}),
               })
         ).pipe(
@@ -785,6 +791,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           version,
           inline,
           consent: revision ?? "",
+          ...(existing?.heldLabels ? { heldLabels: existing.heldLabels } : {}),
           ...(invitationAccounts
             ? {
                 invitationAccounts: joining
@@ -802,6 +809,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
                 ],
         };
         const allowed = yield* access(id, next);
+        const guestLabels = maskSet(next, allowed.labels);
         const remaining = adding
           ? Math.max(0, 2 - inline.replies.filter((r) => r.anchor === anchor).length)
           : limit;
@@ -810,7 +818,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           else order.push(state.seats[0]);
         }
         const checked: StoredRoom = {
-          ...next,
+          ...guestCopy(next, guestLabels),
           heldLabels: allowed.labels,
           next: order[0]?.alias ?? "",
           inline: { ...inline, next: order[0]?.alias === "A" ? "primary" : "guest" },

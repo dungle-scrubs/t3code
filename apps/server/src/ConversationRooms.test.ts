@@ -1,5 +1,5 @@
 import * as Milestones from "./milestones/MilestoneHub.ts";
-import { MilestoneId, RoomError, RunId } from "@t3tools/contracts";
+import { MilestoneId, RunId } from "@t3tools/contracts";
 import { ServerSettingsService } from "./serverSettings.ts";
 import { previousDiscussion, readContribution } from "./rooms/inline.ts";
 import { assert, it } from "@effect/vitest";
@@ -11,7 +11,7 @@ import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import { makeRooms, type RoomProviderInput } from "./ConversationRooms.ts";
-import { anonymizeModels, blockedExchange, publicText } from "./rooms/coordinator.ts";
+import { sanitizeGuestText } from "./rooms/coordinator.ts";
 import * as Executor from "./orchestration-v2/ThreadCommandExecutor.ts";
 import * as Sqlite from "./persistence/Sqlite.ts";
 const threadId = ThreadId.make("room");
@@ -66,11 +66,13 @@ const seedExchange = Effect.fn("seedExchange")(function* ({
 const primarySeat = { instanceId: "private-primary", model: "openai-codex/gpt-6.3-astra" };
 const guestSeat = { instanceId: "private-guest", model: "zai/glm-5.3" };
 type RoomAccess = Parameters<typeof makeRooms>[0]["access"];
-/** The real anonymity check, so a room only opens when the guest copy is safe to share. */
-const checkedAccess: RoomAccess = (_id, room) =>
-  room.messages.some((message) => !publicText(message.text, room, []))
-    ? Effect.fail(new RoomError({ message: blockedExchange }))
-    : Effect.succeed({ simulated: false, primaryCanReply: true, labels: [] });
+/** The live labels of the seats, so the room masks what a participant would recognise. */
+const labelledAccess: RoomAccess = () =>
+  Effect.succeed({
+    simulated: false,
+    primaryCanReply: true,
+    labels: ["Work Account", "kevin@example.com", "Neon"],
+  });
 const fixture = (
   invoke: (input: RoomProviderInput) => Effect.Effect<string>,
   consent?: string,
@@ -410,7 +412,7 @@ it.layer(layer)("Anonymous guest input: names", (test) => {
           return Effect.succeed('{"action":"SPEAK","text":"Keep Friday open."}');
         },
         "ok",
-        checkedAccess,
+        labelledAccess,
       );
       yield* rooms.command({
         threadId,
@@ -467,7 +469,7 @@ it.layer(layer)("Anonymous guest input: threads", (test) => {
           return Effect.succeed('{"action":"SPEAK","text":"Keep Friday open."}');
         },
         "ok",
-        checkedAccess,
+        labelledAccess,
       );
       yield* rooms.command({
         threadId,
@@ -535,8 +537,8 @@ it.layer(layer)("Anonymous guest input: mixed context", (test) => {
     }),
   );
 });
-it.layer(layer)("Public text", (test) => {
-  test.effect("keeps accounts, links, paths and unknown labels out", () =>
+it.layer(layer)("Guest copy", (test) => {
+  test.effect("masks names, labels and credentials, and keeps prose, links and paths", () =>
     Effect.sync(() => {
       const room: ConversationRoom = {
         inline: { anchor: "answer", run: "run", ordinal: 1, next: "guest", replies: [] },
@@ -547,29 +549,87 @@ it.layer(layer)("Public text", (test) => {
         next: "",
         messages: [],
       };
-      // The ordinary word for a provider is not an account.
-      assert.isTrue(publicText("Should I switch provider before Friday?", room, []));
-      assert.isFalse(publicText("Reach me at kevin@example.com", room, []));
-      assert.isFalse(publicText("See https://example.com/notes", room, []));
-      assert.isFalse(publicText("Open /Users/kevin/notes.md", room, []));
-      assert.isFalse(publicText(anonymizeModels("Open /Users/Astra/notes"), room, []));
+      // Ordinary prose, links, paths and mentions stay as the human wrote them.
       assert.strictEqual(
-        anonymizeModels("Microsoft invoice. Ask Neon."),
+        sanitizeGuestText("Should I switch provider before Friday?"),
+        "Should I switch provider before Friday?",
+      );
+      assert.strictEqual(
+        sanitizeGuestText("See https://example.com/notes and file:///Users/demo/notes.md"),
+        "See https://example.com/notes and file:///Users/demo/notes.md",
+      );
+      assert.strictEqual(
+        sanitizeGuestText("Ping @demo about /Users/demo/notes.md"),
+        "Ping @demo about /Users/demo/notes.md",
+      );
+      // A model name becomes a neutral word.
+      assert.strictEqual(
+        sanitizeGuestText("Ask Astra about Friday"),
+        "Ask the assistant about Friday",
+      );
+      assert.strictEqual(sanitizeGuestText("Antigravity_test answered"), "the assistant answered");
+      assert.strictEqual(
+        sanitizeGuestText("Ask \u{1D400}\u{1D412}\u{1D413}\u{1D411}\u{1D400} about Friday"),
+        "Ask the assistant about Friday",
+      );
+      assert.strictEqual(
+        sanitizeGuestText("Ask CLAUDE about Friday"),
+        "Ask the assistant about Friday",
+      );
+      // The account of a participant is masked, wherever it appears.
+      assert.strictEqual(
+        sanitizeGuestText("Mail kevin@example.com", ["kevin@example.com"]),
+        "Mail provider",
+      );
+      assert.strictEqual(
+        sanitizeGuestText("The Work Account is active", ["Work Account"]),
+        "The provider is active",
+      );
+      assert.strictEqual(
+        sanitizeGuestText("The private-primary instance", ["private-primary"]),
+        "The provider instance",
+      );
+      // A credential never reaches a guest.
+      assert.strictEqual(
+        sanitizeGuestText("My API key is sk-abcdef123456"),
+        "My credential is [redacted]",
+      );
+      assert.strictEqual(
+        sanitizeGuestText("Cancel the subscription for the instance id"),
+        "Cancel the subscription for the instance id",
+      );
+      assert.notMatch(sanitizeGuestText("A.s.t.r.a and FX", ["FX"]), /a\.s\.t|fx/i);
+      assert.notInclude(sanitizeGuestText("password=fictionalValue"), "fictionalValue");
+      assert.notInclude(sanitizeGuestText("Use account Neon_team42", ["Neon_team42"]), "team42");
+      assert.strictEqual(
+        sanitizeGuestText("Should I use an API key or a subscription?"),
+        "Should I use an API key or a subscription?",
+      );
+      // The mouse pointer is not a product name.
+      assert.strictEqual(sanitizeGuestText("Move the cursor up."), "Move the cursor up.");
+      assert.strictEqual(
+        sanitizeGuestText("Discuss a strategy one on one.", ["Neon"]),
+        "Discuss a strategy one on one.",
+      );
+      assert.strictEqual(sanitizeGuestText("Ask Cursor for help."), "Ask the assistant for help.");
+      assert.strictEqual(
+        sanitizeGuestText("Microsoft invoice. Ask Neon."),
         "Microsoft invoice. Ask the assistant.",
       );
       assert.strictEqual(
-        anonymizeModels("Claude Code asks Grok Build and Muse Code to move the cursor."),
+        sanitizeGuestText("Claude Code asks Grok Build and Muse Code to move the cursor."),
         "the assistant asks the assistant and the assistant to move the cursor.",
       );
-      assert.isTrue(publicText("Move the cursor up.", room, []));
-      assert.isFalse(publicText("Ask Cursor for help.", room, []));
-      assert.isFalse(publicText("Astra suggests Friday", room, []));
-      assert.isFalse(publicText("Sol suggests Friday", room, []));
-      assert.isFalse(publicText("MyBot suggests Friday", room, ["MyBot"]));
-      // A guest reply that names one is not published.
-      assert.isNull(readContribution('{"action":"SPEAK","text":"Astra agrees"}', room, []));
-      assert.isNull(
-        readContribution('{"action":"SPEAK","text":"Mail kevin@example.com"}', room, []),
+      // A guest reply that names a model is masked, not dropped.
+      assert.deepEqual(readContribution('{"action":"SPEAK","text":"Astra agrees"}', room, []), {
+        action: "SPEAK",
+        text: "the assistant agrees",
+      });
+      assert.deepEqual(
+        readContribution('{"action":"SPEAK","text":"Mail kevin@example.com"}', room, [
+          "kevin@example.com",
+        ]),
+        { action: "SPEAK", text: "Mail provider" },
       );
       assert.deepEqual(
         readContribution('{"action":"SPEAK","text":"Keep Friday open."}', room, []),
@@ -581,8 +641,63 @@ it.layer(layer)("Public text", (test) => {
     }),
   );
 });
-it.layer(layer)("Blocked turn", (test) => {
-  test.effect("says why the group could not join, then recovers on a new exchange", () =>
+it.layer(layer)("Anonymous guest input: ordinary content", (test) => {
+  test.effect("shares a provider instance, links and mentions without leaking a name", () =>
+    Effect.gen(function* () {
+      yield* seed;
+      yield* seedExchange({
+        question:
+          "Can the provider-instance read file:///Users/demo/notes.md? See https://example.com/notes and ping @demo. The Work Account belongs to kevin@example.com.",
+        answer: "Yes. Keep antigravity_test on the Neon plan.",
+      });
+      const calls: RoomProviderInput[] = [];
+      const rooms = yield* fixture(
+        (input) => {
+          calls.push(input);
+          return Effect.succeed('{"action":"SPEAK","text":"Astra agrees with the Work Account."}');
+        },
+        "ok",
+        labelledAccess,
+      );
+      yield* rooms.command({
+        threadId,
+        version: 0,
+        consent: "ok",
+        action: { type: "joinThread", primary: primarySeat, guest: guestSeat, anchor: "answer" },
+      });
+      const room = yield* waitFor(rooms, "paused");
+      const prompt = calls[0]?.prompt ?? "";
+      // The ordinary content travels as text.
+      assert.include(prompt, "provider-instance");
+      assert.include(prompt, "file:///Users/demo/notes.md");
+      assert.include(prompt, "https://example.com/notes");
+      assert.include(prompt, "@demo");
+      // No participant, account or model name reaches the dispatch.
+      assert.notMatch(
+        prompt,
+        /antigravity_test|neon|kevin@example|work account|private-|glm|codex|astra/i,
+      );
+      // Nor the room, nor the reply the guest sent.
+      assert.notMatch(
+        JSON.stringify(room.messages),
+        /antigravity_test|neon|kevin@example|work account/i,
+      );
+      assert.include(room.messages[0]?.text ?? "", "provider-instance");
+      assert.include(room.inline?.replies[0]?.text ?? "", "the assistant agrees");
+      assert.notInclude(JSON.stringify(room.inline?.replies ?? []), "Astra agrees");
+      // The next participant reads the masked reply, not the original.
+      assert.notMatch(calls[1]?.prompt ?? "", /astra|work account/i);
+      // The thread keeps its own words; only the guest copy is masked.
+      const sql = yield* SqlClient.SqlClient;
+      const [stored] = yield* sql<{
+        payload_json: string;
+      }>`SELECT payload_json FROM orchestration_v2_projection_messages WHERE message_id='answer'`;
+      assert.include(stored?.payload_json ?? "", "antigravity_test");
+    }),
+  );
+});
+it.layer(layer)("Automatic turn", (test) => {
+  test.effect("joins the next exchange, skips an attachment, then recovers", () =>
     Effect.gen(function* () {
       yield* seed;
       yield* seedExchange({ question: "Can I take Friday off?", answer: "Keep Friday open." });
@@ -593,7 +708,7 @@ it.layer(layer)("Blocked turn", (test) => {
           return Effect.succeed('{"action":"SPEAK","text":"Keep Friday open."}');
         },
         "ok",
-        checkedAccess,
+        labelledAccess,
       );
       yield* rooms.command({
         threadId,
@@ -625,22 +740,20 @@ it.layer(layer)("Blocked turn", (test) => {
         answer: "Sent the note.",
       });
       yield* settled("run-2");
-      const blocked = yield* waitFor(rooms, "human");
-      assert.strictEqual(blocked.phase, "human");
-      assert.include(blocked.reason, "participant");
-      assert.strictEqual(blocked.inline.anchor, "answer-2");
-      // The text that failed stays out of the room.
-      assert.notInclude(JSON.stringify(blocked.messages), "kevin@example.com");
-      // The room waits for a new message instead of trying the same exchange again.
-      const refused = yield* Effect.flip(
-        rooms.command({
-          threadId,
-          version: blocked.version,
-          consent: "ok",
-          action: { type: "continueDiscussion", anchor: blocked.inline.anchor },
-        }),
-      );
-      assert.strictEqual(refused.message, "Send a new message to continue.");
+      // The group joins the next exchange: the content is masked, not refused.
+      const joined = yield* waitFor(rooms, "paused");
+      assert.strictEqual(joined.phase, "paused");
+      assert.strictEqual(joined.inline.anchor, "answer-2");
+      assert.strictEqual(joined.reason, "");
+      // The account of a participant never reaches a guest.
+      assert.notInclude(JSON.stringify(joined.messages), "kevin@example.com");
+      assert.isTrue(calls.some((call) => call.prompt.includes("Mail provider about Friday.")));
+      // The thread keeps the original words.
+      const sql = yield* SqlClient.SqlClient;
+      const [stored] = yield* sql<{
+        payload_json: string;
+      }>`SELECT payload_json FROM orchestration_v2_projection_messages WHERE message_id='question-2'`;
+      assert.include(stored?.payload_json ?? "", "kevin@example.com");
       yield* seedExchange({
         run: "run-3",
         ordinal: 3,
@@ -654,6 +767,7 @@ it.layer(layer)("Blocked turn", (test) => {
       assert.strictEqual(recovered.inline.anchor, "answer-3");
       assert.strictEqual(recovered.reason, "");
       assert.isTrue(calls.some((call) => call.prompt.includes("What about Monday?")));
+      // An exchange with an attachment is still skipped, with a reason.
       yield* seedExchange({
         run: "run-4",
         ordinal: 4,
@@ -668,6 +782,20 @@ it.layer(layer)("Blocked turn", (test) => {
       assert.strictEqual(skipped.inline.anchor, "a4");
       assert.include(skipped.reason, "text");
       assert.isEmpty(skipped.messages);
+      // A new exchange brings the group back.
+      yield* seedExchange({
+        run: "run-5",
+        ordinal: 5,
+        questionId: "q5",
+        answerId: "a5",
+        question: "And Tuesday?",
+        answer: "Tuesday works.",
+      });
+      yield* settled("run-5");
+      const back = yield* waitFor(rooms, "paused");
+      assert.strictEqual(back.inline.anchor, "a5");
+      assert.strictEqual(back.reason, "");
+      assert.isTrue(calls.some((call) => call.prompt.includes("And Tuesday?")));
     }),
   );
 });
