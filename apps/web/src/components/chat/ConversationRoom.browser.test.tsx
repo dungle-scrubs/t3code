@@ -7,6 +7,7 @@ import "../../index.css";
 import {
   ThreadDiscussion,
   DiscussionAuthor,
+  DiscussionReactions,
   DiscussionReplies,
   DiscussionPicker,
 } from "./ThreadDiscussion";
@@ -61,7 +62,17 @@ it("updates one named reaction under the message being discussed", async () => {
           inline: {
             ...room.inline,
             reactions: done
-              ? [{ speaker: primary, alias: "A", action: "DISAGREE", anchor: "anchor", replyId: 1 }]
+              ? [
+                  {
+                    speaker: primary,
+                    alias: "A",
+                    action: "DISAGREE",
+                    anchor: "anchor",
+                    replyId: 1,
+                  },
+                  { speaker: guest, alias: "B", action: "AGREE", anchor: "anchor", replyId: null },
+                  { speaker: guest, alias: "B", action: "SPEAK", anchor: "anchor", replyId: 1 },
+                ]
               : [],
           },
         },
@@ -78,6 +89,14 @@ it("updates one named reaction under the message being discussed", async () => {
         problem: "",
       }}
     >
+      <div className="relative px-1 has-[[data-discussion-author]]:ps-12">
+        <DiscussionAuthor id="anchor" />
+        <p>Block off Friday.</p>
+        <div className="flex flex-wrap items-center gap-x-2">
+          <DiscussionReactions id="anchor" />
+          <span className="mt-1.5 h-6 opacity-0">Actions</span>
+        </div>
+      </div>
       <DiscussionReplies id="anchor" />
     </ThreadDiscussion>
   );
@@ -88,6 +107,12 @@ it("updates one named reaction under the message being discussed", async () => {
   await expect.element(reaction).toHaveTextContent("🤔");
   await screen.rerender(ui(false, true));
   await expect.element(reaction).toHaveTextContent("👎");
+  const sam = page.getByRole("img", { name: /@Sam/ });
+  const body = page.getByText("Block off Friday.").element().getBoundingClientRect();
+  const chip = sam.elements()[0]!.getBoundingClientRect();
+  expect(chip.left).toBeCloseTo(body.left, 0);
+  expect(chip.top - body.bottom).toBeLessThan(12);
+  expect(sam.elements()).toHaveLength(1);
   expect(reaction.elements()).toHaveLength(1);
   expect(reaction.element().parentElement?.previousElementSibling?.textContent).toBe(
     "Keep existing bookings?",

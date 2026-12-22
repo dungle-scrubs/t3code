@@ -167,6 +167,54 @@ const layer = Layer.mergeAll(
   NodeCrypto.layerSecureRandom,
   Executor.layer,
 );
+it.layer(layer)("Discussion turns", (test) => {
+  test.effect(
+    "alternates until agreement, then continues from the other speaker with a fresh cap",
+    () =>
+      Effect.gen(function* () {
+        yield* seed;
+        yield* seedExchange({ question: "What now?", answer: "Start small." });
+        const calls: RoomProviderInput[] = [];
+        const rooms = yield* fixture((input) => {
+          calls.push(input);
+          const action = ["DISAGREE", "PARTIAL", "AGREE"][calls.length - 1] ?? "SPEAK";
+          return Effect.succeed(JSON.stringify({ action, text: "Point " + calls.length }));
+        }, "ok");
+        yield* rooms.command({
+          threadId,
+          consent: "ok",
+          version: 0,
+          action: { type: "joinThread", primary: primarySeat, guest: guestSeat, anchor: "answer" },
+        });
+        const first = yield* waitFor(rooms, "paused");
+        assert.deepEqual(
+          first.inline.replies.map((r) => r.alias),
+          ["B", "A", "B"],
+        );
+        assert.include(calls[2]!.prompt, "Point 2");
+        assert.strictEqual(first.reason, "Agreed");
+        yield* rooms.command({
+          threadId,
+          consent: "ok",
+          version: first.version,
+          action: { type: "continueDiscussion", anchor: "answer" },
+        });
+        const next = yield* waitFor(rooms, "paused");
+        assert.deepEqual(
+          next.inline.replies.slice(3).map((r) => r.alias),
+          ["A", "B", "A", "B", "A", "B"],
+        );
+        assert.strictEqual(calls.length, 9);
+        assert.include(calls[8]!.prompt, "Start small.");
+        assert.include(calls[8]!.prompt, "Point 8");
+        assert.notInclude(calls[8]!.prompt, "Point 1");
+        for (const reaction of next.inline.reactions ?? []) {
+          const author = next.inline.replies.find((r) => r.id === reaction.replyId)?.alias ?? "A";
+          assert.notStrictEqual(reaction.alias, author);
+        }
+      }),
+  );
+});
 it.layer(layer)("Participant mentions", (test) => {
   test.effect("a named reply moves the addressed guest ahead without another turn", () =>
     Effect.gen(function* () {
@@ -200,11 +248,14 @@ it.layer(layer)("Participant mentions", (test) => {
         [
           ["B", null, "SPEAK"],
           ["D", settled.inline.replies[0]!.id, "AGREE"],
+          ["A", settled.inline.replies[1]!.id, "AGREE"],
+          ["B", settled.inline.replies[2]!.id, "AGREE"],
+          ["C", settled.inline.replies[3]!.id, "AGREE"],
         ],
       );
       assert.deepEqual(
         calls.map((c) => c.model),
-        ["one", "three"],
+        ["one", "three", primarySeat.model, "one", "two"],
       );
       assert.include(calls[1]!.prompt, "@Jordan, what about Friday?");
       assert.include(calls[1]!.prompt, "Reply to Sam");
@@ -228,7 +279,7 @@ it.layer(layer)("Participant mentions", (test) => {
   );
 });
 it.layer(layer)("Inline discussion", (test) => {
-  test.effect("cycles anonymous guests, skips passes and caps the group at two replies", () =>
+  test.effect("cycles anonymous guests, skips passes and counts passes toward six calls", () =>
     Effect.gen(function* () {
       yield* seed;
       const sql = yield* SqlClient.SqlClient;
@@ -249,14 +300,14 @@ it.layer(layer)("Inline discussion", (test) => {
       const interrupted = yield* Deferred.make<void>();
       const rooms = yield* fixture((input) => {
         calls.push(input);
-        if (calls.length === 8)
+        if (calls.length === 19)
           return Effect.andThen(Deferred.succeed(started, undefined), Effect.never).pipe(
             Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)),
           );
-        if (calls.length === 7)
+        if (calls.length === 18)
           return Effect.as(
             Deferred.succeed(calledWithoutClient, undefined),
-            '{"action":"SPEAK","text":"Idea 7"}',
+            '{"action":"SPEAK","text":"Idea 18"}',
           );
         return Effect.succeed(
           calls.length === 1
@@ -280,9 +331,9 @@ it.layer(layer)("Inline discussion", (test) => {
       const paused = yield* waitFor(rooms, "paused");
       assert.deepEqual(
         calls.map((c) => c.model),
-        [guest.model, second.model, third.model],
+        [guest.model, second.model, third.model, primary.model, guest.model, second.model],
       );
-      assert.strictEqual(paused.inline?.replies.length, 2);
+      assert.strictEqual(paused.inline?.replies.length, 5);
       assert.include(calls[2]?.prompt ?? "", "Idea 2");
       assert.strictEqual(paused.inline.reactions?.[0]?.action, "PASS");
       assert.isTrue(
@@ -326,19 +377,19 @@ it.layer(layer)("Inline discussion", (test) => {
       });
       const full = yield* waitFor(rooms, "paused");
       assert.strictEqual(full.seats.length, 4);
-      assert.strictEqual(calls.length, 3);
+      assert.strictEqual(calls.length, 6);
       yield* rooms.command({
         ...join,
         version: full.version,
         action: { type: "continueDiscussion", anchor: "answer" },
       });
       const continued = yield* waitFor(rooms, "paused");
-      assert.strictEqual(continued.inline?.replies.length, 4);
-      assert.strictEqual(calls.length, 5);
-      assert.include(calls[3]!.prompt, "Idea 3");
-      assert.include(calls[4]!.prompt, "Idea 4");
-      assert.include(calls[4]!.prompt, "recommendation");
-      assert.include(calls[4]!.prompt, "@Sam");
+      assert.strictEqual(continued.inline?.replies.length, 11);
+      assert.strictEqual(calls.length, 12);
+      assert.include(calls[6]!.prompt, "Idea 6");
+      assert.include(calls[7]!.prompt, "Idea 7");
+      assert.include(calls[7]!.prompt, "recommendation");
+      assert.include(calls[7]!.prompt, "@Sam");
       yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,provider_instance_id,status,requested_at,payload_json)
       VALUES ('mobile-run','room',2,'private-primary','private-primary','completed','2026','{"userMessageId":"mobile-q","modelSelection":{"model":"openai-codex/gpt-6.3-astra"}}')`;
       yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json) VALUES
@@ -369,11 +420,11 @@ it.layer(layer)("Inline discussion", (test) => {
       yield* Deferred.await(calledWithoutClient);
       const automatic = yield* waitFor(rooms, "paused");
       assert.strictEqual(automatic.inline.anchor, "mobile-a");
-      assert.include(calls[5]?.prompt ?? "", "How about Monday?");
-      assert.include(yield* previousDiscussion(sql, threadId, 3, primary), "Idea 7");
+      assert.include(calls[12]?.prompt ?? "", "How about Monday?");
+      assert.include(yield* previousDiscussion(sql, threadId, 3, primary), "Idea 18");
       assert.deepEqual(
-        calls.slice(5).map((c) => c.model),
-        [third.model, second.model],
+        calls.slice(12).map((c) => c.model),
+        [third.model, second.model, primary.model, guest.model, third.model, second.model],
       );
       yield* rooms.command({
         ...join,
@@ -417,7 +468,7 @@ it.layer(layer)("Single guest", (test) => {
         return Effect.succeed(
           calls.length === 1
             ? '{"action":"SPEAK","text":"Keep existing bookings?"}'
-            : '{"action":"SPEAK","text":"Yes, flag conflicts."}',
+            : '{"action":"AGREE","text":"Yes, flag conflicts."}',
         );
       });
       const primary = { instanceId: "private-primary", model: "openai-codex/gpt-6.3-astra" };
@@ -957,7 +1008,12 @@ it.layer(layer)("Provider background task", (test) => {
         const rooms = yield* fixture(
           (input) => {
             calls.push(input);
-            return Effect.succeed('{"action":"SPEAK","text":"Keep Friday open."}');
+            return Effect.succeed(
+              JSON.stringify({
+                action: calls.length % 2 ? "SPEAK" : "AGREE",
+                text: "Keep Friday open.",
+              }),
+            );
           },
           "ok",
           labelledAccess,

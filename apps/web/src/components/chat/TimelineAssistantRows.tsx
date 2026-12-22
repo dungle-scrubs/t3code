@@ -1,4 +1,4 @@
-import { DiscussionAuthor, DiscussionReplies } from "./ThreadDiscussion";
+import { DiscussionAuthor, DiscussionReactions, DiscussionReplies } from "./ThreadDiscussion";
 import { ReadAloudButton, toastReadAloudError } from "./ReadAloudButton";
 import {
   clearReadAloudHover,
@@ -121,15 +121,18 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             <AssistantStatusBadge status="interrupted" />
           </div>
         ) : null}
-        {row.showAssistantMeta ? (
-          <AssistantMessageMeta
-            className="mt-1.5"
-            projectedItem={row.projectedItem}
-            message={row.message}
-            showCopyButton={row.showAssistantCopyButton}
-            copyStreaming={row.assistantCopyStreaming}
-          />
-        ) : null}
+        <div className="flex flex-wrap items-center gap-x-2 empty:hidden">
+          <DiscussionReactions id={row.message.id} />
+          {row.showAssistantMeta ? (
+            <AssistantMessageMeta
+              className="mt-1.5"
+              projectedItem={row.projectedItem}
+              message={row.message}
+              showCopyButton={row.showAssistantCopyButton}
+              copyStreaming={row.assistantCopyStreaming}
+            />
+          ) : null}
+        </div>
       </div>
       <DiscussionReplies id={row.message.id} />
     </>

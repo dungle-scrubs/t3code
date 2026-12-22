@@ -590,7 +590,7 @@ function InvitePicker({
             ) : null}
             {savedGroups}
             {d.problem ? <p role="alert">{d.problem}</p> : null}
-            {gt`Guests receive this exchange and future text from any device, even when this thread is closed. No files or tools. Up to three guest calls and two short replies each time you send or continue.`}
+            {gt`Guests receive this exchange and future text from any device, even when this thread is closed. No files or tools. Up to six calls per discussion, including passes.`}
           </div>
         }
         onInstanceModelChange={(instanceId, model) => {
@@ -720,6 +720,7 @@ function ReactionStrip({
     QUEUED: ["👀", gt`Message included`],
     RESPONDING: ["🤔", gt`Considering a reply`],
     AGREE: ["👍", gt`Agrees`],
+    PARTIAL: ["🤝", gt`Partly agrees`],
     DISAGREE: ["👎", gt`Disagrees`],
     PASS: ["➖", gt`Passed`],
     HUMAN: ["❓", gt`Asked you a question`],
@@ -754,6 +755,49 @@ function ReactionStrip({
   );
 }
 
+export function DiscussionReactions({
+  id,
+  reply,
+}: {
+  id: string;
+  reply?: ConversationRoom["inline"]["replies"][number];
+}) {
+  const d = use(DiscussionContext);
+  const room = d?.room;
+  if (!d || !room) return null;
+  const author =
+    reply?.speaker ??
+    room.inline.replies.find((r) => r.anchor === id)?.primary ??
+    (room.inline.anchor === id ? room.seats[0] : undefined);
+  const replyId = reply?.id ?? null;
+  const pending =
+    !d.needsConfirmation &&
+    d.anchor === id &&
+    room.inline.anchor === id &&
+    room.phase === "answer" &&
+    roomReactionTarget(room) === replyId
+      ? room.seats.find((s) => s.alias === room.next)
+      : undefined;
+  const items = (room.inline.reactions ?? []).filter(
+    (r) =>
+      r.anchor === id &&
+      r.replyId === replyId &&
+      (!author || !sameRoomRoute(author, r.speaker)) &&
+      (!pending || !sameRoomRoute(pending, r.speaker)),
+  );
+  const current =
+    pending && (!author || !sameRoomRoute(author, pending))
+      ? {
+          speaker: pending,
+          alias: pending.alias,
+          action: d.responding ? ("RESPONDING" as const) : ("QUEUED" as const),
+        }
+      : null;
+  return (
+    <ReactionStrip providers={d.providers} reactions={current ? [...items, current] : items} />
+  );
+}
+
 export function DiscussionReplies({ id }: { id: string }) {
   const d = use(DiscussionContext);
   const gt = useGT();
@@ -770,34 +814,15 @@ export function DiscussionReplies({ id }: { id: string }) {
   const next =
     room.seats.find((s) => s.alias === room.next) ??
     room.seats[room.inline.next === "guest" ? 1 : 0];
-  const pending =
-    active && running && next
-      ? {
-          replyId: roomReactionTarget(room),
-          speaker: next,
-          alias: next.alias,
-          action: d.responding ? ("RESPONDING" as const) : ("QUEUED" as const),
-        }
-      : null;
-  const strip = (replyId: number | null) => {
-    const current = pending?.replyId === replyId ? pending : null;
-    const items = reactions.filter(
-      (r) => r.replyId === replyId && (!current || !sameRoomRoute(current.speaker, r.speaker)),
-    );
-    return (
-      <ReactionStrip providers={d.providers} reactions={current ? [...items, current] : items} />
-    );
-  };
   return (
     <div className="px-1" aria-live="polite">
-      {strip(null)}
       {replies.map((reply) => (
         <div key={reply.id} className="mt-5 ps-11">
           <MessageSpeaker alias={reply.alias} route={reply.speaker} providers={d.providers} />
           <p data-thread-find-text="true" className="whitespace-pre-wrap wrap-anywhere">
             {reply.text}
           </p>
-          {strip(reply.id)}
+          <DiscussionReactions id={id} reply={reply} />
         </div>
       ))}
       {confirm && guest ? (
@@ -852,7 +877,11 @@ export function DiscussionReplies({ id }: { id: string }) {
               {gt`${{ model: speakerName(next, d.providers) }} passed this turn.`}
             </span>
           ) : (
-            <span>{d.problem || room.reason || gt`Your turn`}</span>
+            <span>
+              {d.problem ||
+                (room.reason === "Agreed" ? gt`Discussion concluded` : room.reason) ||
+                gt`Your turn`}
+            </span>
           )}
           {running ? (
             <Button
@@ -863,7 +892,7 @@ export function DiscussionReplies({ id }: { id: string }) {
               <SquareIcon />
               {gt`Stop`}
             </Button>
-          ) : room.phase === "paused" && !d.busy && !d.editing && room.messages.length < 12 ? (
+          ) : room.phase === "paused" && !d.busy && !d.editing ? (
             <InlineButton
               tone="muted"
               onClick={() => void d.act({ type: "continueDiscussion", anchor: id })}

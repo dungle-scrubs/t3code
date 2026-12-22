@@ -141,7 +141,7 @@ it.effect(
             if (used.length) assert.include(prompt, "Block Friday.");
             used.push(modelSelection.instanceId);
             return Effect.succeed({
-              action: "SPEAK" as const,
+              action: used.length % 3 === 1 ? ("SPEAK" as const) : ("AGREE" as const),
               text: used.length === 1 ? "Block Friday." : "Keep existing bookings.",
             });
           },
@@ -211,8 +211,8 @@ it.effect(
         Stream.filter((s) => s.room?.phase === "paused"),
         Stream.runHead,
       );
-      assert.strictEqual(result._tag === "Some" && result.value.room?.inline?.replies.length, 2);
-      assert.deepEqual(used, ["private-1", "private-2"]);
+      assert.strictEqual(result._tag === "Some" && result.value.room?.inline?.replies.length, 3);
+      assert.deepEqual(used, ["private-1", "private-2", "private-4"]);
       yield* Effect.gen(function* () {
         const restarted = yield* ConversationRooms;
         const snapshotAfterRestart = restarted.subscribe(threadId).pipe(
@@ -240,7 +240,7 @@ it.effect(
         assert.deepEqual(Array.from(hydration), [true, false]);
         profiles.set("private-3", "other-profile");
         assert.strictEqual((yield* snapshotAfterRestart).paused, false);
-        assert.strictEqual(used.length, 2);
+        assert.strictEqual(used.length, 3);
         yield* sql`UPDATE orchestration_v2_projection_runs SET ordinal=2 WHERE run_id='run'`;
         yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json) VALUES
          ('next','group','run','assistant',0,'2026','2026','{"text":"Block Friday.","attachments":[]}')`;
@@ -263,8 +263,15 @@ it.effect(
           Stream.filter((s) => s.room?.phase === "paused" && s.room.inline.anchor === "next"),
           Stream.runHead,
         );
-        assert.strictEqual(done._tag === "Some" && done.value.room?.inline?.replies.length, 4);
-        assert.deepEqual(used, ["private-1", "private-2", "private-2", "private-1"]);
+        assert.strictEqual(done._tag === "Some" && done.value.room?.inline?.replies.length, 6);
+        assert.deepEqual(used, [
+          "private-1",
+          "private-2",
+          "private-4",
+          "private-2",
+          "private-4",
+          "private-1",
+        ]);
         profiles.set("private-1", "replacement-profile");
         const changed = yield* snapshotAfterRestart;
         assert.strictEqual(changed.paused, true);
@@ -276,7 +283,7 @@ it.effect(
             consent: changed.consent,
           }),
         );
-        assert.strictEqual(used.length, 4);
+        assert.strictEqual(used.length, 6);
       }).pipe(Effect.provide(Layer.fresh(roomsLayer)));
 
       profiles.clear();
@@ -286,8 +293,8 @@ it.effect(
         const first = yield* recovered.subscribe(threadId).pipe(Stream.runHead);
         if (first._tag !== "Some" || !first.value.room) throw Error("Missing recovered group");
         assert.strictEqual(first.value.room.phase, "paused");
-        assert.strictEqual(first.value.room.inline.replies.length, 4);
-        assert.strictEqual(used.length, 4);
+        assert.strictEqual(first.value.room.inline.replies.length, 6);
+        assert.strictEqual(used.length, 6);
 
         yield* recovered.command({
           threadId,
@@ -318,7 +325,7 @@ it.effect(
           Stream.filter((s) => s.room?.phase === "paused"),
           Stream.runHead,
         );
-        assert.deepEqual(used.slice(4), ["private-1", "private-5"]);
+        assert.deepEqual(used.slice(6), ["private-1", "private-5"]);
       }).pipe(Effect.provide(Layer.fresh(roomsLayer)));
     }).pipe(
       Effect.provide(

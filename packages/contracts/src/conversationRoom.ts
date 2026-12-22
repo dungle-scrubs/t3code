@@ -28,7 +28,14 @@ const Seat = Schema.Struct({
   alias: Short,
 });
 const Message = Schema.Struct({ author: Short, text: Text, lead: Schema.Boolean });
-export const DiscussionAction = Schema.Literals(["SPEAK", "PASS", "HUMAN", "AGREE", "DISAGREE"]);
+export const DiscussionAction = Schema.Literals([
+  "SPEAK",
+  "PASS",
+  "HUMAN",
+  "AGREE",
+  "PARTIAL",
+  "DISAGREE",
+]);
 export type DiscussionAction = typeof DiscussionAction.Type;
 const Reaction = Schema.Struct({
   anchor: Short,

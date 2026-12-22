@@ -249,14 +249,13 @@ const makeRuntime = Effect.gen(function* () {
     for (const route of r.seats) {
       const key = ProviderInstanceId.make(route.instanceId);
       const instance = yield* registry.getInstance(key).pipe(Effect.mapError(failure));
-      if (route === r.seats[0]) primaryCanReply = simulated || instance?.driverKind === "pi";
-      const required = route !== r.seats[0] || primaryCanReply;
-      if (
-        required &&
-        !resolveProjectProviderInstanceEnabled(config, ProjectId.make(owner.project_id), key)
-      )
-        return yield* error("Provider disabled for this project");
-      if (!instance && !required) continue;
+      const main = route === r.seats[0];
+      const enabled = resolveProjectProviderInstanceEnabled(
+        config,
+        ProjectId.make(owner.project_id),
+        key,
+      );
+      if (!enabled && !main) return yield* error("Provider disabled for this project");
       if (!instance) return yield* error("No matching provider");
       const p = yield* instance.snapshot.getSnapshot;
       const selected = p.models.find((m) => m.slug === route.model);
@@ -281,22 +280,24 @@ const makeRuntime = Effect.gen(function* () {
         p.auth.workspaceId ?? "",
         label ?? "",
       );
-      if (!required) continue;
       if (!simulated) {
-        if (
-          key === reservedAccount ||
-          key === "devReplay" ||
-          !instance.textGeneration.generateDiscussion ||
-          !instance.enabled ||
-          !p.enabled ||
-          !p.installed ||
-          p.status === "error" ||
-          p.status === "disabled" ||
-          !isProviderAvailable(p) ||
-          !isProviderTextGenerationCapable(p) ||
-          p.auth.status !== "authenticated" ||
-          !p.models.some((m) => m.slug === route.model && m.supportsTextGeneration !== false)
-        )
+        const available =
+          enabled &&
+          key !== reservedAccount &&
+          key !== "devReplay" &&
+          !!instance.textGeneration.generateDiscussion &&
+          instance.enabled &&
+          p.enabled &&
+          p.installed &&
+          p.status !== "error" &&
+          p.status !== "disabled" &&
+          isProviderAvailable(p) &&
+          isProviderTextGenerationCapable(p) &&
+          p.auth.status === "authenticated" &&
+          !!selected &&
+          selected.supportsTextGeneration !== false;
+        if (main) primaryCanReply = available;
+        else if (!available)
           return yield* error(
             "This guest is unavailable. Check the model and account in provider settings.",
           );
@@ -531,12 +532,16 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
     id: ThreadId,
     initial: StoredRoom,
     order: StoredRoom["seats"][number][],
-    limit: number,
+    cycle: StoredRoom["seats"],
   ) {
     let room = initial;
     let published = 0;
+    const support = new Set([room.messages.at(-1)?.author]);
+    const callLimit = 6;
     const run = Effect.gen(function* () {
-      for (const [turn, seat] of order.entries()) {
+      for (let turn = 0; turn < callLimit; turn++) {
+        const seat = order.shift();
+        if (!seat) return;
         const inline = room.inline;
         const primary = room.seats[0];
         if (!primary) return;
@@ -544,6 +549,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
 
         yield* requireEnabled();
         const allowed = yield* access(id, room);
+        if (!guest && !allowed.primaryCanReply) return yield* error("Main model unavailable.");
         const guestLabels = maskSet(room, allowed.labels);
         const latest = yield* latestExchange(sql, id);
         if (latest.anchor !== inline.anchor) return yield* error("The conversation moved on.");
@@ -571,16 +577,22 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           Effect.mapError(() => error("No reply. Check the invited model.")),
         );
         const reply = readContribution(result.text, room, allowed.labels);
-        // A name can change who speaks next, never the set of invited speakers or turn limit.
-        const target =
-          reply && reply.action !== "PASS" && reply.action !== "HUMAN"
-            ? addressedSeats(reply.text, order.slice(turn + 1))[0]
-            : undefined;
-        if (target) {
-          order.splice(order.indexOf(target), 1);
-          order.splice(turn + 1, 0, target);
+        if (reply && reply.action !== "PASS") {
+          if (reply.action !== "AGREE") support.clear();
+          support.add(seat.alias);
+          if (cycle.length) {
+            const index = cycle.indexOf(seat);
+            order = [...cycle.slice(index + 1), ...cycle.slice(0, index)];
+          }
+          const target = addressedSeats(reply.text, order)[0];
+          if (target) {
+            order.splice(order.indexOf(target), 1);
+            order.unshift(target);
+          }
         }
-        const following = order[turn + 1];
+        const following = order[0];
+        const agreed = reply?.action === "AGREE" && room.seats.every((s) => support.has(s.alias));
+        const again = !agreed && reply?.action !== "HUMAN" && turn + 1 < callLimit && !!following;
         const updated = yield* executor.withLock(
           id,
           Effect.gen(function* () {
@@ -606,7 +618,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
               });
             const reacted = reply ? { ...room, inline: { ...inline, reactions } } : room;
             if (!reply || reply.action === "PASS") {
-              if (reply && following && room.seats.length > 2)
+              if (reply && following && again)
                 return yield* save(id, { ...reacted, next: following.alias });
               const reason = !reply
                 ? "Could not share this reply."
@@ -619,14 +631,11 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
               return;
             }
             published++;
-            const again = reply.action !== "HUMAN" && published < limit && following !== undefined;
-            const guests = room.seats.slice(1);
-            const next =
-              following ??
-              guests[(guests.findIndex((g) => g.alias === seat.alias) + 1) % guests.length];
+            const next = following;
             return yield* save(id, {
               ...room,
               next: next?.alias ?? "",
+              reason: agreed ? "Agreed" : "",
               phase: again ? "answer" : reply.action === "HUMAN" ? "human" : "paused",
               messages: [...room.messages, { author: seat.alias, text: reply.text, lead: !guest }],
               inline: {
@@ -831,12 +840,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           )
         )
           return yield* error("Choose up to three different guests.");
-        if (
-          more &&
-          (current?.phase !== "paused" ||
-            current.inline.anchor !== anchor ||
-            current.messages.length >= 12)
-        )
+        if (more && (current?.phase !== "paused" || current.inline.anchor !== anchor))
           return yield* error("Send a new message to continue.");
         const aliases = ["B", "C", "D"].filter((alias) => !present.some((s) => s.alias === alias));
         const names = ["A", ...present.map((s) => s.alias), ...aliases];
@@ -861,12 +865,12 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             : (ordinal - 1) % participants.length;
         const addressed =
           action.type === "respond" ? addressedSeats(latest.question ?? "", state.seats) : [];
-        const order = addressed.length
+        let order = addressed.length
           ? addressed.filter((seat) => seat.alias !== "A")
           : adding
             ? participants.slice(present.length)
             : [...participants.slice(offset), ...participants.slice(0, offset)];
-        const limit = Math.min(2, 12 - (more ? (current?.messages.length ?? 2) : 2));
+
         const inline = {
           anchor,
           run,
@@ -902,32 +906,41 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
         };
         const allowed = yield* access(id, next);
         const guestLabels = maskSet(next, allowed.labels);
-        const remaining = adding
-          ? Math.max(0, 2 - inline.replies.filter((r) => r.anchor === anchor).length)
-          : limit;
-        if (
-          !addressed.length &&
-          participants.length === 1 &&
-          state.seats[0] &&
-          allowed.primaryCanReply
-        ) {
-          if (more && current?.inline.next === "primary") order.unshift(state.seats[0]);
+        const cycle =
+          addressed.length || adding
+            ? []
+            : state.seats.filter((s) => s.alias !== "A" || allowed.primaryCanReply);
+        const last = next.messages.at(-1)?.author;
+        const lastReply = roomReactionTarget(next);
+        const lastRoute =
+          lastReply === null ? primary : inline.replies.find((r) => r.id === lastReply)?.speaker;
+        if (cycle.length && allowed.primaryCanReply && state.seats[0]) {
+          if (more && (current?.next === "A" || participants.length === 1))
+            order.unshift(state.seats[0]);
           else order.push(state.seats[0]);
         }
+        order = order.filter(
+          (s) => s.alias !== last && (!lastRoute || !sameRoomRoute(s, lastRoute)),
+        );
         const checked: StoredRoom = {
           ...guestCopy(next, guestLabels),
           heldLabels: allowed.labels,
           next: order[0]?.alias ?? "",
           inline: { ...inline, next: order[0]?.alias === "A" ? "primary" : "guest" },
         };
-        if (!order.length || !remaining || (adding && existing.phase === "human")) {
+        if (
+          !order.length ||
+          (adding &&
+            (existing.phase === "human" ||
+              inline.replies.filter((r) => r.anchor === anchor).length >= 2))
+        ) {
           yield* save(id, stop(checked, "", existing?.phase === "human" ? "human" : "paused"));
           return;
         }
         if (action.type === "respond" && current && running(current))
           yield* FiberMap.remove(workers, id);
         const updated = yield* save(id, checked);
-        yield* FiberMap.run(workers, id, discuss(id, updated, order, remaining));
+        yield* FiberMap.run(workers, id, discuss(id, updated, order, cycle));
       }).pipe(
         Effect.catchTags({
           RoomError: (failure) =>
