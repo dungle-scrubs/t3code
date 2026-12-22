@@ -1,10 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { isAtomCommandInterrupted, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type {
   EnvironmentThreadShell,
   ThreadStructureVisibleTurnItem,
 } from "@t3tools/client-runtime/state/shell";
+import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import { presentPendingBackgroundWork } from "@t3tools/client-runtime/state/thread-execution";
 import { resolveThreadWaitStatus } from "@t3tools/client-runtime/state/thread-wait-status";
 import {
@@ -12,7 +14,7 @@ import {
   pullRequestWatchTaskId,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { pullRequestWaitRowLabel } from "@t3tools/shared/pullRequestWaitStatusCopy";
-import { msg, useMessages, useLocale } from "gt-react";
+import { T, msg, useMessages, useLocale } from "gt-react";
 import {
   ActivityIcon,
   CalendarClockIcon,
@@ -22,6 +24,11 @@ import {
   UsersIcon,
 } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { useNowAfter } from "~/hooks/useDeadline";
+import { useThreadActions } from "~/hooks/useThreadActions";
+import { useEnvironmentScopeDenied } from "~/state/session";
+import { InlineButton } from "../ui/button";
+import { stackedThreadToast, toastManager } from "../ui/toast";
 import { useNowMinute } from "~/hooks/useNowMinute";
 import { useClientSettings } from "~/hooks/useSettings";
 import { getDocumentActivity, subscribeDocumentActivity } from "~/lib/documentActivity";
@@ -88,6 +95,35 @@ function useSummary(thread: EnvironmentThreadShell, activity: string | null) {
   return allowed && result?.run === run && result?.activity === activity ? result?.text : null;
 }
 
+function SnoozeUntilRetry({ thread, until }: { thread: EnvironmentThreadShell; until: string }) {
+  const { snoozeThread } = useThreadActions();
+  const denied = useEnvironmentScopeDenied(thread.environmentId, AuthOrchestrationOperateScope);
+  const [pending, setPending] = useState(false);
+  const m = useMessages();
+  const deadline = Date.parse(until);
+  const now = useNowAfter(Number.isFinite(deadline) ? deadline : null);
+  if (denied || !(deadline > now) || !canSnooze(thread, { now: new Date(now).toISOString() }))
+    return null;
+
+  async function snooze() {
+    if (pending || deadline <= Date.now()) return;
+    setPending(true);
+    const result = await snoozeThread(scopeThreadRef(thread.environmentId, thread.id), until);
+    setPending(false);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      toastManager.add(
+        stackedThreadToast({ type: "error", title: m(msg("Failed to snooze thread")) }),
+      );
+    }
+  }
+
+  return (
+    <InlineButton touchTarget="padded" disabled={pending} onClick={() => void snooze()}>
+      <T context="verb">Snooze</T>
+    </InlineButton>
+  );
+}
+
 function describeActivity(
   { thread, items, tasks }: ActivityProps,
   now: number,
@@ -108,10 +144,13 @@ function describeActivity(
     if (retry?.nextRetryAt) {
       const time = formatUpcomingTimestamp(retry.nextRetryAt, format, now, undefined, m);
       const label = m(msg`Waiting until ${{ time }}`);
-      return plain(
-        retry.description ? `${label} · ${retry.description}` : label,
-        <CalendarClockIcon className="text-snoozed-foreground" />,
-      );
+      return {
+        ...plain(
+          retry.description ? `${label} · ${retry.description}` : label,
+          <CalendarClockIcon className="text-snoozed-foreground" />,
+        ),
+        actions: <SnoozeUntilRetry thread={thread} until={retry.nextRetryAt} />,
+      };
     }
     const watch = resolveThreadWaitStatus({
       now,
@@ -257,7 +296,14 @@ export function WorkingActivity(props: ActivityProps) {
   const text = summary ?? title;
   return (
     <div data-working-activity="" className="bg-background pt-1">
-      <ThreadNowLine item={{ id: "working-activity", icon, title: text }} />
+      <ThreadNowLine
+        item={{
+          id: "working-activity",
+          icon,
+          title: text,
+          actions: "actions" in details ? details.actions : null,
+        }}
+      />
     </div>
   );
 }
