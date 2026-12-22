@@ -192,6 +192,63 @@ const layer = Layer.mergeAll(
   NodeCrypto.layerSecureRandom,
   Executor.layer,
 );
+it.layer(layer)("Reinvite after restart", (test) => {
+  test.effect(
+    "confirms all guests after a group follow-up even if readiness recovers during the click",
+    () =>
+      Effect.gen(function* () {
+        yield* seed;
+        yield* beforeInvite;
+        const consent = "ok";
+        let identity = "initial";
+        let calls = 0;
+        const rooms = yield* makeRooms({
+          consent: Effect.succeed(consent),
+          invitationAccounts: () => Effect.succeed({ A: "primary", B: identity, C: "other" }),
+          prepareInvite: () =>
+            Effect.sync(() => {
+              if (identity === "loading") identity = "renewed";
+            }),
+          access: labelledAccess,
+          invoke: () => {
+            calls++;
+            return Effect.die("No replay");
+          },
+          dev: false,
+          accounts: () => Effect.succeed([]),
+        });
+        const action = {
+          type: "joinThread" as const,
+          primary: primarySeat,
+          guest: guestSeat,
+          additionalGuests: [{ instanceId: "second", model: "other" }],
+          anchor: "old-a",
+        };
+        yield* rooms.command({ threadId, version: 0, consent, action });
+        const group = yield* waitFor(rooms, "human");
+        yield* seedExchange({
+          questionId: "room-followup:room:before:1",
+          question: "internal",
+          answer: "Done.",
+        });
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE orchestration_v2_projection_messages SET payload_json=json_set(payload_json,'$.createdBy','agent','$.creationSource','server','$.notification.source.kind','background_task') WHERE role='user' AND run_id='run'`;
+        identity = "renewed";
+        yield* Effect.flip(rooms.command({ threadId, version: group.version, consent, action }));
+        const rejoin = { ...action, anchor: "answer" };
+        yield* rooms.command({ threadId, version: group.version, consent, action: rejoin });
+        const renewed = yield* waitFor(rooms, "human");
+        assert.deepEqual(renewed.seats, group.seats);
+        assert.deepEqual(renewed.messages, []);
+        assert.strictEqual(renewed.inline.anchor, "answer");
+        identity = "loading";
+        yield* rooms.command({ threadId, version: renewed.version, consent, action: rejoin });
+        assert.strictEqual(calls, 0);
+        assert.deepEqual((yield* waitFor(rooms, "human")).seats, group.seats);
+      }),
+  );
+});
+
 for (const scenario of ["clarification", "choice", "agreement", "verification"] as const) {
   it.layer(layer)("Group handback " + scenario, (test) => {
     test.effect("hands back once and expires when the thread advances", () =>

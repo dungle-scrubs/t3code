@@ -856,6 +856,25 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
       ),
     );
   });
+  const latestReply = Effect.fn("Rooms.latestReply")(function* (id: ThreadId) {
+    const [latest] = yield* sql<{
+      anchor: string;
+      ordinal: number;
+      run: string;
+      instanceId: string;
+      model: string;
+    }>`
+      SELECT a.message_id AS anchor, r.ordinal, r.run_id AS run, r.provider_instance_id AS instanceId, json_extract(r.payload_json,'$.modelSelection.model') AS model
+      FROM orchestration_v2_projection_runs r
+      JOIN orchestration_v2_projection_messages a ON a.thread_id=r.thread_id AND a.run_id=r.run_id
+      JOIN orchestration_v2_projection_turn_items t ON t.thread_id=r.thread_id AND t.run_id=r.run_id
+        AND t.type='assistant_message' AND json_extract(t.payload_json,'$.messageId')=a.message_id
+      WHERE r.thread_id=${id} AND r.status='completed'
+        AND r.ordinal=(SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=${id})
+        AND a.role='assistant' AND a.streaming=0 AND t.status='completed' AND t.parent_item_id IS NULL
+      ORDER BY t.ordinal DESC LIMIT 1`.pipe(Effect.mapError(failure));
+    return latest;
+  });
   // Failed automatic invitations have no client waiting for an RPC error.
   const recordBlocked = Effect.fn("Rooms.recordBlocked")(function* (
     id: ThreadId,
@@ -865,23 +884,20 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
     yield* requireEnabled();
     const current = yield* read(id);
     if (!current || current.phase === "ended") return;
-    const [latest] = yield* sql<{ anchor: string; ordinal: number }>`
-      SELECT a.message_id AS anchor, r.ordinal
-      FROM orchestration_v2_projection_runs r
-      JOIN orchestration_v2_projection_messages a ON a.thread_id=r.thread_id AND a.run_id=r.run_id
-      JOIN orchestration_v2_projection_turn_items t ON t.thread_id=r.thread_id AND t.run_id=r.run_id
-        AND t.type='assistant_message' AND json_extract(t.payload_json,'$.messageId')=a.message_id
-      WHERE r.thread_id=${id} AND r.run_id=${run} AND r.status='completed'
-        AND r.ordinal=(SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=${id})
-        AND a.role='assistant' AND a.streaming=0 AND t.status='completed' AND t.parent_item_id IS NULL
-      ORDER BY t.ordinal DESC LIMIT 1`.pipe(Effect.mapError(failure));
-    if (!latest || latest.ordinal <= current.inline.ordinal) return;
+    const latest = yield* latestReply(id);
+    if (!latest || latest.run !== run || latest.ordinal <= current.inline.ordinal) return;
     yield* save(id, {
       ...current,
       phase: "human",
       reason,
       messages: [],
-      inline: { ...current.inline, ...latest, run, next: "guest" },
+      inline: {
+        ...current.inline,
+        anchor: latest.anchor,
+        ordinal: latest.ordinal,
+        run,
+        next: "guest",
+      },
     });
   });
   const command = Effect.fn("Rooms.command")(function* ({
@@ -999,17 +1015,30 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             );
           if (auto.length) return;
         }
-        const latest = yield* latestExchange(sql, id);
+        const joining = action.type === "joinThread";
+        const existing = current && current.phase !== "ended" ? current : null;
+        const present = existing?.seats.slice(1) ?? [];
+        const requested = joining ? [action.guest, ...(action.additionalGuests ?? [])] : [];
+        const renewing = !!existing && !(yield* confirmed(existing, revision));
+        // A refresh can finish while the confirmation button is in flight.
+        const reconfirm =
+          joining &&
+          !!existing &&
+          !!reviewed &&
+          (renewing || !!invitationAccounts) &&
+          requested.length <= present.length + 1 &&
+          present.every((s, i) => requested[i] && sameRoomRoute(s, requested[i]));
+        const exchange = reconfirm ? null : yield* latestExchange(sql, id);
+        const latest = exchange ?? (yield* latestReply(id));
+        if (!latest) return yield* error("Choose the latest reply.");
         if (action.type === "respond") {
           // A wake the provider sent itself is not an answer to the human. It never spends a guest.
-          if (latest.question === null) return;
+          if (exchange?.question === null) return;
           if (latest.run !== action.runId || !current || latest.ordinal <= current.inline.ordinal)
             return;
         } else if (latest.anchor !== action.anchor) return yield* error("Choose the latest reply.");
         const { anchor, run, ordinal } = latest;
-        const joining = action.type === "joinThread";
         const more = action.type === "continueDiscussion";
-        const existing = current && current.phase !== "ended" ? current : null;
         const primary = joining ? action.primary : existing?.seats[0];
         if (
           !primary ||
@@ -1017,20 +1046,11 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           (existing && (!existing.seats[0] || !sameRoomRoute(existing.seats[0], primary)))
         )
           return yield* error("Check the current thread model.");
-        const present = existing?.seats.slice(1) ?? [];
-        const requested = joining ? [action.guest, ...(action.additionalGuests ?? [])] : [];
-        const renewing = !!existing && !(yield* confirmed(existing, revision));
-        if (
-          renewing &&
-          (!joining ||
-            !reviewed ||
-            requested.length > present.length + 1 ||
-            present.some((s, i) => !requested[i] || !sameRoomRoute(s, requested[i])))
-        )
+        if (renewing && !reconfirm)
           return yield* error("Invite the group again to confirm the accounts.");
         if (existing && running(existing) && action.type !== "respond")
           return yield* error("Wait for the current reply.");
-        const guests = renewing ? requested : [...present, ...requested];
+        const guests = reconfirm ? requested : [...present, ...requested];
         if (
           !guests.length ||
           guests.length > 3 ||
@@ -1065,7 +1085,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             )
           : (ordinal - 1) % participants.length;
         const addressed =
-          action.type === "respond" ? addressedSeats(latest.question ?? "", state.seats) : [];
+          action.type === "respond" ? addressedSeats(exchange?.question ?? "", state.seats) : [];
         let order = addressed.length
           ? addressed.filter((seat) => seat.alias !== "A")
           : [...participants.slice(offset), ...participants.slice(0, offset)];
@@ -1099,16 +1119,17 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
               }
             : {}),
           lastHumanSend: version + 1,
-          messages: joining
-            ? []
-            : more && current
-              ? current.messages
-              : latest.question === null
-                ? [{ author: "A", text: latest.answer, lead: true }]
-                : [
-                    { author: "Human", text: latest.question, lead: false },
-                    { author: "A", text: latest.answer, lead: true },
-                  ],
+          messages:
+            joining || !exchange
+              ? []
+              : more && current
+                ? current.messages
+                : exchange.question === null
+                  ? [{ author: "A", text: exchange.answer, lead: true }]
+                  : [
+                      { author: "Human", text: exchange.question, lead: false },
+                      { author: "A", text: exchange.answer, lead: true },
+                    ],
         };
         if (
           joining &&
@@ -1141,13 +1162,13 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
         );
         const checked: StoredRoom = {
           ...guestCopy(next, guestLabels),
-          ...(!more && latest.question
+          ...(!more && exchange?.question
             ? {
                 brief: cleanBrief(
                   evolveBrief(
                     next.brief,
-                    cleanContext(latest.question, guestLabels),
-                    cleanContext(latest.answer, guestLabels),
+                    cleanContext(exchange.question, guestLabels),
+                    cleanContext(exchange.answer, guestLabels),
                     next.pinned ?? [],
                   ),
                   guestLabels,
