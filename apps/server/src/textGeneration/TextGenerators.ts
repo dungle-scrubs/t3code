@@ -55,6 +55,10 @@ export class TextGenerators extends Context.Service<
     readonly runner: (
       id: ProviderInstanceId,
     ) => Effect.Effect<TextGenerationOperations.Runner | undefined>;
+    readonly classifyRoom: (
+      socketPath: string,
+      signals: readonly string[],
+    ) => Effect.Effect<string | undefined>;
     readonly classifyPurpose: (
       id: PurposeClassifier,
       state: PurposeEvidence,
@@ -316,6 +320,55 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  const classifyRoom = Effect.fn("TextGenerators.classifyRoom")(
+    function* (socketPath: string, signals: readonly string[]) {
+      const request = (yield* classifierRequest({ socketPath })).pipe(
+        HttpClientRequest.bodyJsonUnsafe({
+          model: "jev-1.13.0",
+          state: { signals },
+          questions: {
+            discussion: {
+              type: "choice",
+              instructions:
+                "Assess anonymous turn signals in order. An agreement applies only to the immediately preceding point. A pass is not agreement. Choose unsure if the signals alone cannot distinguish outcomes.",
+              criteria: {
+                progress: "Participants are converging after a change in position.",
+                unresolved: "A participant still needs an answer to a recent objection.",
+                repetitive: "Participants repeat the same sequence without progress.",
+                settled: "Participants have independently endorsed the same point.",
+                unsure: "No clear signal.",
+              },
+            },
+          },
+        }),
+      );
+      const result = yield* sendJson(
+        "Jev",
+        request,
+        Schema.Struct({
+          answers: Schema.Struct({
+            discussion: Schema.Struct({
+              type: Schema.Literal("choice"),
+              choice: Schema.Literals([
+                "progress",
+                "unresolved",
+                "repetitive",
+                "settled",
+                "unsure",
+              ]),
+              confidence: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
+            }),
+          }),
+        }),
+      ).pipe(
+        Effect.provide(NodeHttpClient.layerNodeHttpOptions({ socketPath })),
+        Effect.timeout("3 seconds"),
+      );
+      const answer = result.answers.discussion;
+      return answer.confidence >= 0.8 ? answer.choice : undefined;
+    },
+    Effect.orElseSucceed(() => undefined),
+  );
   const classifyPurpose = Effect.fn("TextGenerators.classifyPurpose")(function* (
     id: PurposeClassifier,
     state: PurposeEvidence,
@@ -348,6 +401,7 @@ export const make = Effect.gen(function* () {
     runner,
     listModels,
     localQwen,
+    classifyRoom,
     classifyPurpose,
     summarizeWorkingActivity,
   });

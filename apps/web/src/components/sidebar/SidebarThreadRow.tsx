@@ -90,7 +90,7 @@ import { useNowMinute } from "../../hooks/useNowMinute";
 import { vcsEnvironment, vcsBranchRevalidation } from "../../state/vcs";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { serverEnvironment } from "../../state/server";
-import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentQuery, useEnvironmentQueryData } from "../../state/query";
 import { threadEnvironment } from "../../state/threads";
 import {
   readEnvironmentScope,
@@ -128,10 +128,12 @@ import {
   type SidebarSection,
   resolveThreadLastVisitedAt,
   resolveWorkingStartedAt,
+  roomDiscussionThreadStatus,
   useRetainedValue,
   withoutRemovedCheckout,
   useSidebarRowSubscriptionLease,
   setFileDragActive,
+  workingRoomThreadIds,
 } from "../Sidebar.logic";
 import { resolveLocalCheckoutBranchMismatch } from "../BranchToolbar.logic";
 import {
@@ -307,6 +309,23 @@ function SidebarGroupBadge({ thread }: { thread: SidebarThreadSummary }) {
       {count}
     </SharedTooltipTrigger>
   );
+}
+
+/**
+ * The thread's group discussion is still running after its primary run ended. Shares the
+ * room snapshot subscription the group badge reads, so it stays off when rooms are disabled
+ * or the connection cannot command them.
+ */
+function useThreadRoomWorking(thread: SidebarThreadSummary): boolean {
+  const { environmentId, id } = thread;
+  const enabled = useEnvironmentSettings(environmentId, (s) => s.groupConversationsEnabled);
+  const allowed = useAtomValue(serverEnvironment.roomCommand.permissionAtom(environmentId));
+  const data = useEnvironmentQueryData(
+    enabled && allowed
+      ? serverEnvironment.roomLive({ environmentId, input: { threadId: null } })
+      : null,
+  );
+  return workingRoomThreadIds(data).has(id);
 }
 
 export function SidebarProviderStack(props: {
@@ -893,9 +912,13 @@ export function resolveSidebarThreadStatus(
   wokeAt: string | null,
   gt: ReturnType<typeof useGT>,
   waitLabel?: string | null | undefined,
+  roomWorking = false,
 ) {
   const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
-  const status = resolveThreadListRowStatus({ ...thread, lastVisitedAt });
+  const status = roomDiscussionThreadStatus(
+    resolveThreadListRowStatus({ ...thread, lastVisitedAt }),
+    roomWorking,
+  );
   const wokeAtDate = wokeAt === null ? null : parseTimestampDate(wokeAt);
   const lastVisitedDate = lastVisitedAt === undefined ? null : parseTimestampDate(lastVisitedAt);
   const isWoke =
@@ -1223,12 +1246,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     ? resolveThreadCurrentPullRequestLink(thread.pullRequests)
     : null;
 
+  const roomWorking = useThreadRoomWorking(thread);
   const {
     isUnread,
     status,
     isWoke,
     topStatus: originalStatus,
-  } = resolveSidebarThreadStatus(thread, lastVisitedAt, props.wokeAt, gt);
+  } = resolveSidebarThreadStatus(thread, lastVisitedAt, props.wokeAt, gt, undefined, roomWorking);
   const topStatus =
     originalStatus?.icon === "done" && (props.section === "ready" || props.section === "pinned")
       ? {

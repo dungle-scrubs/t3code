@@ -8,6 +8,7 @@ import { type ThreadListSection } from "@t3tools/client-runtime/state/thread-lis
 import {
   hasUnseenCompletion,
   resolveThreadListStatus,
+  type ThreadListStatus,
   type ThreadListStatusInput,
   waitsOnlyOnUserAction,
 } from "@t3tools/client-runtime/state/thread-status";
@@ -1338,6 +1339,87 @@ export function resolveWorkingStartedAt(
   thread: Pick<SidebarThreadSummary, "latestRun" | "runtime">,
 ): string | null {
   return resolveThreadWorkingStartedAt(thread);
+}
+
+const EMPTY_WORKING_ROOMS: ReadonlySet<string> = new Set();
+
+/** Thread ids whose group discussion is still running, from the environment's room snapshot. */
+export function workingRoomThreadIds(
+  snapshot: { readonly workingRooms?: readonly string[] | undefined } | null | undefined,
+): ReadonlySet<string> {
+  const rooms = snapshot?.workingRooms;
+  return rooms === undefined || rooms.length === 0 ? EMPTY_WORKING_ROOMS : new Set(rooms);
+}
+
+/**
+ * A room whose guests are still discussing keeps reading as Working after the primary run
+ * ends. The thread's own questions come first, so requests and approvals keep their status.
+ */
+export function roomDiscussionThreadStatus(
+  status: ThreadListStatus,
+  roomWorking: boolean,
+): ThreadListStatus {
+  return roomWorking && (status === "waiting" || status === "ready") ? "working" : status;
+}
+
+/** Same gate for shelf placement, where no row status has been resolved yet. */
+export function isRoomDiscussionWorking(
+  thread: Pick<
+    SidebarThreadSummary,
+    | "hasPendingApprovals"
+    | "hasPendingUserInput"
+    | "pendingSubagentRequest"
+    | "pendingGuestMessageCount"
+  >,
+  roomWorking: boolean,
+): boolean {
+  return (
+    roomWorking &&
+    !thread.hasPendingApprovals &&
+    !thread.hasPendingUserInput &&
+    thread.pendingSubagentRequest == null &&
+    (thread.pendingGuestMessageCount ?? 0) === 0
+  );
+}
+
+export function createSidebarRoomWorkingRooms() {
+  const idsByEnvironment = new Map<EnvironmentId, ReadonlySet<string>>();
+  const listeners = new Set<() => void>();
+  let version = 0;
+  const notify = () => {
+    version++;
+    for (const listener of listeners) listener();
+  };
+  return {
+    set(environmentId: EnvironmentId, ids: ReadonlySet<string>) {
+      const current = idsByEnvironment.get(environmentId);
+      if (
+        current === ids ||
+        (current !== undefined &&
+          current.size === ids.size &&
+          [...ids].every((id) => current.has(id)))
+      ) {
+        return;
+      }
+      idsByEnvironment.set(environmentId, ids);
+      notify();
+    },
+    remove(environmentId: EnvironmentId) {
+      if (!idsByEnvironment.delete(environmentId)) return;
+      notify();
+    },
+    /** True when the environment reports the thread's group discussion still running. */
+    has(environmentId: EnvironmentId, threadId: string) {
+      return idsByEnvironment.get(environmentId)?.has(threadId) === true;
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getSnapshot: () => version,
+  };
 }
 
 export function resolveThreadStatusPill(input: {

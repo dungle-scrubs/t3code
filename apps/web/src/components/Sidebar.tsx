@@ -1,5 +1,8 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { type M, msg, T, useGT, useMessages, plural, part } from "gt-react";
+import { useEnvironmentSettings } from "../hooks/useSettings";
+import { useEnvironmentQueryData } from "../state/query";
+import { serverEnvironment } from "../state/server";
 import { useSearchQueryHistoryStore } from "../searchQueryHistoryStore";
 import { attachSidebarTree } from "../lib/sidebarTree";
 import { type EnvironmentId, type ScopedProjectRef } from "@t3tools/contracts";
@@ -246,6 +249,9 @@ import {
   type SidebarSection,
   threadListSectionOf,
   type ThreadVisit,
+  createSidebarRoomWorkingRooms,
+  isRoomDiscussionWorking,
+  workingRoomThreadIds,
 } from "./Sidebar.logic";
 import {
   createSidebarCollisionDetection,
@@ -433,6 +439,7 @@ const SNOOZED_SHELF_EXPANDED_KEY = "t3code:sidebar:snoozed-expanded";
 const WORKING_SHELF_EXPANDED_KEY = "t3code:sidebar:working-expanded";
 
 const inboxReturns = createInboxReturnTracker();
+const sidebarRoomWorkingRooms = createSidebarRoomWorkingRooms();
 const sortSettled = createMemoizedSettledThreadSorter<EnvironmentThreadShell>();
 
 type SidebarOptimisticDrop = {
@@ -517,6 +524,29 @@ function threadShellKey(thread: Pick<SidebarThreadSummary, "environmentId" | "id
   return scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
 }
 
+/**
+ * Keeps the sidebar's shared room-working report current. Shares the room snapshot
+ * subscription the group badge reads, so it stays off when rooms are disabled or the
+ * connection cannot command them.
+ */
+function SidebarRoomWorkingObserver(props: { readonly environmentId: EnvironmentId }) {
+  const { environmentId } = props;
+  const enabled = useEnvironmentSettings(environmentId, (s) => s.groupConversationsEnabled);
+  const allowed = useAtomValue(serverEnvironment.roomCommand.permissionAtom(environmentId));
+  const data = useEnvironmentQueryData(
+    enabled && allowed
+      ? serverEnvironment.roomLive({ environmentId, input: { threadId: null } })
+      : null,
+  );
+  const ids = workingRoomThreadIds(data);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the module-level room-working report the sidebar partition reads in step with the room snapshot subscription while this environment is mounted.
+  useEffect(() => {
+    sidebarRoomWorkingRooms.set(environmentId, ids);
+    return () => sidebarRoomWorkingRooms.remove(environmentId);
+  }, [environmentId, ids]);
+  return null;
+}
+
 const NO_DRAGGED_ORDER: readonly string[] = [];
 function resolveDraggedSettledOrder(
   drag: { readonly activeKey: string; readonly occurredAt: string },
@@ -577,6 +607,10 @@ function useSidebarThreads(input: {
     inboxReturns.subscribe,
     inboxReturns.getSnapshot,
   );
+  const roomWorkingVersion = useSyncExternalStore(
+    sidebarRoomWorkingRooms.subscribe,
+    sidebarRoomWorkingRooms.getSnapshot,
+  );
   // Minute-quantized clocks would delay second-precise snooze wakes by up to a minute.
   const snoozeWakeClock = useSnoozeWakeClock(threads);
   const [settledShelfExpanded, setSettledShelfExpanded] = useLocalStorage(
@@ -624,7 +658,7 @@ function useSidebarThreads(input: {
     optimisticDrop,
     workingShelfEnabled,
     sortActiveBySend: folderGroups !== null,
-    clockKey: `${snoozeWakeClock}:${inboxReturnsVersion}`,
+    clockKey: `${snoozeWakeClock}:${inboxReturnsVersion}:${roomWorkingVersion}`,
   });
 
   const { pinnedThreads, workingThreads, snoozedThreads, settledThreads } = partition;
@@ -801,6 +835,10 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
   } = input;
   const preciseNow = new Date().toISOString();
   const inboxObservation = inboxReturns.observe(workingShelfEnabled ? threads : null);
+  // A room whose guests are still discussing stays in Working after its primary run ends.
+  const roomIsWorking = (thread: EnvironmentThreadShell) =>
+    sidebarRoomWorkingRooms.has(thread.environmentId, thread.id) &&
+    isRoomDiscussionWorking(thread, true);
   // Availability gates dragging only; sorting stays consistent across clients.
   const partition = partitionThreadList({
     threads,
@@ -809,7 +847,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     delegatedUnderParent,
     workingShelfEnabled,
     sortActiveBySend,
-    isWorking: inboxObservation.isWorking,
+    isWorking: (thread) => inboxObservation.isWorking(thread) || roomIsWorking(thread),
     inboxReturnAt: inboxObservation.returnedAt,
     sortSettled,
     overrideThread:
@@ -1292,6 +1330,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     excludedEnvironmentIds.size === 0
       ? allThreads
       : allThreads.filter((thread) => !excludedEnvironmentIds.has(thread.environmentId));
+  // One observer per environment with listed threads feeds the room-working report the
+  // partition reads; pinned and snoozed placement is decided inside the partition.
+  const roomEnvironmentIds = new Set(threads.map((thread) => thread.environmentId));
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
   const listedThreads =
     promotingDraftThreadKeys.length === 0
@@ -3866,6 +3907,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const newThreadInProjectShortcutLabel = shortcutLabelForCommand(keybindings, "chat.newLocal");
   return (
     <SidebarFolderDrop>
+      {[...roomEnvironmentIds].map((environmentId) => (
+        <SidebarRoomWorkingObserver key={environmentId} environmentId={environmentId} />
+      ))}
       <SidebarChromeHeader isElectron={isElectron} />
       <SidebarContent
         ref={sidebarContentRef}

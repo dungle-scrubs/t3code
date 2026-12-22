@@ -29,13 +29,16 @@ import {
   type RoomRoute,
   type RoomCommand,
   type RoomSnapshot,
-  type ThreadId,
+  ThreadId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
+import * as Generators from "./textGeneration/TextGenerators.ts";
+import * as Queue from "effect/Queue";
+import { roomFollowup, type PendingFollowup } from "./rooms/followup.ts";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -58,6 +61,7 @@ export type RoomProviderInput = RoomRoute & {
 export class ConversationRooms extends Context.Service<
   ConversationRooms,
   {
+    readonly takeFollowup: Effect.Effect<PendingFollowup>;
     readonly subscribe: (id: ThreadId | null) => Stream.Stream<RoomSnapshot, RoomError>;
     readonly interruptForRun: (id: ThreadId, ordinal: number) => Effect.Effect<void>;
     readonly command: (command: RoomCommand) => Effect.Effect<void, RoomError>;
@@ -100,7 +104,9 @@ const encode = Schema.encodeEffect(Schema.fromJsonString(StoredRoom));
 const matchesInvitation = (room: StoredRoom, keys: Readonly<Record<string, string>>) =>
   room.seats.every((s) => !!keys[s.alias] && room.invitationAccounts?.[s.alias] === keys[s.alias]);
 const makeRuntime = Effect.gen(function* () {
-  const dev = (yield* ServerConfig).devUrl !== undefined;
+  const config = yield* ServerConfig;
+  const dev = config.devUrl !== undefined;
+  const generators = yield* Effect.serviceOption(Generators.TextGenerators);
   const registry = yield* ProviderInstanceRegistry;
   const digest = yield* Digest.Digest;
   const providerChanges = (yield* ProviderRegistry).streamChanges.pipe(
@@ -345,7 +351,25 @@ const makeRuntime = Effect.gen(function* () {
       )
       .map((instance) => String(instance.instanceId));
   });
+  const useSocket =
+    !dev &&
+    config.mode === "desktop" &&
+    (yield* fs.readFileString(path.join(config.baseDir, "thread-purpose.json")).pipe(
+      Effect.flatMap(
+        Schema.decodeUnknownEffect(
+          Schema.fromJsonString(Schema.Struct({ jevSocket: Schema.Boolean })),
+        ),
+      ),
+      Effect.map((s) => s.jevSocket),
+      Effect.orElseSucceed(() => false),
+    ));
   return {
+    ...(useSocket && generators._tag === "Some"
+      ? {
+          classify: (signals: readonly string[]) =>
+            generators.value.classifyRoom(path.join(config.baseDir, "purpose-jev.sock"), signals),
+        }
+      : {}),
     access,
     invitationAccounts,
     providerChanges,
@@ -365,8 +389,10 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
   accounts,
   consent,
   invitationAccounts,
+  classify,
   providerChanges = Stream.empty,
 }: {
+  classify?: (signals: readonly string[]) => Effect.Effect<string | undefined>;
   providerChanges?: Stream.Stream<void>;
   invitationAccounts?: (
     seats: StoredRoom["seats"],
@@ -385,6 +411,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
 }) {
   const sql = yield* SqlClient.SqlClient;
   const executor = yield* Executor.ThreadCommandExecutor;
+  const followups = yield* Queue.unbounded<PendingFollowup>();
   const workers = yield* FiberMap.make<ThreadId, void, RoomError>();
   const responding = new Map<ThreadId, number>();
   const changes = yield* PubSub.unbounded<ThreadId | null>();
@@ -418,27 +445,30 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
     Stream.unwrap(
       Effect.gen(function* () {
         const sub = yield* PubSub.subscribe(changes);
-        // One count-only subscription per environment, shared by all sidebar rows.
+        // One activity subscription per environment, shared by all sidebar rows.
         if (id === null) {
           const counts = Effect.gen(function* () {
             const rows = (yield* enabled)
-              ? yield* sql<{ thread_id: string; guests: number }>`
-              SELECT thread_id, json_array_length(state,'$.seats')-1 AS guests FROM conversation_rooms
+              ? yield* sql<{ thread_id: string; guests: number; active: number }>`
+              SELECT thread_id, json_array_length(state,'$.seats')-1 AS guests, json_extract(state,'$.phase')='answer' AS active FROM conversation_rooms
               WHERE json_extract(state,'$.phase') <> 'ended'`.pipe(Effect.mapError(failure))
               : [];
             return {
               room: null,
               accounts: [],
               replay: false,
+              workingRooms: rows
+                .filter(
+                  (row) => row.active && FiberMap.hasUnsafe(workers, ThreadId.make(row.thread_id)),
+                )
+                .map((row) => row.thread_id),
               guestCounts: Object.fromEntries(rows.map((row) => [row.thread_id, row.guests])),
             } satisfies RoomSnapshot;
           });
           return Stream.concat(
             Stream.fromEffect(counts),
             Stream.fromSubscription(sub).pipe(Stream.mapEffect(() => counts)),
-          ).pipe(
-            Stream.changesWith((a, b) => NodeUtil.isDeepStrictEqual(a.guestCounts, b.guestCounts)),
-          );
+          ).pipe(Stream.changesWith((a, b) => NodeUtil.isDeepStrictEqual(a, b)));
         }
         const snapshot: Effect.Effect<RoomSnapshot, RoomError> = Effect.gen(function* () {
           if (!(yield* enabled))
@@ -548,7 +578,10 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
     let room = initial;
     let published = 0;
     const support = new Set([room.messages.at(-1)?.author]);
-    const callLimit = 6;
+    let callLimit = 6;
+    let verify = false;
+    const signals: string[] = [];
+    const seen = new Set<string>();
     const usage: Array<NonNullable<ConversationRoom["usage"]>[number]> = [];
     const searched = new Set<string>();
     let evidence: string | undefined;
@@ -609,6 +642,13 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           order.unshift(seat);
           continue;
         }
+        const normalized = reply?.text
+          .toLowerCase()
+          .replace(/[^\p{L}\p{N}]+/gu, " ")
+          .trim();
+        const repeated = !!normalized && seen.has(seat.alias + ":" + normalized);
+        if (normalized) seen.add(seat.alias + ":" + normalized);
+        if (reply?.action === "VERIFY") verify = true;
         if (reply && reply.action !== "PASS") {
           if (reply.action !== "AGREE") support.clear();
           support.add(seat.alias);
@@ -616,7 +656,10 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             const index = cycle.indexOf(seat);
             order = [...cycle.slice(index + 1), ...cycle.slice(0, index)];
           }
-          const target = addressedSeats(reply.text, order)[0];
+          const target =
+            reply.action === "CLARIFY"
+              ? order.find((s) => s.alias === room.messages.at(-1)?.author)
+              : addressedSeats(reply.text, order)[0];
           if (target) {
             order.splice(order.indexOf(target), 1);
             order.unshift(target);
@@ -624,7 +667,35 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
         }
         const following = order[0];
         const agreed = reply?.action === "AGREE" && room.seats.every((s) => support.has(s.alias));
-        const again = !agreed && reply?.action !== "HUMAN" && turn + 1 < callLimit && !!following;
+        signals.push(seat.alias + ":" + (reply?.action ?? "INVALID"));
+        const human = reply?.action === "HUMAN";
+        const open = reply && ["PARTIAL", "DISAGREE", "CLARIFY", "VERIFY"].includes(reply.action);
+        const boundary = turn + 1 === callLimit;
+        const verdict =
+          classify &&
+          boundary &&
+          turn + 1 < 12 &&
+          !open &&
+          following &&
+          !allowed.simulated &&
+          !agreed &&
+          !human &&
+          !repeated &&
+          reply &&
+          reply.action !== "PASS"
+            ? yield* classify(signals)
+            : undefined;
+        if (
+          boundary &&
+          callLimit < 12 &&
+          following &&
+          !human &&
+          !agreed &&
+          !repeated &&
+          (open || verdict === "progress" || verdict === "unresolved")
+        )
+          callLimit += 2;
+        const again = !repeated && !agreed && !human && turn + 1 < callLimit && !!following;
         const updated = yield* executor.withLock(
           id,
           Effect.gen(function* () {
@@ -659,8 +730,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
                   : room.seats.length > 2
                     ? "Guests passed this turn."
                     : "Passed";
-              yield* save(id, stop(reacted, reason));
-              return;
+              return yield* save(id, stop(reacted, reason));
             }
             published++;
             const next = following;
@@ -689,7 +759,42 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             });
           }),
         );
-        if (!updated || !running(updated)) return;
+        if (!updated) return;
+        if (!running(updated)) {
+          if (!reply || !published || allowed.simulated || latest.question === null) return;
+          const reason = human
+            ? "choice"
+            : agreed
+              ? "agreement"
+              : verify
+                ? "verification"
+                : boundary || repeated
+                  ? "limit"
+                  : undefined;
+          if (!reason) return;
+          const current = Effect.gen(function* () {
+            if (!(yield* enabled) || (yield* read(id))?.version !== updated.version) return false;
+            yield* access(id, updated);
+            return (yield* latestExchange(sql, id)).run === inline.run;
+          }).pipe(Effect.orElseSucceed(() => false));
+          yield* Queue.offer(followups, {
+            command: roomFollowup(id, updated, reason),
+            current,
+            failed: executor
+              .withLock(
+                id,
+                Effect.gen(function* () {
+                  if (yield* current)
+                    yield* save(
+                      id,
+                      stop(updated, "Could not resume the main agent. Send a message to continue."),
+                    );
+                }),
+              )
+              .pipe(Effect.ignore),
+          });
+          return;
+        }
         room = updated;
       }
     });
@@ -844,6 +949,13 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             sources,
           });
           return;
+        }
+        if (action.type === "respond") {
+          const auto =
+            yield* sql`SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=${id} AND run_id=${action.runId} AND json_extract(payload_json,'$.userMessageId') LIKE 'room-followup:%'`.pipe(
+              Effect.mapError(failure),
+            );
+          if (auto.length) return;
         }
         const latest = yield* latestExchange(sql, id);
         if (action.type === "respond") {
@@ -1033,7 +1145,12 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
     }),
     Effect.forkScoped,
   );
-  return ConversationRooms.of({ command, subscribe, interruptForRun: pauseWorker });
+  return ConversationRooms.of({
+    takeFollowup: Queue.take(followups),
+    command,
+    subscribe,
+    interruptForRun: pauseWorker,
+  });
 });
 export const layer = Layer.effect(ConversationRooms, Effect.flatMap(makeRuntime, makeRooms)).pipe(
   Layer.provide(Executor.layer),

@@ -33,6 +33,8 @@ export const DiscussionAction = Schema.Literals([
   "SPEAK",
   "PASS",
   "HUMAN",
+  "CLARIFY",
+  "VERIFY",
   "AGREE",
   "PARTIAL",
   "DISAGREE",
@@ -139,6 +141,7 @@ export const RoomCommand = Schema.Struct({
 export type RoomCommand = typeof RoomCommand.Type;
 export const RoomSnapshot = Schema.Struct({
   responding: Schema.optionalKey(Schema.Boolean),
+  workingRooms: Schema.optionalKey(Schema.Array(Schema.String)),
   guestCounts: Schema.optionalKey(Schema.Record(Schema.String, Schema.Int)),
   needsConfirmation: Schema.optionalKey(Schema.Boolean),
   room: Schema.NullOr(ConversationRoom),

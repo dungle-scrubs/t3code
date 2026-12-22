@@ -146,7 +146,10 @@ import * as PreviewBrowser from "./preview/PreviewBrowser.ts";
 import * as ProcessRunner from "./processRunner.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
+import * as RoomGenerators from "./textGeneration/TextGenerators.ts";
 import * as ConversationRooms from "./ConversationRooms.ts";
+import { ThreadManagementService } from "./orchestration-v2/ThreadManagementService.ts";
+import { followupGuard } from "./rooms/followup.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
@@ -799,6 +802,21 @@ const layerServerRestart = Layer.effect(
 
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ThreadPurposeReactor.layer,
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      const rooms = yield* ConversationRooms.ConversationRooms;
+      const threads = yield* ThreadManagementService;
+      yield* Effect.forever(
+        Effect.gen(function* () {
+          const followup = yield* rooms.takeFollowup;
+          yield* threads.dispatch(followup.command).pipe(
+            Effect.provideService(followupGuard, followup.current),
+            Effect.catchCause(() => followup.failed),
+          );
+        }),
+      ).pipe(Effect.forkScoped);
+    }),
+  ),
   AgentAwarenessRelay.layer,
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
   HeldHooksWaker.layer,
@@ -878,7 +896,9 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ),
 ).pipe(
   Layer.provideMerge(
-    layerOrchestrationApplication.pipe(Layer.provideMerge(ConversationRooms.layer)),
+    layerOrchestrationApplication.pipe(
+      Layer.provideMerge(ConversationRooms.layer.pipe(Layer.provide(RoomGenerators.layer))),
+    ),
   ),
   // One hub, which the feeders above and the workflow store inside the runtime publish to.
   Layer.provideMerge(MilestoneHub.layer),

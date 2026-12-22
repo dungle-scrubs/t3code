@@ -5,7 +5,7 @@ import {
   sortInboxThreadsByReturn,
 } from "@t3tools/client-runtime/state/thread-inbox";
 import * as DateTime from "effect/DateTime";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { AsyncResult } from "effect/reactivity";
 import {
   hasUnseenCompletion,
@@ -39,6 +39,10 @@ import {
   resolveLastThreadVisit,
   threadVisitKey,
   type ThreadVisit,
+  createSidebarRoomWorkingRooms,
+  isRoomDiscussionWorking,
+  roomDiscussionThreadStatus,
+  workingRoomThreadIds,
 } from "./Sidebar.logic";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
@@ -1182,5 +1186,82 @@ describe("applySidebarThreadDrop", () => {
         (thread) => thread.id,
       ),
     ).toEqual(["b1", "a2"]);
+  });
+});
+
+describe("room working", () => {
+  const cleanThread = {
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    pendingSubagentRequest: null,
+    pendingGuestMessageCount: 0,
+  };
+
+  it("reads thread ids from the room snapshot", () => {
+    expect(workingRoomThreadIds(undefined)).toEqual(new Set());
+    expect(workingRoomThreadIds(null)).toEqual(new Set());
+    expect(workingRoomThreadIds({})).toEqual(new Set());
+    expect(workingRoomThreadIds({ workingRooms: [] })).toEqual(new Set());
+    expect(workingRoomThreadIds({ workingRooms: ["t1", "t2"] })).toEqual(new Set(["t1", "t2"]));
+  });
+
+  it("keeps a finished room thread reading as Working, but not its questions and failures", () => {
+    expect(roomDiscussionThreadStatus("waiting", true)).toBe("working");
+    expect(roomDiscussionThreadStatus("ready", true)).toBe("working");
+    expect(roomDiscussionThreadStatus("waiting", false)).toBe("waiting");
+    for (const status of ["approval", "input", "action", "request", "failed", "limited"] as const) {
+      expect(roomDiscussionThreadStatus(status, true)).toBe(status);
+    }
+  });
+
+  it("gates shelf placement on the thread's own prompts", () => {
+    expect(isRoomDiscussionWorking(cleanThread, true)).toBe(true);
+    expect(isRoomDiscussionWorking(cleanThread, false)).toBe(false);
+    expect(isRoomDiscussionWorking({ ...cleanThread, hasPendingApprovals: true }, true)).toBe(
+      false,
+    );
+    expect(isRoomDiscussionWorking({ ...cleanThread, hasPendingUserInput: true }, true)).toBe(
+      false,
+    );
+    expect(
+      isRoomDiscussionWorking(
+        { ...cleanThread, pendingSubagentRequest: "approval" as const },
+        true,
+      ),
+    ).toBe(false);
+    expect(isRoomDiscussionWorking({ ...cleanThread, pendingGuestMessageCount: 1 }, true)).toBe(
+      false,
+    );
+  });
+
+  it("reports rooms per environment and notifies on change", () => {
+    const rooms = createSidebarRoomWorkingRooms();
+    const listener = vi.fn();
+    const unsubscribe = rooms.subscribe(listener);
+    expect(rooms.getSnapshot()).toBe(0);
+    expect(rooms.has(localEnvironmentId, "t1")).toBe(false);
+
+    rooms.set(localEnvironmentId, new Set(["t1"]));
+    expect(rooms.has(localEnvironmentId, "t1")).toBe(true);
+    expect(rooms.getSnapshot()).toBe(1);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    rooms.set(localEnvironmentId, new Set(["t1"]));
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    rooms.set(localEnvironmentId, new Set(["t2"]));
+    expect(rooms.has(localEnvironmentId, "t1")).toBe(false);
+    expect(rooms.has(localEnvironmentId, "t2")).toBe(true);
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    rooms.remove(localEnvironmentId);
+    expect(rooms.has(localEnvironmentId, "t2")).toBe(false);
+    expect(listener).toHaveBeenCalledTimes(3);
+    rooms.remove(localEnvironmentId);
+    expect(listener).toHaveBeenCalledTimes(3);
+
+    unsubscribe();
+    rooms.set(localEnvironmentId, new Set(["t3"]));
+    expect(listener).toHaveBeenCalledTimes(3);
   });
 });

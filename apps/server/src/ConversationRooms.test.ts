@@ -192,6 +192,81 @@ const layer = Layer.mergeAll(
   NodeCrypto.layerSecureRandom,
   Executor.layer,
 );
+for (const scenario of ["clarification", "choice", "agreement", "verification"] as const) {
+  it.layer(layer)("Group handback " + scenario, (test) => {
+    test.effect("hands back once and expires when the thread advances", () =>
+      Effect.gen(function* () {
+        yield* seed;
+        yield* beforeInvite;
+        let calls = 0;
+        const rooms = yield* fixture(() => {
+          calls++;
+          const action =
+            scenario === "choice"
+              ? "HUMAN"
+              : scenario === "agreement"
+                ? "AGREE"
+                : scenario === "verification"
+                  ? calls === 1
+                    ? "VERIFY"
+                    : "PASS"
+                  : calls < 6
+                    ? "SPEAK"
+                    : calls === 6
+                      ? "CLARIFY"
+                      : "DISAGREE";
+          return Effect.succeed(JSON.stringify({ action, text: "Evidence " + calls }));
+        }, "ok");
+        yield* rooms.command({
+          threadId,
+          consent: "ok",
+          version: 0,
+          action: { type: "joinThread", primary: primarySeat, guest: guestSeat, anchor: "old-a" },
+        });
+        yield* seedExchange({ question: "Check the report", answer: "Results ready." });
+        yield* settled("run");
+        const job = yield* rooms.takeFollowup;
+        assert.strictEqual(
+          calls,
+          scenario === "clarification" ? 12 : scenario === "verification" ? 2 : 1,
+        );
+        assert.isTrue(yield* job.current);
+        assert.include(job.command.text, "Evidence 1");
+        assert.notInclude(job.command.text, guestSeat.model);
+        assert.include(job.command.text, "native question tool");
+        assert.strictEqual(job.command.creationSource, "server");
+        const done = yield* waitFor(rooms, scenario === "choice" ? "human" : "paused");
+        if (scenario === "clarification") assert.strictEqual(done.usage?.[5]?.outcome, "CLARIFY");
+        const idle = yield* rooms.subscribe(null).pipe(Stream.runHead);
+        assert.deepEqual(idle._tag === "Some" && idle.value.workingRooms, []);
+        yield* seedExchange({
+          run: "next",
+          ordinal: 2,
+          questionId: job.command.messageId,
+          answerId: "next-a",
+          question: job.command.text,
+          answer: "Verified.",
+        });
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE orchestration_v2_projection_messages SET payload_json=json_set(payload_json,'$.createdBy','agent','$.creationSource','server','$.notification',json(${JSON.stringify(job.command.notification)})) WHERE message_id=${job.command.messageId}`;
+        assert.include(yield* previousDiscussion(sql, threadId, 3, primarySeat), "Evidence 1");
+        assert.isFalse(yield* job.current);
+        yield* settled("next");
+        yield* seedExchange({
+          run: "third",
+          ordinal: 3,
+          questionId: "new",
+          answerId: "third-a",
+          question: "@Alex continue",
+          answer: "Done.",
+        });
+        yield* settled("third");
+        const after = yield* waitForRoom(rooms, (r) => r?.inline.run === "third");
+        assert.strictEqual(after.inline.replies.length, done.inline.replies.length);
+      }),
+    );
+  });
+}
 it.layer(layer)("Discussion turns", (test) => {
   test.effect(
     "alternates until agreement, then continues from the other speaker with a fresh cap",
@@ -548,6 +623,8 @@ it.layer(layer)("Single guest", (test) => {
       });
       yield* Deferred.await(started);
       const running = yield* waitFor(rooms, "answer");
+      const activity = yield* rooms.subscribe(null).pipe(Stream.runHead);
+      assert.deepEqual(activity._tag === "Some" && activity.value.workingRooms, [threadId]);
       yield* rooms.command({
         threadId,
         version: running.version,

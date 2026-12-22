@@ -1,3 +1,4 @@
+import { followupGuard } from "../rooms/followup.ts";
 import { FetchHttpClient } from "effect/http";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -2602,6 +2603,57 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       assert.equal(answered.messages.length, 1);
       assert.equal(answered.messages[0]?.text, "Which color?\n\nWhich sizes?\nSmall");
       assert.deepEqual(answered.messages[0]?.attachments, [screenshot]);
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
+  it.effect("checks a room handback under the thread lock before starting the main model", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("runtime-room-handback");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("runtime-room-handback-create"),
+        createdBy: "user",
+        creationSource: "web",
+        threadId,
+        projectId: ProjectId.make("runtime-room-handback-project"),
+        title: "Async question answered from the web",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: process.cwd(),
+      });
+      const dispatch = (key: string) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          threadId,
+          commandId: CommandId.make(key),
+          messageId: MessageId.make(key),
+          createdBy: "agent",
+          creationSource: "server",
+          notification: {
+            source: { kind: "background_task" },
+            outcome: "updated",
+            summary: "Group discussion follow-up",
+          },
+          text: "Check this finding.",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+        });
+      yield* dispatch("room-followup:stale").pipe(
+        Effect.provideService(followupGuard, Effect.succeed(false)),
+        Effect.flip,
+      );
+      assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 0);
+      yield* dispatch("room-followup:test").pipe(
+        Effect.provideService(followupGuard, Effect.succeed(true)),
+      );
+      yield* dispatch("room-followup:test");
+      const result = yield* orchestrator.getThreadProjection(threadId);
+      assert.lengthOf(result.runs, 1);
+      assert.strictEqual(result.runs[0]?.userMessageId, "room-followup:test");
+      assert.strictEqual(result.messages[0]?.text, "Check this finding.");
     }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 

@@ -599,7 +599,7 @@ function InvitePicker({
             ) : null}
             {savedGroups}
             {d.problem ? <p role="alert">{d.problem}</p> : null}
-            {gt`Guests start with your next message. They receive text from any device, even when this thread is closed. They see the shared brief and can request passages from selected files. Up to six calls including passes and lookups.`}
+            {gt`Guests start with your next message. They receive text from any device, even when this thread is closed. They see the shared brief and can request passages from selected files. Six discussion calls, up to twelve for open issues, including passes and lookups. The main agent can then verify findings, continue authorized work or ask you to decide.`}
           </div>
         }
         onInstanceModelChange={(instanceId, model) => {
@@ -733,7 +733,9 @@ function ReactionStrip({
     DISAGREE: ["👎", gt`Disagrees`],
     LOOKUP: ["🔎", gt`Lookup`],
     PASS: ["➖", gt`Passed`],
-    HUMAN: ["❓", gt`Asked you a question`],
+    CLARIFY: ["❓", gt`Asked a participant to clarify`],
+    VERIFY: ["🔍", gt`Requested verification`],
+    HUMAN: ["🙋", gt`Asked you a question`],
     SPEAK: ["💬", gt`Replied`],
   } as const;
   return (
