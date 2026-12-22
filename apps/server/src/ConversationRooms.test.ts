@@ -221,6 +221,14 @@ it.layer(layer)("Discussion turns", (test) => {
           ["B", "A", "B"],
         );
         assert.include(calls[2]!.prompt, "Point 2");
+        const sql = yield* SqlClient.SqlClient;
+        for (const prompt of [
+          ...calls.map((c) => c.prompt),
+          yield* previousDiscussion(sql, threadId, 2, primarySeat),
+        ]) {
+          assert.include(prompt, "Recompute material totals");
+          assert.include(prompt, "Do not manufacture objections");
+        }
         assert.strictEqual(first.reason, "Agreed");
         yield* rooms.command({
           threadId,
