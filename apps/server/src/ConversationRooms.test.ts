@@ -63,6 +63,53 @@ const seedExchange = Effect.fn("seedExchange")(function* ({
       },
     )})`;
 });
+/** A run the provider started itself: its user message is a wake, not something the human wrote. */
+const seedWake = Effect.fn("seedWake")(function* ({
+  run = "run",
+  ordinal = 2,
+  wakeId = "wake",
+  answers,
+}: {
+  run?: string;
+  ordinal?: number;
+  wakeId?: string;
+  answers: ReadonlyArray<{ id: string; text: string }>;
+}) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,provider_instance_id,status,requested_at,payload_json)
+    VALUES (${run},'room',${ordinal},'private-primary','private-primary','completed','2026',${JSON.stringify(
+      {
+        userMessageId: wakeId,
+        modelSelection: { model: "openai-codex/gpt-6.3-astra" },
+      },
+    )})`;
+  yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json)
+    VALUES (${wakeId},'room',${run},'user',0,'2026','2026',${JSON.stringify({
+      createdBy: "agent",
+      creationSource: "provider",
+      text: "Background task bt_42 finished.",
+      attachments: [],
+      notification: {
+        source: { kind: "background_task" },
+        outcome: "completed",
+        summary: "bt_42 finished",
+        detail: "private task metadata",
+      },
+    })})`;
+  for (const [index, answer] of answers.entries()) {
+    yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json)
+      VALUES (${answer.id},'room',${run},'assistant',0,'2026','2026',${JSON.stringify({
+        text: answer.text,
+        attachments: [],
+      })})`;
+    yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+      VALUES (${`${run}-item-${answer.id}`},'room',${run},${ordinal * 10 + index},'assistant_message','completed','2026',${JSON.stringify(
+        {
+          messageId: answer.id,
+        },
+      )})`;
+  }
+});
 const primarySeat = { instanceId: "private-primary", model: "openai-codex/gpt-6.3-astra" };
 const guestSeat = { instanceId: "private-guest", model: "zai/glm-5.3" };
 type RoomAccess = Parameters<typeof makeRooms>[0]["access"];
@@ -99,6 +146,20 @@ const waitFor = (
       return x.value.room;
     }),
   );
+/** The room as it stands once it matches, so a stale snapshot never answers the wait. */
+const waitForRoom = (
+  rooms: Effect.Success<ReturnType<typeof fixture>>,
+  match: (room: ConversationRoom | null) => boolean,
+) =>
+  rooms.subscribe(threadId).pipe(
+    Stream.filter((s) => match(s.room)),
+    Stream.runHead,
+    Effect.map((x) => {
+      assert.isTrue(x._tag === "Some" && !!x.value.room);
+      if (x._tag === "None" || !x.value.room) throw Error("Missing room");
+      return x.value.room;
+    }),
+  );
 const layer = Layer.mergeAll(
   ServerSettingsService.layerTest({ groupConversationsEnabled: true }),
   Milestones.layer,
@@ -106,6 +167,66 @@ const layer = Layer.mergeAll(
   NodeCrypto.layerSecureRandom,
   Executor.layer,
 );
+it.layer(layer)("Participant mentions", (test) => {
+  test.effect("a named reply moves the addressed guest ahead without another turn", () =>
+    Effect.gen(function* () {
+      yield* seed;
+      yield* seedExchange({ question: "When?", answer: "Friday." });
+      const calls: RoomProviderInput[] = [];
+      const rooms = yield* fixture((input) => {
+        calls.push(input);
+        return Effect.succeed(
+          calls.length === 1
+            ? '{"action":"SPEAK","text":"@Jordan, what about Friday?"}'
+            : '{"action":"AGREE","text":"Friday works."}',
+        );
+      }, "ok");
+      const seat = (model: string) => ({ instanceId: "private-primary", model });
+      yield* rooms.command({
+        threadId,
+        version: 0,
+        consent: "ok",
+        action: {
+          type: "joinThread",
+          anchor: "answer",
+          primary: seat("openai-codex/gpt-6.3-astra"),
+          guest: seat("one"),
+          additionalGuests: [seat("two"), seat("three")],
+        },
+      });
+      const settled = yield* waitFor(rooms, "paused");
+      assert.deepEqual(
+        settled.inline.reactions?.map((r) => [r.alias, r.replyId, r.action]),
+        [
+          ["B", null, "SPEAK"],
+          ["D", settled.inline.replies[0]!.id, "AGREE"],
+        ],
+      );
+      assert.deepEqual(
+        calls.map((c) => c.model),
+        ["one", "three"],
+      );
+      assert.include(calls[1]!.prompt, "@Jordan, what about Friday?");
+      assert.include(calls[1]!.prompt, "Reply to Sam");
+      const sql = yield* SqlClient.SqlClient;
+      yield* seedWake({ run: "wake-two", ordinal: 2, answers: [{ id: "a2", text: "Update." }] });
+      yield* seedWake({
+        run: "wake-three",
+        ordinal: 3,
+        wakeId: "wake3",
+        answers: [{ id: "a3", text: "Update again." }],
+      });
+      const notes = yield* previousDiscussion(sql, threadId, 4, seat("openai-codex/gpt-6.3-astra"));
+      assert.include(notes, "@Jordan");
+      assert.include(notes, "Friday works.");
+      assert.notMatch(notes, /Update|bt_42/);
+      assert.strictEqual(
+        yield* previousDiscussion(sql, threadId, 5, seat("openai-codex/gpt-6.3-astra")),
+        "",
+      );
+    }),
+  );
+});
 it.layer(layer)("Inline discussion", (test) => {
   test.effect("cycles anonymous guests, skips passes and caps the group at two replies", () =>
     Effect.gen(function* () {
@@ -163,6 +284,7 @@ it.layer(layer)("Inline discussion", (test) => {
       );
       assert.strictEqual(paused.inline?.replies.length, 2);
       assert.include(calls[2]?.prompt ?? "", "Idea 2");
+      assert.strictEqual(paused.inline.reactions?.[0]?.action, "PASS");
       assert.isTrue(
         calls.every((c) => !/private-|glm|codex|deepseek|minimax|claude|opus|gpt/i.test(c.prompt)),
       );
@@ -183,6 +305,8 @@ it.layer(layer)("Inline discussion", (test) => {
         action: { type: "leaveThread", guest: second },
       });
       const smaller = yield* waitFor(rooms, "paused");
+      const counts = yield* rooms.subscribe(null).pipe(Stream.runHead);
+      assert.deepEqual(counts._tag === "Some" && counts.value.guestCounts, { room: 2 });
       assert.deepEqual(
         smaller.seats.map((s) => s.model),
         [primary.model, guest.model, third.model],
@@ -211,6 +335,10 @@ it.layer(layer)("Inline discussion", (test) => {
       const continued = yield* waitFor(rooms, "paused");
       assert.strictEqual(continued.inline?.replies.length, 4);
       assert.strictEqual(calls.length, 5);
+      assert.include(calls[3]!.prompt, "Idea 3");
+      assert.include(calls[4]!.prompt, "Idea 4");
+      assert.include(calls[4]!.prompt, "recommendation");
+      assert.include(calls[4]!.prompt, "@Sam");
       yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,provider_instance_id,status,requested_at,payload_json)
       VALUES ('mobile-run','room',2,'private-primary','private-primary','completed','2026','{"userMessageId":"mobile-q","modelSelection":{"model":"openai-codex/gpt-6.3-astra"}}')`;
       yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json) VALUES
@@ -346,6 +474,8 @@ it.layer(layer)("Single guest", (test) => {
       });
       const ended = yield* waitFor(rooms, "ended");
       assert.deepEqual(ended.inline?.replies, paused.inline?.replies);
+      const counts = yield* rooms.subscribe(null).pipe(Stream.runHead);
+      assert.deepEqual(counts._tag === "Some" && counts.value.guestCounts, {});
       assert.strictEqual(yield* previousDiscussion(sql, threadId, 2, primary), "");
       assert.strictEqual(calls.length, 4);
       yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json) VALUES
@@ -797,5 +927,135 @@ it.layer(layer)("Automatic turn", (test) => {
       assert.strictEqual(back.reason, "");
       assert.isTrue(calls.some((call) => call.prompt.includes("And Tuesday?")));
     }),
+  );
+});
+it.layer(layer)("Provider background task", (test) => {
+  test.effect(
+    "joins after a wake without its notification, spends nothing on it, and resumes on the next message",
+    () =>
+      Effect.gen(function* () {
+        yield* seed;
+        yield* seedExchange({
+          run: "run-1",
+          ordinal: 1,
+          questionId: "question-1",
+          answerId: "answer-1",
+          question: "Run the check in the background.",
+          answer: "Started the check in the background.",
+        });
+        // The provider woke the thread by itself and answered it.
+        yield* seedWake({
+          run: "run-2",
+          ordinal: 2,
+          wakeId: "wake",
+          answers: [
+            { id: "answer-2a", text: "The check is running." },
+            { id: "answer-2", text: "Friday is open." },
+          ],
+        });
+        const calls: RoomProviderInput[] = [];
+        const rooms = yield* fixture(
+          (input) => {
+            calls.push(input);
+            return Effect.succeed('{"action":"SPEAK","text":"Keep Friday open."}');
+          },
+          "ok",
+          labelledAccess,
+        );
+        const join = {
+          threadId,
+          version: 0,
+          consent: "ok",
+          action: {
+            type: "joinThread" as const,
+            primary: primarySeat,
+            guest: guestSeat,
+            anchor: "answer-2",
+          },
+        };
+        yield* rooms.command(join);
+        const joined = yield* waitFor(rooms, "paused");
+        // The wake is not a question. The room opens on the visible answer, with no human turn.
+        assert.deepEqual(
+          joined.messages.map((message) => message.text),
+          ["Friday is open.", "Keep Friday open.", "Keep Friday open."],
+        );
+        assert.isFalse(joined.messages.some((message) => message.author === "Human"));
+        assert.notInclude(JSON.stringify(joined.messages), "bt_42");
+        assert.include(calls[0]?.prompt ?? "", "Friday is open.");
+        assert.notInclude(calls[0]?.prompt ?? "", "bt_42");
+        assert.notInclude(calls[0]?.prompt ?? "", "private task metadata");
+        // The human asks for another voice on the same answer.
+        yield* rooms.command({
+          ...join,
+          version: joined.version,
+          action: { type: "continueDiscussion", anchor: "answer-2" },
+        });
+        const continued = yield* waitForRoom(
+          rooms,
+          (room) => room?.phase === "paused" && room.inline.replies.length === 4,
+        );
+        assert.strictEqual(continued.inline.anchor, "answer-2");
+        // The room still holds no human turn: the wake supplied none.
+        assert.isFalse(continued.messages.some((message) => message.author === "Human"));
+        assert.notInclude(JSON.stringify(continued.messages), "bt_42");
+        const hub = yield* Milestones.MilestoneHub;
+        const settled = (runId: string, tag: string) =>
+          hub.publish({
+            id: MilestoneId.make(`settled-${runId}-${tag}`),
+            type: "thread.run_settled" as const,
+            threadId,
+            runId: RunId.make(runId),
+            projectId: null,
+            parentThreadId: null,
+            isSubagentChild: false,
+            actor: { type: "agent" as const },
+            occurredAt: "2026-12-22T00:00:00.000Z",
+            outcome: "completed" as const,
+          });
+        const spent = calls.length;
+        // The wake settles again and again. It never invites a guest and never moves the room.
+        yield* settled("run-2", "one");
+        yield* settled("run-2", "two");
+        // The next message from the human brings the group back.
+        yield* seedExchange({
+          run: "run-3",
+          ordinal: 3,
+          questionId: "question-3",
+          answerId: "answer-3",
+          question: "And Monday?",
+          answer: "Monday is open.",
+        });
+        yield* settled("run-3", "one");
+        const resumed = yield* waitForRoom(
+          rooms,
+          (room) => room?.phase === "paused" && room.inline.anchor === "answer-3",
+        );
+        assert.strictEqual(resumed.messages[0]?.text, "And Monday?");
+        // The wake spent nothing: only the two human turns did.
+        assert.strictEqual(calls.length, spent + 2);
+        yield* seedExchange({
+          run: "run-4",
+          ordinal: 4,
+          questionId: "question-4",
+          answerId: "answer-4",
+          question: "@sam, what would you choose?",
+          answer: "Over to Sam.",
+        });
+        yield* settled("run-4", "one");
+        yield* waitForRoom(rooms, (r) => r?.phase === "paused" && r.inline.anchor === "answer-4");
+        assert.strictEqual(calls.length, spent + 3);
+        assert.strictEqual(calls.at(-1)?.model, guestSeat.model);
+        assert.isTrue(calls.every((call) => !call.prompt.includes("bt_42")));
+        // The wake left no reply of its own.
+        assert.strictEqual(
+          resumed.inline?.replies.filter((reply) => reply.anchor === "answer-2").length,
+          4,
+        );
+        assert.strictEqual(
+          resumed.inline?.replies.filter((reply) => reply.anchor === "answer-3").length,
+          2,
+        );
+      }),
   );
 });

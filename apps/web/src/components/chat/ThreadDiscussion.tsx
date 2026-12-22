@@ -1,18 +1,34 @@
 import type { HandoffTimelineRun } from "@t3tools/client-runtime/handoff";
+import { isReasoningControl } from "@t3tools/client-runtime/model-traits";
+import {
+  buildProviderOptionSelectionsFromDescriptors,
+  getProviderOptionCurrentLabel,
+  getProviderOptionDescriptors,
+  resolveSelectableModel,
+} from "@t3tools/shared/model";
 import { ProviderModelPicker } from "./ProviderModelPicker";
+import { ComposerEffortColumn } from "./ComposerModelEffort";
+import type { TraitsSelectionInput } from "./TraitsPicker";
 import { getTextGenerationModelOptionsByInstance } from "../../modelSelection";
 import { isProviderInstancePickerReady, type ProviderInstanceEntry } from "../../providerInstances";
+import { getProviderModelCapabilities } from "../../providerModels";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import {
   ProviderDriverKind,
+  roomName,
+  roomReactionTarget,
   sameRoomRoute,
   roomRoute,
+  type DiscussionAction,
   type EnvironmentId,
   type ResolvedKeybindingsConfig,
   type ConversationRoom,
+  type ProviderInstanceId,
+  type ProviderOptionSelection,
   type RoomCommand,
   type RoomRoute,
   type ServerProvider,
+  type ServerProviderModel,
 } from "@t3tools/contracts";
 import { cn } from "~/lib/utils";
 import { useGT } from "gt-react";
@@ -36,12 +52,15 @@ import {
   AlertDialogFooter,
   AlertDialogClose,
 } from "../ui/alert-dialog";
+import { Tooltip, TooltipTrigger, TooltipPopup } from "../ui/tooltip";
 import { Button, InlineButton } from "../ui/button";
 import { Popover, PopoverTrigger, PopoverPopup } from "../ui/popover";
 import { ComposerControl } from "./ComposerControl";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 
 type Discussion = {
+  responding?: boolean;
+  mention?: (name: string) => void;
   updateFavorites: (groups: UnifiedSettings["favoriteDiscussionGroups"]) => void;
   room: ConversationRoom | null;
   needsConfirmation?: boolean;
@@ -94,6 +113,18 @@ type SpeakerProps = {
   alias?: string | undefined;
 };
 
+/** The thinking level a guest route carries, resolved against the model's reasoning control. */
+function routeLevel(route: RoomRoute, providers: readonly ServerProvider[]): string | null {
+  if (!route.options?.length) return null;
+  const provider = providers.find((p) => p.instanceId === route.instanceId);
+  if (!provider) return null;
+  const caps = getProviderModelCapabilities(provider.models, route.model, provider.driver);
+  const descriptor = getProviderOptionDescriptors({ caps, selections: route.options }).find(
+    (control) => control.id === route.options?.[0]?.id,
+  );
+  return (descriptor && getProviderOptionCurrentLabel(descriptor)) ?? null;
+}
+
 function SpeakerIcon({
   route,
   providers,
@@ -138,11 +169,33 @@ function SpeakerIcon({
 }
 
 function Speaker({ route, providers, alias }: SpeakerProps) {
+  const level = routeLevel(route, providers);
   return (
     <span className="inline-flex min-w-0 items-center gap-2">
       <SpeakerIcon route={route} providers={providers} alias={alias} />
       <span className="truncate">{speakerName(route, providers)}</span>
+      {level ? <span className="shrink-0 text-xs text-muted-foreground">{level}</span> : null}
     </span>
+  );
+}
+
+function ParticipantName({ route, alias }: Pick<SpeakerProps, "route" | "alias">) {
+  const d = use(DiscussionContext);
+  const seat = d?.room?.seats.find((s) => sameRoomRoute(s, route));
+  const id = alias ?? seat?.alias;
+  if (!id) return null;
+  const name = roomName(id);
+  return seat?.alias === id && d?.mention && activeGuest(d.room) ? (
+    <InlineButton
+      onClick={() => {
+        if (d.open) d.setOpen(false);
+        d.mention?.(name);
+      }}
+    >
+      @{name}
+    </InlineButton>
+  ) : (
+    <span>@{name}</span>
   );
 }
 
@@ -155,7 +208,10 @@ function MessageSpeaker({ route, providers, alias }: SpeakerProps) {
       <span className="absolute -start-11 top-0">
         <SpeakerIcon route={route} providers={providers} alias={alias} large />
       </span>
-      <span>{speakerName(route, providers)}</span>
+      <ParticipantName alias={alias} route={route} />
+      <span className="ms-2 text-xs font-normal text-muted-foreground">
+        {speakerName(route, providers)}
+      </span>
     </div>
   );
 }
@@ -223,12 +279,18 @@ export function DiscussionPicker(props: PickerProps) {
                 {gt`You`}
               </div>
               <div className="flex items-center justify-between gap-2">
-                <Speaker route={d.primary} providers={d.providers} />
+                <div className="flex min-w-0 flex-col">
+                  <ParticipantName route={d.primary} />
+                  <Speaker route={d.primary} providers={d.providers} />
+                </div>
                 <span className="shrink-0 text-xs text-muted-foreground">{gt`Thread model`}</span>
               </div>
               {guests.map((s) => (
                 <div key={s.alias} className="flex items-center justify-between gap-2">
-                  <Speaker route={s} providers={d.providers} />
+                  <div className="flex min-w-0 flex-col">
+                    <ParticipantName route={s} />
+                    <Speaker route={s} providers={d.providers} />
+                  </div>
                   <div className="flex items-center gap-1 text-xs text-muted-foreground">
                     <span>{gt`Guest`}</span>
                     <Button
@@ -284,6 +346,48 @@ export function DiscussionPicker(props: PickerProps) {
   );
 }
 
+type StagedGuest = {
+  instanceId: ProviderInstanceId;
+  model: string;
+  options?: ReadonlyArray<ProviderOptionSelection>;
+};
+
+/** The model's reasoning control alone: a guest carries one thinking level and no other options. */
+function reasoningOnlyModels(
+  entry: ProviderInstanceEntry,
+  model: string,
+): ReadonlyArray<ServerProviderModel> | null {
+  const slug = resolveSelectableModel(entry.driverKind, model, entry.models);
+  if (!slug) return null;
+  const caps = getProviderModelCapabilities(entry.models, slug, entry.driverKind);
+  const effort = caps.optionDescriptors?.find((d) => d.role !== "mode" && isReasoningControl(d));
+  if (!effort) return null;
+  return entry.models.map((candidate) =>
+    candidate.slug === slug
+      ? { ...candidate, capabilities: { ...caps, optionDescriptors: [effort] } }
+      : candidate,
+  );
+}
+
+/** The invite picker's effort column before a model is picked: nothing is staged yet. */
+function InviteEffortHint() {
+  const gt = useGT();
+  return (
+    <>
+      <div className="shrink-0 px-3 pt-2.5">
+        <div className="flex h-8.25 -translate-y-px items-center gap-2 border-b border-border/70 pb-1.5 text-sm">
+          <span className="text-muted-foreground">
+            {gt({ context: "heading for reasoning effort levels" })`Effort`}
+          </span>
+        </div>
+      </div>
+      <div className="flex min-h-0 flex-1 items-center px-2 text-balance text-muted-foreground text-sm">
+        {gt`Pick a model to choose its thinking level.`}
+      </div>
+    </>
+  );
+}
+
 function InvitePicker({
   discussion: d,
   environmentId,
@@ -295,6 +399,13 @@ function InvitePicker({
   const gt = useGT();
   const label = gt`Invite a model`;
   const [pending, setPending] = useState<RoomRoute | null>(null);
+  const [staged, setStaged] = useState<StagedGuest | null>(null);
+  // A programmatic close skips onOpenChange, so the staged thinking level resets when open changes.
+  const [lastOpen, setLastOpen] = useState(d.open);
+  if (d.open !== lastOpen) {
+    setLastOpen(d.open);
+    if (!d.open) setStaged(null);
+  }
   const present = activeGuest(d.room) ? (d.room?.seats.slice(1) ?? []) : [];
   const favorites = settings.favoriteDiscussionGroups ?? [];
   const eligible = entries.filter((entry) => {
@@ -338,7 +449,14 @@ function InvitePicker({
         <span className="text-balance font-medium">{gt`Favorite groups`}</span>
         {favorites.map((group) => {
           const [guest, ...additionalGuests] = group;
-          const names = group.map((g) => speakerName(g, d.providers)).join(" + ");
+          const names = group
+            .map((g) => {
+              const level = routeLevel(g, d.providers);
+              return level
+                ? `${speakerName(g, d.providers)} · ${level}`
+                : speakerName(g, d.providers);
+            })
+            .join(" + ");
           const ready =
             !!guest &&
             group.every((g) =>
@@ -399,25 +517,77 @@ function InvitePicker({
       </Popover>
     );
   const existing = present[0];
+  const stagedEntry = staged
+    ? available.find((entry) => entry.instanceId === staged.instanceId)
+    : undefined;
+  const stagedModels =
+    staged && stagedEntry ? reasoningOnlyModels(stagedEntry, staged.model) : null;
+  const stagedTraits: TraitsSelectionInput | null =
+    staged && stagedEntry && stagedModels
+      ? {
+          provider: stagedEntry.driverKind,
+          instanceId: staged.instanceId,
+          models: stagedModels,
+          model: staged.model,
+          ...(staged.options ? { modelOptions: staged.options } : {}),
+          onModelOptionsChange: (next) => {
+            setStaged((current) => {
+              if (!current) return current;
+              const { options: _previous, ...rest } = current;
+              return next?.length ? { ...rest, options: [...next] } : rest;
+            });
+          },
+        }
+      : null;
+  const inviteStaged = () => {
+    if (!staged || !d.anchor) return;
+    const guest: RoomRoute = {
+      instanceId: staged.instanceId,
+      model: staged.model,
+      ...(staged.options?.length ? { options: [...staged.options] } : {}),
+    };
+    setStaged(null);
+    d.setOpen(false);
+    if (d.needsConfirmation && existing) {
+      setPending(guest);
+      return;
+    }
+    void d.act({ type: "joinThread", primary: d.primary, guest, anchor: d.anchor });
+  };
   return (
     <>
       <ProviderModelPicker
         environmentId={environmentId}
         workspaceCwd={workspaceCwd ?? null}
-        activeInstanceId={first.instanceId}
-        model=""
+        activeInstanceId={staged?.instanceId ?? first.instanceId}
+        model={staged?.model ?? ""}
         lockedProvider={null}
         instanceEntries={available}
         {...(keybindings ? { keybindings } : {})}
         modelOptionsByInstance={options}
         size="xs"
         popupAlign="end"
+        popupSide="bottom"
         triggerLabel={label}
         triggerIcon={<PlusIcon />}
         open={d.open}
-        onOpenChange={d.setOpen}
+        onOpenChange={(open) => {
+          if (!open) setStaged(null);
+          d.setOpen(open);
+        }}
+        effortColumn={
+          stagedTraits ? <ComposerEffortColumn traits={stagedTraits} /> : <InviteEffortHint />
+        }
         footer={
-          <div className="max-w-90 border-t border-border px-3 py-2 text-xs text-muted-foreground">
+          <div className="w-0 min-w-full border-t border-border px-3 py-2 text-xs text-muted-foreground">
+            {staged ? (
+              <div className="flex items-center justify-between gap-2 pb-2">
+                <Speaker route={staged} providers={d.providers} />
+                <Button size="sm" onClick={inviteStaged}>
+                  {gt`Invite`}
+                </Button>
+              </div>
+            ) : null}
             {savedGroups}
             {d.problem ? <p role="alert">{d.problem}</p> : null}
             {gt`Guests receive this exchange and future text from any device, even when this thread is closed. No files or tools. Up to three guest calls and two short replies each time you send or continue.`}
@@ -425,10 +595,22 @@ function InvitePicker({
         }
         onInstanceModelChange={(instanceId, model) => {
           if (!d.anchor || !options.get(instanceId)?.some((m) => m.slug === model)) return;
-          if (d.needsConfirmation && existing) {
-            setPending({ instanceId, model });
+          const entry = available.find((e) => e.instanceId === instanceId);
+          const models = entry && reasoningOnlyModels(entry, model);
+          if (entry && models) {
+            // Text generation can default to a different level than the picker shows.
+            const defaults = buildProviderOptionSelectionsFromDescriptors(
+              getProviderModelCapabilities(models, model, entry.driverKind).optionDescriptors,
+            );
+            setStaged({ instanceId, model, ...(defaults ? { options: defaults } : {}) });
             return;
           }
+          if (d.needsConfirmation && existing) {
+            setPending({ instanceId, model });
+            d.setOpen(false);
+            return;
+          }
+          d.setOpen(false);
           void d.act({
             type: "joinThread",
             primary: d.primary,
@@ -521,6 +703,57 @@ export function DiscussionAuthor({
         : null);
   return d && primary ? <MessageSpeaker route={primary} providers={d.providers} /> : null;
 }
+function ReactionStrip({
+  reactions,
+  providers,
+}: {
+  reactions: readonly {
+    speaker: RoomRoute;
+    alias: string;
+    action: "QUEUED" | "RESPONDING" | DiscussionAction;
+  }[];
+  providers: readonly ServerProvider[];
+}) {
+  const gt = useGT();
+  if (!reactions.length) return null;
+  const states = {
+    QUEUED: ["👀", gt`Message included`],
+    RESPONDING: ["🤔", gt`Considering a reply`],
+    AGREE: ["👍", gt`Agrees`],
+    DISAGREE: ["👎", gt`Disagrees`],
+    PASS: ["➖", gt`Passed`],
+    HUMAN: ["❓", gt`Asked you a question`],
+    SPEAK: ["💬", gt`Replied`],
+  } as const;
+  return (
+    <div className="mt-1.5 flex flex-wrap gap-1">
+      {reactions.map(({ speaker, alias, action }) => {
+        const [emoji, status] = states[action];
+        const label = `@${roomName(alias)} · ${speakerName(speaker, providers)} · ${status}`;
+        return (
+          <Tooltip key={JSON.stringify([speaker.instanceId, speaker.model])}>
+            <TooltipTrigger
+              render={
+                <span
+                  role="img"
+                  aria-label={label}
+                  className="inline-flex h-6 items-center gap-1 rounded-full border border-border/60 bg-muted/40 pe-1.5 text-xs"
+                />
+              }
+            >
+              <SpeakerIcon route={speaker} alias={alias} providers={providers} />
+              <span aria-hidden className="inline-flex w-4 justify-center">
+                {emoji}
+              </span>
+            </TooltipTrigger>
+            <TooltipPopup>{label}</TooltipPopup>
+          </Tooltip>
+        );
+      })}
+    </div>
+  );
+}
+
 export function DiscussionReplies({ id }: { id: string }) {
   const d = use(DiscussionContext);
   const gt = useGT();
@@ -531,19 +764,40 @@ export function DiscussionReplies({ id }: { id: string }) {
   const active = !confirm && guest && room.inline.anchor === id && d.anchor === id;
   const replies = room.inline.replies.filter((r) => r.anchor === id);
   const unansweredGuest = d.anchor === id && !active && !d.busy ? activeGuest(room) : undefined;
-  if (!confirm && !active && !replies.length && !unansweredGuest) return null;
+  const reactions = room.inline.reactions?.filter((r) => r.anchor === id) ?? [];
+  if (!confirm && !active && !replies.length && !unansweredGuest && !reactions.length) return null;
   const running = room.phase === "answer";
   const next =
     room.seats.find((s) => s.alias === room.next) ??
     room.seats[room.inline.next === "guest" ? 1 : 0];
+  const pending =
+    active && running && next
+      ? {
+          replyId: roomReactionTarget(room),
+          speaker: next,
+          alias: next.alias,
+          action: d.responding ? ("RESPONDING" as const) : ("QUEUED" as const),
+        }
+      : null;
+  const strip = (replyId: number | null) => {
+    const current = pending?.replyId === replyId ? pending : null;
+    const items = reactions.filter(
+      (r) => r.replyId === replyId && (!current || !sameRoomRoute(current.speaker, r.speaker)),
+    );
+    return (
+      <ReactionStrip providers={d.providers} reactions={current ? [...items, current] : items} />
+    );
+  };
   return (
     <div className="px-1" aria-live="polite">
+      {strip(null)}
       {replies.map((reply) => (
         <div key={reply.id} className="mt-5 ps-11">
           <MessageSpeaker alias={reply.alias} route={reply.speaker} providers={d.providers} />
           <p data-thread-find-text="true" className="whitespace-pre-wrap wrap-anywhere">
             {reply.text}
           </p>
+          {strip(reply.id)}
         </div>
       ))}
       {confirm && guest ? (

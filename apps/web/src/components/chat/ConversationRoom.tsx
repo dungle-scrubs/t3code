@@ -22,6 +22,7 @@ type Props = {
   providers: readonly ServerProvider[];
   enabled: boolean;
   lead: RoomRoute;
+  mention: (name: string) => void;
   children: ReactNode;
   open: boolean;
   close: () => void;
@@ -75,9 +76,11 @@ export function ConversationRoom(
         allowed && props.enabled && data
           ? {
               room: room ?? null,
+              responding: data.responding === true,
               needsConfirmation: data.needsConfirmation === true,
               anchor: props.anchor,
-              primary: props.lead,
+              mention: props.mention,
+              primary: { instanceId: props.lead.instanceId, model: props.lead.model },
               providers: props.providers,
               accounts: data.accounts,
               replay: data.replay,

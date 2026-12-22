@@ -10855,16 +10855,25 @@
   "77dbdb1f4b8a0e94": ["Remover ", ["model"]],
   "07ef933c995d57cb": "Salvo nos favoritos",
   "20ff74d5a41c867f": "Salvar grupo",
+  "19b96b2b718764e8": "Escolha um modelo para ajustar o nível de raciocínio.",
   "5bf13aaa368208fc": "Convidar um modelo",
   "f00d674a79b5c2af": "Conclua a mensagem atual antes de convidar um modelo.",
   "025a65f75daf6ad5": "Nenhum outro modelo disponível. Confira as configurações do provedor.",
   "e44c0a08fde7f404": "Grupos favoritos",
   "6aed82523fc3a72f": ["Remover ", ["model"], " dos favoritos"],
   "3900e9b39e1f0d40": " (Indisponível)",
+  "50f0f4864a97ecf6": "Convidar",
   "bfc9c130ab0aa53c": "Os convidados recebem esta troca e os próximos textos de qualquer dispositivo, mesmo com a conversa fechada. Sem arquivos ou ferramentas. Até três chamadas e duas respostas curtas sempre que você enviar uma mensagem ou continuar.",
   "f87fc3cda2866230": ["Retomar o grupo e adicionar ", ["model"], "?"],
   "43fa2de2c67fe7de": "Confirme as contas dos convidados. Compartilhar esta troca e as próximas mensagens de todos os dispositivos mesmo com a conversa fechada? Os convidados não podem usar ferramentas nem abrir arquivos.",
   "9aa417e7b5a08d20": "Retomar e adicionar convidado",
+  "23d85fa9184df783": "Mensagem incluída",
+  "6653e87762558ccc": "Pensando em uma resposta",
+  "c89ff2730379289f": "Concorda",
+  "968b7c0b8514148e": "Discorda",
+  "90ccec40604a0e75": "Passou a vez",
+  "f3e1178af0793912": "Fez uma pergunta a você",
+  "4d7d4a6112f85310": "Respondeu",
   "6be907fb12ed8ad2": "Confirme as contas dos convidados para compartilhar as próximas mensagens.",
   "7e0c34abfe904368": "Confirme as contas dos convidados para compartilhar a última troca e as próximas mensagens.",
   "9c3f9aca2257546b": "Convidar todos novamente",
@@ -21735,6 +21744,16 @@
       {
         "one": [["count"], " processo de terminal em execução"],
         "other": [["count"], " processos de terminal em execução"]
+      }
+    ]
+  ],
+  "8d8255e0ac4564d4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Conversa em grupo com ", 0, " convidado"],
+        "other": ["Conversa em grupo com ", 0, " convidados"]
       }
     ]
   ],

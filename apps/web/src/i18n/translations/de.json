@@ -10946,16 +10946,25 @@
   "77dbdb1f4b8a0e94": [["model"], " entfernen"],
   "07ef933c995d57cb": "Als Favorit gespeichert",
   "20ff74d5a41c867f": "Gruppe speichern",
+  "19b96b2b718764e8": "Wähle ein Modell, um die Denkstufe festzulegen.",
   "5bf13aaa368208fc": "Modell einladen",
   "f00d674a79b5c2af": "Schließe die aktuelle Nachricht ab, bevor du ein Modell einlädst.",
   "025a65f75daf6ad5": "Keine weiteren Modelle verfügbar. Prüfe die Anbietereinstellungen.",
   "e44c0a08fde7f404": "Favorisierte Gruppen",
   "6aed82523fc3a72f": [["model"], " aus Favoriten entfernen"],
   "3900e9b39e1f0d40": " (Nicht verfügbar)",
+  "50f0f4864a97ecf6": "Einladen",
   "bfc9c130ab0aa53c": "Die Gäste erhalten diesen Austausch und künftige Texte von allen Geräten, auch wenn der Thread geschlossen ist. Kein Zugriff auf Dateien oder Tools. Bei jedem Senden oder Fortsetzen sind bis zu drei Gastanfragen und zwei kurze Antworten möglich.",
   "f87fc3cda2866230": ["Gruppe fortsetzen und ", ["model"], " hinzufügen?"],
   "43fa2de2c67fe7de": "Bestätige die Gastkonten. Diesen Austausch und künftige Nachrichten von allen Geräten auch bei geschlossenem Thread teilen? Gäste können weder Tools verwenden noch Dateien öffnen.",
   "9aa417e7b5a08d20": "Fortsetzen und Gast hinzufügen",
+  "23d85fa9184df783": "Nachricht einbezogen",
+  "6653e87762558ccc": "Denkt über eine Antwort nach",
+  "c89ff2730379289f": "Stimmt zu",
+  "968b7c0b8514148e": "Widerspricht",
+  "90ccec40604a0e75": "Hat ausgesetzt",
+  "f3e1178af0793912": "Hat dir eine Frage gestellt",
+  "4d7d4a6112f85310": "Hat geantwortet",
   "6be907fb12ed8ad2": "Bestätige die Gastkonten, um künftige Nachrichten zu teilen.",
   "7e0c34abfe904368": "Bestätige die Gastkonten, um den letzten Austausch und künftige Nachrichten zu teilen.",
   "9c3f9aca2257546b": "Alle Gäste erneut einladen",
@@ -21791,6 +21800,16 @@
       {
         "one": [["count"], " Terminal-Prozess läuft"],
         "other": [["count"], " Terminal-Prozesse laufen"]
+      }
+    ]
+  ],
+  "8d8255e0ac4564d4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Gruppenchat mit ", 0, " Gast"],
+        "other": ["Gruppenchat mit ", 0, " Gästen"]
       }
     ]
   ],

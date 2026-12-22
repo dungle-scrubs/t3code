@@ -10780,16 +10780,25 @@
   "77dbdb1f4b8a0e94": ["Ta bort ", ["model"]],
   "07ef933c995d57cb": "Sparad i favoriter",
   "20ff74d5a41c867f": "Spara grupp",
+  "19b96b2b718764e8": "Välj en modell för att ställa in tankenivån.",
   "5bf13aaa368208fc": "Bjud in en modell",
   "f00d674a79b5c2af": "Avsluta det aktuella meddelandet innan du bjuder in en modell.",
   "025a65f75daf6ad5": "Inga andra modeller är tillgängliga. Kontrollera leverantörens inställningar.",
   "e44c0a08fde7f404": "Favoritgrupper",
   "6aed82523fc3a72f": ["Ta bort ", ["model"], " från favoriter"],
   "3900e9b39e1f0d40": " (Ej tillgänglig)",
+  "50f0f4864a97ecf6": "Bjud in",
   "bfc9c130ab0aa53c": "Gäster får det här utbytet och framtida text från alla enheter även när tråden är stängd. Inga filer eller verktyg. Högst tre gästanrop och två korta svar varje gång du skickar eller fortsätter.",
   "f87fc3cda2866230": ["Återuppta gruppen och lägg till ", ["model"], "?"],
   "43fa2de2c67fe7de": "Bekräfta gästkontona. Dela det här utbytet och framtida meddelanden från alla enheter även när tråden är stängd? Gästerna kan inte använda verktyg eller öppna filer.",
   "9aa417e7b5a08d20": "Återuppta och lägg till gäst",
+  "23d85fa9184df783": "Meddelande inkluderat",
+  "6653e87762558ccc": "Funderar på ett svar",
+  "c89ff2730379289f": "Håller med",
+  "968b7c0b8514148e": "Håller inte med",
+  "90ccec40604a0e75": "Avstod",
+  "f3e1178af0793912": "Ställde en fråga till dig",
+  "4d7d4a6112f85310": "Svarade",
   "6be907fb12ed8ad2": "Bekräfta gästkontona för att dela framtida meddelanden.",
   "7e0c34abfe904368": "Bekräfta gästkontona för att dela det senaste utbytet och framtida meddelanden.",
   "9c3f9aca2257546b": "Bjud in alla gäster igen",
@@ -21598,6 +21607,16 @@
       {
         "one": [["count"], " terminalprocess körs"],
         "other": [["count"], " terminalprocesser körs"]
+      }
+    ]
+  ],
+  "8d8255e0ac4564d4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Gruppchatt med ", 0, " gäst"],
+        "other": ["Gruppchatt med ", 0, " gäster"]
       }
     ]
   ],

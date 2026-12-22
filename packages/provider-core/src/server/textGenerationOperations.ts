@@ -2,7 +2,12 @@ import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import { type ChatAttachment, type ModelSelection, TextGenerationError } from "@t3tools/contracts";
+import {
+  DiscussionAction,
+  type ChatAttachment,
+  type ModelSelection,
+  TextGenerationError,
+} from "@t3tools/contracts";
 import { formatGeneratedBranchName, sanitizeFeatureBranchName } from "@t3tools/shared/git";
 import { extractJsonObject } from "@t3tools/shared/schemaJson";
 
@@ -252,7 +257,7 @@ export function fromRunner(
       ...input,
       operation: "generateDiscussion",
       outputSchema: Schema.Struct({
-        action: Schema.Literals(["SPEAK", "PASS", "HUMAN"]),
+        action: DiscussionAction,
         text: Schema.String,
       }),
     });

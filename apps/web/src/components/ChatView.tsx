@@ -4237,6 +4237,9 @@ export default function ChatView(props: ChatViewProps) {
           enabled={isServerThread && !embedded && canInviteGuest && !isProviderSubagent}
           providers={providerStatuses}
           lead={activeThread.modelSelection}
+          mention={(name) =>
+            composerRef.current?.insertTextAtEnd("@" + name + " ", { ensureLeadingBoundary: true })
+          }
           open={roomKey === routeThreadKey}
           show={() => showRoomInvite(routeThreadKey)}
           editing={!emptySoloDraft}

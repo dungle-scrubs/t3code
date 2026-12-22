@@ -114,6 +114,19 @@ it.effect(
           getSnapshot: instance.snapshot.getSnapshot.pipe(
             Effect.map((s) => ({
               ...s,
+              models: s.models.map((m) => ({
+                ...m,
+                capabilities: {
+                  optionDescriptors: [
+                    {
+                      type: "select" as const,
+                      id: "reasoningEffort",
+                      label: "Reasoning",
+                      options: [{ id: "high", label: "High" }],
+                    },
+                  ],
+                },
+              })),
               auth: { ...s.auth, profileId: profiles.get(id) ?? "original-profile" },
             })),
           ),
@@ -123,6 +136,8 @@ it.effect(
           generateDiscussion: ({ modelSelection, prompt }) => {
             assert.notMatch(prompt, /codex|claude|private-|antigravity|gemini|grok/i);
             assert.strictEqual(modelSelection.model, model);
+            if (id === "private-1")
+              assert.deepEqual(modelSelection.options, [{ id: "reasoningEffort", value: "high" }]);
             if (used.length) assert.include(prompt, "Block Friday.");
             used.push(modelSelection.instanceId);
             return Effect.succeed({
@@ -184,7 +199,11 @@ it.effect(
           type: "joinThread",
           anchor: "answer",
           primary: { instanceId: "private-4", model: "grok" },
-          guest: { instanceId: "private-1", model: "sol" },
+          guest: {
+            instanceId: "private-1",
+            model: "sol",
+            options: [{ id: "reasoningEffort", value: "high" }],
+          },
           additionalGuests: [{ instanceId: "private-2", model: "opus" }],
         },
       });
@@ -288,7 +307,11 @@ it.effect(
             type: "joinThread",
             anchor: "next",
             primary: { instanceId: "private-5", model: "other/custom" },
-            guest: { instanceId: "private-1", model: "sol" },
+            guest: {
+              instanceId: "private-1",
+              model: "sol",
+              options: [{ id: "reasoningEffort", value: "high" }],
+            },
           },
         });
         yield* recovered.subscribe(threadId).pipe(

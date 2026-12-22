@@ -1,6 +1,7 @@
 import type {
   BranchNamingOptions,
   ChatAttachment,
+  DiscussionAction,
   ModelSelection,
   ProjectId,
   PullRequestReviewGuide,
@@ -128,7 +129,7 @@ export interface ProviderTextGeneration {
     prompt: string;
     modelSelection: ModelSelection;
   }) => Effect.Effect<
-    { readonly action: "SPEAK" | "PASS" | "HUMAN"; readonly text: string },
+    { readonly action: DiscussionAction; readonly text: string },
     TextGenerationError
   >;
 

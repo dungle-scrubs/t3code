@@ -10892,16 +10892,25 @@
   "77dbdb1f4b8a0e94": ["Retirer ", ["model"]],
   "07ef933c995d57cb": "Ajouté aux favoris",
   "20ff74d5a41c867f": "Enregistrer le groupe",
+  "19b96b2b718764e8": "Choisissez un modèle pour régler son niveau de réflexion.",
   "5bf13aaa368208fc": "Inviter un modèle",
   "f00d674a79b5c2af": "Terminez le message en cours avant d’inviter un modèle.",
   "025a65f75daf6ad5": "Aucun autre modèle disponible. Vérifiez les paramètres du fournisseur.",
   "e44c0a08fde7f404": "Groupes favoris",
   "6aed82523fc3a72f": ["Retirer ", ["model"], " des favoris"],
   "3900e9b39e1f0d40": " (Indisponible)",
+  "50f0f4864a97ecf6": "Inviter",
   "bfc9c130ab0aa53c": "Les invités reçoivent cet échange et les prochains textes de tous vos appareils, même quand ce fil est fermé. Aucun accès aux fichiers ni aux outils. Trois appels et deux réponses courtes maximum à chaque envoi ou reprise.",
   "f87fc3cda2866230": ["Reprendre la discussion et ajouter ", ["model"], " ?"],
   "43fa2de2c67fe7de": "Confirmez les comptes des invités. Partager cet échange et les prochains messages de tous vos appareils, même quand ce fil est fermé ? Les invités ne peuvent ni utiliser d’outils ni ouvrir de fichiers.",
   "9aa417e7b5a08d20": "Reprendre et ajouter un invité",
+  "23d85fa9184df783": "Message inclus",
+  "6653e87762558ccc": "Réfléchit à une réponse",
+  "c89ff2730379289f": "Approuve",
+  "968b7c0b8514148e": "Désapprouve",
+  "90ccec40604a0e75": "A passé son tour",
+  "f3e1178af0793912": "Vous a posé une question",
+  "4d7d4a6112f85310": "A répondu",
   "6be907fb12ed8ad2": "Confirmez les comptes des invités pour partager les prochains messages.",
   "7e0c34abfe904368": "Confirmez les comptes des invités pour partager le dernier échange et les prochains messages.",
   "9c3f9aca2257546b": "Réinviter tous les invités",
@@ -21827,6 +21836,16 @@
       {
         "one": [["count"], " processus de terminal en cours"],
         "other": [["count"], " processus de terminal en cours"]
+      }
+    ]
+  ],
+  "8d8255e0ac4564d4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Discussion de groupe avec ", 0, " invité"],
+        "other": ["Discussion de groupe avec ", 0, " invités"]
       }
     ]
   ],

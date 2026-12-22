@@ -17,7 +17,8 @@ import {
   type RoomRoute,
 } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
+import { createModelCapabilities } from "@t3tools/shared/model";
 import { render } from "../../../test/render";
 
 const inlineRoom = (
@@ -43,15 +44,67 @@ const inlineRoom = (
   },
 });
 
+it("updates one named reaction under the message being discussed", async () => {
+  const primary = { instanceId: "pi", model: "first" };
+  const guest = { instanceId: "pi", model: "second" };
+  const room = inlineRoom(primary, guest, "anchor");
+  const ui = (responding: boolean, done = false) => (
+    <ThreadDiscussion
+      value={{
+        responding,
+        updateFavorites: vi.fn(),
+        room: {
+          ...room,
+          phase: done ? "paused" : "answer",
+          next: "A",
+          messages: [{ author: "B", text: "Keep existing bookings?", lead: false }],
+          inline: {
+            ...room.inline,
+            reactions: done
+              ? [{ speaker: primary, alias: "A", action: "DISAGREE", anchor: "anchor", replyId: 1 }]
+              : [],
+          },
+        },
+        editing: false,
+        busy: false,
+        primary,
+        anchor: "anchor",
+        act: vi.fn(),
+        providers: [],
+        accounts: [],
+        replay: false,
+        open: false,
+        setOpen: vi.fn(),
+        problem: "",
+      }}
+    >
+      <DiscussionReplies id="anchor" />
+    </ThreadDiscussion>
+  );
+  await using screen = await render(ui(false));
+  const reaction = page.getByRole("img", { name: /@Alex/ });
+  await expect.element(reaction).toHaveTextContent("👀");
+  await screen.rerender(ui(true));
+  await expect.element(reaction).toHaveTextContent("🤔");
+  await screen.rerender(ui(false, true));
+  await expect.element(reaction).toHaveTextContent("👎");
+  expect(reaction.elements()).toHaveLength(1);
+  expect(reaction.element().parentElement?.previousElementSibling?.textContent).toBe(
+    "Keep existing bookings?",
+  );
+});
+
 it("leaves the composer mounted, yields on typing and keeps the exchange after removal", async () => {
   const primary = { instanceId: "pi", model: "openai-codex/gpt-6.3-astra" };
   const guest = { instanceId: "pi", model: "zai/glm-5.3" };
   const act = vi.fn(async () => true);
+  const mention = vi.fn();
   const room = inlineRoom(primary, guest, "first");
   const ui = (phase: Room["phase"], editing = false, anchor = "first") => (
     <ThreadDiscussion
       value={{
         updateFavorites: vi.fn(),
+        mention,
         room: { ...room, phase },
         editing,
         busy: false,
@@ -78,6 +131,9 @@ it("leaves the composer mounted, yields on typing and keeps the exchange after r
   const group = screen.getByRole("button", { name: /Group.*GLM/i });
   await expect.element(group).toBeVisible();
   expect(group.element().textContent).not.toMatch(/Astra/i);
+  await screen.getByRole("button", { name: "@Sam" }).click();
+  expect(mention).toHaveBeenCalledWith("Sam");
+  expect(act).not.toHaveBeenCalled();
   await screen.getByRole("button", { name: "Let them keep talking" }).click();
   expect(act).toHaveBeenCalledWith({ type: "continueDiscussion", anchor: "first" });
   const draft = screen.getByRole("textbox");
@@ -372,3 +428,212 @@ it.each([390, 1440, 1920])(
     }
   },
 );
+
+it("chooses a guest's thinking level before inviting and keeps it through renewal and favorites", async () => {
+  await page.viewport(390, 740);
+  const instanceId = ProviderInstanceId.make("pi");
+  const primary = { instanceId, model: "openai-codex/gpt-6.3-astra" };
+  const glm = { instanceId, model: "zai/glm-5.3" };
+  const qwen = { instanceId, model: "qwen/qwen4-max" };
+  const thinking = (choices: ReadonlyArray<[string, string]>, currentValue: string) =>
+    createModelCapabilities({
+      optionDescriptors: [
+        {
+          id: "thinking",
+          label: "Thinking",
+          type: "select",
+          role: "reasoning",
+          currentValue,
+          options: choices.map(([id, label]) => ({ id, label })),
+        },
+      ],
+    });
+  const providers: import("@t3tools/contracts").ServerProvider[] = [
+    {
+      instanceId,
+      driver: ProviderDriverKind.make("pi"),
+      enabled: true,
+      installed: true,
+      version: "1.8.0",
+      status: "ready" as const,
+      auth: { status: "authenticated" as const },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      skills: [],
+      slashCommands: [],
+      models: [
+        {
+          slug: primary.model,
+          name: "Astra",
+          isCustom: false,
+          capabilities: null,
+          supportsTextGeneration: true,
+        },
+        {
+          slug: glm.model,
+          name: "GLM-5.3",
+          isCustom: false,
+          capabilities: thinking(
+            [
+              ["low", "Low"],
+              ["medium", "Medium"],
+              ["high", "High"],
+            ],
+            "medium",
+          ),
+          supportsTextGeneration: true,
+        },
+        {
+          slug: qwen.model,
+          name: "Qwen4 Max",
+          isCustom: false,
+          capabilities: thinking(
+            [
+              ["fast", "Fast"],
+              ["deep", "Deep"],
+            ],
+            "fast",
+          ),
+          supportsTextGeneration: true,
+        },
+      ],
+    },
+  ];
+  const entries = deriveProviderInstanceEntries(providers);
+  const act = vi.fn(async () => true);
+  const updateFavorites = vi.fn();
+  const high = [{ id: "thinking", value: "high" }];
+  const deep = [{ id: "thinking", value: "deep" }];
+  const room = inlineRoom(primary, { ...glm, options: high }, "answer");
+  function Header({
+    joined,
+    expired = false,
+    favorite = false,
+  }: {
+    joined?: boolean;
+    expired?: boolean;
+    favorite?: boolean;
+  }) {
+    const [open, setOpen] = useState(false);
+    return (
+      <ThreadDiscussion
+        value={{
+          updateFavorites,
+          room: joined ? room : null,
+          needsConfirmation: expired,
+          editing: false,
+          busy: false,
+          primary,
+          anchor: "answer",
+          act,
+          providers,
+          accounts: providers.map((p) => p.instanceId),
+          replay: false,
+          open,
+          setOpen,
+          problem: "",
+        }}
+      >
+        <div className="flex">
+          <DiscussionPicker
+            environmentId={null}
+            entries={entries}
+            settings={{
+              ...DEFAULT_UNIFIED_SETTINGS,
+              ...(favorite ? { favoriteDiscussionGroups: [[{ ...glm, options: high }]] } : {}),
+            }}
+          />
+        </div>
+      </ThreadDiscussion>
+    );
+  }
+  await using screen = await render(<Header />);
+  const invite = screen.getByRole("button", { name: "Invite a model" });
+  const search = page.getByPlaceholder("Search models...");
+  await invite.click();
+  await expect.element(search).toBeVisible();
+  await expect.element(page.getByText("Pick a model to choose its thinking level.")).toBeVisible();
+  await search.fill("GLM");
+  await page.getByRole("option", { name: /GLM-5\.3/ }).click();
+  expect(act).not.toHaveBeenCalled();
+  const levels = page.getByRole("radiogroup", { name: "Thinking" });
+  await expect
+    .element(levels.getByRole("radio", { name: "Medium" }))
+    .toHaveAttribute("aria-checked", "true");
+  await page.getByRole("radio", { name: "Low" }).click();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(search).not.toBeInTheDocument();
+  // Canceling resets the draft: the next pick starts from the model's default level again.
+  await invite.click();
+  await expect.element(page.getByText("Pick a model to choose its thinking level.")).toBeVisible();
+  await search.fill("GLM");
+  await page.getByRole("option", { name: /GLM-5\.3/ }).click();
+  await expect
+    .element(page.getByRole("radio", { name: "Medium" }))
+    .toHaveAttribute("aria-checked", "true");
+  await page.getByRole("button", { name: "Invite" }).click();
+  expect(act).toHaveBeenCalledExactlyOnceWith({
+    type: "joinThread",
+    primary,
+    guest: { ...glm, options: [{ id: "thinking", value: "medium" }] },
+    anchor: "answer",
+  });
+  act.mockClear();
+  await expect.element(search).not.toBeInTheDocument();
+  await invite.click();
+  await search.fill("GLM");
+  await page.getByRole("option", { name: /GLM-5\.3/ }).click();
+  const highLevel = page.getByRole("radio", { name: "High" });
+  await highLevel.click();
+  expect(highLevel.element().getBoundingClientRect().right).toBeLessThanOrEqual(window.innerWidth);
+  await page.getByRole("button", { name: "Invite" }).click();
+  expect(act).toHaveBeenCalledExactlyOnceWith({
+    type: "joinThread",
+    primary,
+    guest: { ...glm, options: high },
+    anchor: "answer",
+  });
+  await expect.element(search).not.toBeInTheDocument();
+  // The guest menu names the chosen level, and saving the group keeps it.
+  await screen.rerender(<Header joined />);
+  await screen.getByRole("button", { name: /Group.*GLM/i }).click();
+  await expect.element(page.getByText("High", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Save group" }).click();
+  expect(updateFavorites).toHaveBeenCalledExactlyOnceWith([[{ ...glm, options: high }]]);
+  await userEvent.keyboard("{Escape}");
+  // A saved group joins again with its level.
+  await screen.rerender(<Header favorite />);
+  await invite.click();
+  const saved = page.getByRole("button", { name: /^GLM-5\.3 · High$/ });
+  await expect.element(saved).toBeVisible();
+  await saved.click();
+  expect(act).toHaveBeenLastCalledWith({
+    type: "joinThread",
+    primary,
+    guest: { ...glm, options: high },
+    additionalGuests: [],
+    anchor: "answer",
+  });
+  // Renewal confirmation carries the pending model's level and the seated guests' levels.
+  await screen.rerender(<Header joined expired />);
+  const beforeRenewal = act.mock.calls.length;
+  for (const choice of ["Cancel", "Resume and add guest"]) {
+    await invite.click();
+    await search.fill("Qwen");
+    await page.getByRole("option", { name: /Qwen4 Max/ }).click();
+    expect(act).toHaveBeenCalledTimes(beforeRenewal);
+    await page.getByRole("radio", { name: "Deep" }).click();
+    await page.getByRole("button", { name: "Invite" }).click();
+    const dialog = page.getByRole("alertdialog");
+    await expect.element(dialog.getByText("High", { exact: true })).toBeVisible();
+    await expect.element(dialog.getByText("Deep", { exact: true })).toBeVisible();
+    await dialog.getByRole("button", { name: choice }).click();
+    await expect.element(dialog).not.toBeInTheDocument();
+  }
+  expect(act).toHaveBeenLastCalledWith({
+    type: "joinThread",
+    primary,
+    guest: { ...glm, options: high },
+    additionalGuests: [{ ...qwen, options: deep }],
+    anchor: "answer",
+  });
+});

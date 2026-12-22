@@ -10658,16 +10658,25 @@
   "77dbdb1f4b8a0e94": ["Remove ", ["model"]],
   "07ef933c995d57cb": "Saved to favorites",
   "20ff74d5a41c867f": "Save group",
+  "19b96b2b718764e8": "Pick a model to choose its thinking level.",
   "5bf13aaa368208fc": "Invite a model",
   "f00d674a79b5c2af": "Finish the current message before inviting a model.",
   "025a65f75daf6ad5": "No other models are available for this discussion. Check provider settings.",
   "e44c0a08fde7f404": "Favorite groups",
   "6aed82523fc3a72f": ["Remove ", ["model"], " from favorites"],
   "3900e9b39e1f0d40": " (Unavailable)",
+  "50f0f4864a97ecf6": "Invite",
   "bfc9c130ab0aa53c": "Guests receive this exchange and future text from any device, even when this thread is closed. No files or tools. Up to three guest calls and two short replies each time you send or continue.",
   "f87fc3cda2866230": ["Resume the group and add ", ["model"], "?"],
   "43fa2de2c67fe7de": "Confirm the guest accounts. Share this exchange and future messages from all devices, even when this thread is closed? They can’t use tools or open files.",
   "9aa417e7b5a08d20": "Resume and add guest",
+  "23d85fa9184df783": "Message included",
+  "6653e87762558ccc": "Considering a reply",
+  "c89ff2730379289f": "Agrees",
+  "968b7c0b8514148e": "Disagrees",
+  "90ccec40604a0e75": "Passed",
+  "f3e1178af0793912": "Asked you a question",
+  "4d7d4a6112f85310": "Replied",
   "6be907fb12ed8ad2": "Confirm the guest accounts to share future messages.",
   "7e0c34abfe904368": "Confirm the guest accounts to share the latest exchange and future messages.",
   "9c3f9aca2257546b": "Invite all guests again",
@@ -21442,6 +21451,16 @@
       {
         "one": [["count"], " terminal process running"],
         "other": [["count"], " terminal processes running"]
+      }
+    ]
+  ],
+  "8d8255e0ac4564d4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Group conversation with ", 0, " guest"],
+        "other": ["Group conversation with ", 0, " guests"]
       }
     ]
   ],

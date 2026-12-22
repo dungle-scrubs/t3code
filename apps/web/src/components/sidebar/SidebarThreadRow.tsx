@@ -63,6 +63,7 @@ import {
   TerminalIcon,
   Undo2Icon,
   UnplugIcon,
+  UsersRoundIcon,
   XIcon,
 } from "lucide-react";
 import {
@@ -87,6 +88,8 @@ import { useUiStateStore } from "../../uiStateStore";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { vcsEnvironment, vcsBranchRevalidation } from "../../state/vcs";
+import { useEnvironmentSettings } from "../../hooks/useSettings";
+import { serverEnvironment } from "../../state/server";
 import { useEnvironmentQuery } from "../../state/query";
 import { threadEnvironment } from "../../state/threads";
 import {
@@ -274,6 +277,37 @@ function terminalProcessLabel(count: number, resolve: MessageResolver): string {
 const LINE_BADGE_ROOM_CLASS_NAME = "-mr-0.75 pr-0.75";
 const DIMMED_PROJECT_ICON_CLASS_NAME =
   "opacity-40 grayscale group-focus-within/sidebar-row:opacity-100 group-focus-within/sidebar-row:grayscale-0 group-hover/sidebar-row:opacity-100 group-hover/sidebar-row:grayscale-0";
+
+function SidebarGroupBadge({ thread }: { thread: SidebarThreadSummary }) {
+  const { environmentId } = thread;
+  const enabled = useEnvironmentSettings(environmentId, (s) => s.groupConversationsEnabled);
+  const allowed = useAtomValue(serverEnvironment.roomCommand.permissionAtom(environmentId));
+  const { data } = useEnvironmentQuery(
+    enabled && allowed
+      ? serverEnvironment.roomLive({ environmentId, input: { threadId: null } })
+      : null,
+  );
+  const count = data?.guestCounts?.[thread.id];
+  const gt = useGT();
+  if (!count) return null;
+  const label = gt`${plural({ count }, { one: part`Group conversation with ${n} guest`, other: part`Group conversation with ${n} guests` })}`;
+  return (
+    <SharedTooltipTrigger
+      render={
+        <span
+          role="img"
+          aria-label={label}
+          className="inline-flex shrink-0 items-center gap-1 rounded-full bg-discussion-sky/10 px-1.5 text-xs font-medium text-discussion-sky tabular-nums"
+        />
+      }
+      side="top"
+      label={label}
+    >
+      <UsersRoundIcon aria-hidden className="size-3.5" />
+      {count}
+    </SharedTooltipTrigger>
+  );
+}
 
 export function SidebarProviderStack(props: {
   thread: SidebarThreadSummary;
@@ -1843,8 +1877,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         return issueBadge;
       case "agents":
         return (
-          <span aria-hidden className="pointer-events-none inline-flex shrink-0 items-center gap-1">
-            {providerIcon}
+          <span className="inline-flex shrink-0 items-center gap-1">
+            <SidebarGroupBadge thread={thread} />
+            <span aria-hidden className="pointer-events-none inline-flex">
+              {providerIcon}
+            </span>
           </span>
         );
       case "spacer":

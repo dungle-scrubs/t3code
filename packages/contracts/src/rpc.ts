@@ -2702,7 +2702,7 @@ const WsScheduledTasksRotateWebhookTokenRpc = Rpc.make(
 );
 
 const WsRoomSubscribeRpc = Rpc.make(WS_METHODS.roomSubscribe, {
-  payload: Schema.Struct({ threadId: ThreadId }),
+  payload: Schema.Struct({ threadId: Schema.NullOr(ThreadId) }),
   success: RoomSnapshot,
   error: Schema.Union([RoomError, EnvironmentAuthorizationError]),
   stream: true,
