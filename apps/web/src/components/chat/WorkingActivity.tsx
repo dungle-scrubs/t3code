@@ -98,7 +98,7 @@ function describeActivity(
   const status = runtime?.status;
   const active = status === "running" && !thread.blockedOnThreadWait;
   const plain = (title: string, icon = <ActivityIcon />) => ({ title, icon, evidence: null });
-  if (status === "queued") return plain(m(msg("Queued")), <ClockIcon />);
+  if (status === "queued") return plain(m(msg("Waiting in the queue")), <ClockIcon />);
   if (status === "preparing" || status === "starting") return plain(m(msg("Starting")));
   const waitIcon = <ClockIcon className="text-info-foreground" />;
   if (!active) {
@@ -107,7 +107,7 @@ function describeActivity(
       .sort((a, b) => Date.parse(a.nextRetryAt!) - Date.parse(b.nextRetryAt!))[0];
     if (retry?.nextRetryAt) {
       const time = formatUpcomingTimestamp(retry.nextRetryAt, format, now, undefined, m);
-      const label = m(msg`Scheduled · ${{ time }}`);
+      const label = m(msg`Waiting until ${{ time }}`);
       return plain(
         retry.description ? `${label} · ${retry.description}` : label,
         <CalendarClockIcon className="text-snoozed-foreground" />,
@@ -129,8 +129,8 @@ function describeActivity(
       const subject = link?.snapshot?.title ?? watch.repository;
       const title =
         watch.reason === "checks-running" && watch.checks
-          ? m(msg`CI checks pending: ${{ count: watch.checks.pending }}`)
-          : pullRequestWaitRowLabel(watch, m);
+          ? m(msg`Waiting for CI · Pending checks: ${{ count: watch.checks.pending }}`)
+          : m(msg`Watching pull request · ${{ label: pullRequestWaitRowLabel(watch, m) }}`);
       return plain(
         `${title} · #${watch.number} ${subject}`,
         watch.stale || watch.delayed ? (
@@ -160,7 +160,7 @@ function describeActivity(
     if (!runtime || status !== "idle") return null;
     const age = formatElapsedDurationLabel(runtime?.updatedAt ?? thread.updatedAt, now, m);
     return plain(
-      m(msg`No current activity reported · ${{ age }}`),
+      m(msg`Waiting for an activity update · ${{ age }}`),
       <CircleHelpIcon className="text-warning-foreground" />,
     );
   }
@@ -179,20 +179,32 @@ function describeActivity(
         ? plan.steps.find((step) => step.status === "running")?.text.trim()
         : undefined;
     return {
-      title: step || m(msg("Working")),
+      title: step ? m(msg`Working on “${{ step }}”`) : m(msg("Working")),
       icon: <ActivityIcon />,
       evidence: step ? "Current plan step: " + step : "Active run",
     };
   }
   const label =
     item.type === "command_execution"
-      ? (item.description ?? m(msg("Running command")))
+      ? item.description
       : item.type === "file_change"
         ? item.fileName.split("/").at(-1)
         : item.type === "dynamic_tool"
           ? item.toolName
           : item.title;
-  const title = label?.trim() || m(msg("Working"));
+  const detail = label?.trim();
+  const title =
+    item.status === "waiting"
+      ? detail
+        ? m(msg`Waiting · ${{ label: detail }}`)
+        : m(msg("Waiting"))
+      : !detail
+        ? item.type === "command_execution"
+          ? m(msg("Running command"))
+          : m(msg("Working"))
+        : item.type === "file_change"
+          ? m(msg`Editing ${{ file: detail }}`)
+          : m(msg`Running · ${{ label: detail }}`);
   return {
     title,
     icon:

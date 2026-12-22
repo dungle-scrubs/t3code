@@ -1578,7 +1578,7 @@ it("summarizes only the open Working thread and clears it after background work 
   await router.load();
   await using _app = await render(<AppRoot router={router} />, { router: false });
   await expect
-    .element(page.getByText(/^Scheduled · .*Verify the nightly deployment/))
+    .element(page.getByText(/^Waiting until .*Verify the nightly deployment/))
     .toBeVisible();
   expect(summarize).not.toHaveBeenCalled();
   using _review = installFakeEnvironment([{ ...thread, pendingBackgroundTasks: [review] }, other]);

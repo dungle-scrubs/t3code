@@ -456,13 +456,16 @@ it.effect("gives no summary when there is none to give", () =>
     upstream.mockResolvedValueOnce(Response.json({ error: { message: "boom" } }, { status: 500 }));
     expect(yield* summarize("Editing the parser module")).toBeNull();
 
-    // A reply the interface cannot show as one line is no summary.
     upstream.mockResolvedValueOnce(
-      Response.json({ choices: [{ message: { content: "one\ntwo" } }] }),
+      Response.json({ choices: [{ message: { content: "Edit the parser module." } }] }),
     );
     expect(yield* summarize("Editing the parser module")).toBeNull();
     upstream.mockResolvedValueOnce(
-      Response.json({ choices: [{ message: { content: "y".repeat(121) } }] }),
+      Response.json({ choices: [{ message: { content: "Editing one\ntwo" } }] }),
+    );
+    expect(yield* summarize("Editing the parser module")).toBeNull();
+    upstream.mockResolvedValueOnce(
+      Response.json({ choices: [{ message: { content: "Editing " + "y".repeat(121) } }] }),
     );
     expect(yield* summarize("Editing the parser module")).toBeNull();
 
