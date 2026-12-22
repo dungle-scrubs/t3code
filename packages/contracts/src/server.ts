@@ -1728,6 +1728,18 @@ export const ServerSelfUpdateProgressEvent = Schema.Union([
 ]);
 export type ServerSelfUpdateProgressEvent = typeof ServerSelfUpdateProgressEvent.Type;
 
+/**
+ * Activity text to summarize. The text is untrusted: a model summarizes it and never follows it.
+ */
+export const SummarizeWorkingActivityInput = Schema.Struct({
+  activity: Schema.String.pipe(Schema.check(Schema.isMinLength(1), Schema.isMaxLength(1200))),
+});
+export type SummarizeWorkingActivityInput = typeof SummarizeWorkingActivityInput.Type;
+
+/** The summary, or null when there is none and the caller shows the activity itself. */
+export const SummarizeWorkingActivityResult = Schema.NullOr(Schema.String);
+export type SummarizeWorkingActivityResult = typeof SummarizeWorkingActivityResult.Type;
+
 export class ServerSelfUpdateError extends Schema.TaggedError<ServerSelfUpdateError>()(
   "ServerSelfUpdateError",
   {

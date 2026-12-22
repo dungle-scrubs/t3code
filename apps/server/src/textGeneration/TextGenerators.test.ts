@@ -15,8 +15,10 @@ import {
   TextGeneratorConfig,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { expect, vi } from "vite-plus/test";
 
@@ -398,6 +400,111 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       expect(calls).toEqual([["POST", "/v1/systemone", undefined]]);
       expect((yield* Effect.flip(classify)).detail).toContain("Couldn't reach Jev");
     }).pipe(Effect.provide(Layer.merge(layer({}), NodeServices.layer))),
+);
+
+it.effect("summarizes working activity with the local model", () =>
+  Effect.gen(function* () {
+    const bodies: Array<Record<string, unknown>> = [];
+    const upstream = vi.fn<typeof fetch>(async (url, init) => {
+      expect(String(url)).toBe("http://127.0.0.1:17549/v1/chat/completions");
+      expect(init?.redirect).toBe("error");
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json({
+        choices: [
+          {
+            finish_reason: "stop",
+            message: { content: "Editing the parser module to fix a bug." },
+          },
+        ],
+      });
+    });
+    const generators = yield* TextGenerators.TextGenerators.pipe(Effect.provide(layer({})));
+    const summary = yield* generators
+      .summarizeWorkingActivity("Editing the parser module")
+      .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+    expect(summary).toBe("Editing the parser module to fix a bug.");
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).toMatchObject({
+      model: "Qwen4-35B-A3B-UD-Q6_K",
+      temperature: 0,
+      max_tokens: 64,
+      reasoning_effort: "none",
+    });
+    const messages = bodies[0]?.messages as Array<{ role: string; content: string }>;
+    expect(messages.map((message) => message.role)).toEqual(["system", "user"]);
+    expect(messages[1]?.content).toContain("Editing the parser module");
+  }),
+);
+
+it.effect("gives no summary when there is none to give", () =>
+  Effect.gen(function* () {
+    const upstream = vi.fn<typeof fetch>();
+    const generators = yield* TextGenerators.TextGenerators.pipe(Effect.provide(layer({})));
+    const summarize = (activity: string) =>
+      generators
+        .summarizeWorkingActivity(activity)
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+
+    // Nothing to summarize never reaches the model.
+    expect(yield* summarize("   ")).toBeNull();
+    expect(upstream).not.toHaveBeenCalled();
+
+    // A model that cannot be reached leaves the caller with the activity itself.
+    upstream.mockRejectedValueOnce(new Error("connection refused"));
+    expect(yield* summarize("Editing the parser module")).toBeNull();
+    upstream.mockResolvedValueOnce(Response.json({ error: { message: "boom" } }, { status: 500 }));
+    expect(yield* summarize("Editing the parser module")).toBeNull();
+
+    // A reply the interface cannot show as one line is no summary.
+    upstream.mockResolvedValueOnce(
+      Response.json({ choices: [{ message: { content: "one\ntwo" } }] }),
+    );
+    expect(yield* summarize("Editing the parser module")).toBeNull();
+    upstream.mockResolvedValueOnce(
+      Response.json({ choices: [{ message: { content: "y".repeat(121) } }] }),
+    );
+    expect(yield* summarize("Editing the parser module")).toBeNull();
+
+    // An allow-list turns off text generators, so no model is asked at all.
+    const managed = yield* TextGenerators.TextGenerators.pipe(
+      Effect.provide(
+        layer(
+          {},
+          {
+            organization: "Example Corp",
+            lockedSettings: [],
+            limits: {
+              providers: {
+                allowedDrivers: [ProviderDriverKind.make("codex")],
+                lockedInstanceFields: {},
+              },
+            },
+          },
+        ),
+      ),
+    );
+    const before = upstream.mock.calls.length;
+    expect(
+      yield* managed
+        .summarizeWorkingActivity("Editing the parser module")
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream)),
+    ).toBeNull();
+    expect(upstream).toHaveBeenCalledTimes(before);
+  }),
+);
+
+it.effect("gives up on a model that takes too long", () =>
+  Effect.gen(function* () {
+    const upstream = vi.fn<typeof fetch>(() => new Promise<Response>(() => {}));
+    const generators = yield* TextGenerators.TextGenerators.pipe(Effect.provide(layer({})));
+    const fiber = yield* Effect.forkChild(
+      generators
+        .summarizeWorkingActivity("Editing the parser module")
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream)),
+    );
+    yield* TestClock.adjust("10 seconds");
+    expect(yield* Fiber.join(fiber)).toBeNull();
+  }),
 );
 
 it.effect("accepts null optional model names and content text", () =>

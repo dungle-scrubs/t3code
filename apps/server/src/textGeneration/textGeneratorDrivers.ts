@@ -149,21 +149,38 @@ const OpenAIModelList = Schema.Struct({
   ),
 });
 
+/** How one chat completion request is shaped; a request sets only the fields it needs. */
+export interface ChatCompletionOptions {
+  /** Instructions that frame the request. */
+  readonly system?: string;
+  readonly temperature?: number;
+  readonly maxTokens?: number;
+  /** "none" turns off a reasoning model's thinking for this request. */
+  readonly reasoningEffort?: "none";
+  /** Turns off the chat template's thinking for this request. */
+  readonly disableThinking?: boolean;
+}
+
 export const generateChatCompletion = (
   connection: TextGeneratorConnection,
   model: string,
   prompt: string,
-  qwenSystemPrompt?: string,
+  options: ChatCompletionOptions = {},
 ) => {
   const { label } = connection;
   let request = HttpClientRequest.post(endpoint(connection, "/chat/completions")).pipe(
     HttpClientRequest.bodyJsonUnsafe({
       model,
-      ...(qwenSystemPrompt
-        ? { temperature: 0, max_tokens: 450, chat_template_kwargs: { enable_thinking: false } }
+      ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
+      ...(options.maxTokens !== undefined ? { max_tokens: options.maxTokens } : {}),
+      ...(options.reasoningEffort !== undefined
+        ? { reasoning_effort: options.reasoningEffort }
+        : {}),
+      ...(options.disableThinking === true
+        ? { chat_template_kwargs: { enable_thinking: false } }
         : {}),
       messages: [
-        ...(qwenSystemPrompt ? [{ role: "system", content: qwenSystemPrompt }] : []),
+        ...(options.system !== undefined ? [{ role: "system", content: options.system }] : []),
         { role: "user", content: prompt },
       ],
     }),

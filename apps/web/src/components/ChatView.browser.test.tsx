@@ -1,3 +1,4 @@
+import appCss from "../index.css?inline";
 import { createMemoryHistory } from "@tanstack/react-router";
 import {
   scopeProjectRef,
@@ -1535,4 +1536,56 @@ it("/fork in an embedded side chat forks from its last completed response", asyn
     .element(page.getByRole("textbox", { name: `Message ${sideChat.title} fork`, exact: true }))
     .toBeVisible();
   expect(readComposerDraftPrompt(sideChatRef)).toBe("");
+});
+
+it("summarizes only the open Working thread and clears it after background work ends", async () => {
+  using stack = new DisposableStack();
+  const style = document.createElement("style");
+  style.textContent = appCss;
+  document.head.append(style);
+  stack.defer(() => style.remove());
+  await page.viewport(1440, 900);
+  const thread = threadWithHistory("login-review", 1);
+  const review = {
+    taskId: "review",
+    kind: "subagent",
+    description: "Review login redirects",
+  } as const;
+  const scheduled = {
+    taskId: "scheduled-retry:deploy",
+    kind: "background_task",
+    description: "Verify the nightly deployment",
+    awaited: true,
+    nextRetryAt: "2030-12-23T02:00:00.000Z",
+  } as const;
+  const other = { ...threadWithHistory("other", 1), pendingBackgroundTasks: [review] };
+  using _environment = installFakeEnvironment([
+    { ...thread, pendingBackgroundTasks: [scheduled] },
+    other,
+  ]);
+  const summarize = vi.fn(() =>
+    Effect.succeed("Reviewing how login redirects handle expired sessions."),
+  );
+  using _rpc = answerRpc(WS_METHODS.serverSummarizeWorkingActivity, summarize);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    sidebarWorkingShelfEnabled: true,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect
+    .element(page.getByText(/^Scheduled · .*Verify the nightly deployment/))
+    .toBeVisible();
+  expect(summarize).not.toHaveBeenCalled();
+  using _review = installFakeEnvironment([{ ...thread, pendingBackgroundTasks: [review] }, other]);
+  const status = page.getByText("Reviewing how login redirects handle expired sessions.");
+  await expect.element(status).toBeVisible();
+  using _finished = installFakeEnvironment([thread, other]);
+  await expect.element(status).not.toBeInTheDocument();
+  await expect.element(page.getByTestId("sidebar-working-header")).toBeVisible();
+  expect(summarize).toHaveBeenCalledTimes(1);
 });
