@@ -5331,7 +5331,6 @@
   "1dc429b07d2f054d": "Väntar på en T3-tråd",
   "c6368f8911eae6e5": ["Väntar på uppdatering · ", ["age"]],
   "63db7c25fe781814": ["Arbetar med ”", ["step"], "”"],
-  "dd9047fb930aa026": ["Redigerar ", ["file"]],
   "9ec40be10697b223": "Konfigurerar worktree…",
   "46f608cd8fa95054": "Worktree:n är redo, konfigurationsskriptet misslyckades",
   "969bb2ebedd0a18d": "Worktree:n är redo",

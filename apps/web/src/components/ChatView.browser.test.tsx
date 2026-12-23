@@ -1542,9 +1542,7 @@ it("summarizes only the open Working thread and clears it after background work 
   );
   await router.load();
   await using _app = await render(<AppRoot router={router} />, { router: false });
-  await expect
-    .element(page.getByText(/^Waiting until .*Verify the nightly deployment/))
-    .toBeVisible();
+  await expect.element(page.getByText(/^Waiting until /)).toBeVisible();
   expect(summarize).not.toHaveBeenCalled();
   using _review = installFakeEnvironment([{ ...thread, pendingBackgroundTasks: [review] }, other]);
   const status = page.getByText("Reviewing how login redirects handle expired sessions.");
@@ -1563,7 +1561,6 @@ it("summarizes only the open Working thread and clears it after background work 
   } as const;
   using _server = installFakeEnvironment([{ ...thread, pendingBackgroundTasks: [server] }, other]);
   await expect.element(page.getByText(/pnpm web --port 4173/).first()).toBeVisible();
-  await expect.element(page.getByText(/Waiting · pnpm web/)).not.toBeInTheDocument();
   await expect
     .element(page.getByText("Reviewing how login redirects handle expired sessions."))
     .not.toBeInTheDocument();

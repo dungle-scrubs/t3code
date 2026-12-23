@@ -5573,7 +5573,6 @@
   "1dc429b07d2f054d": "Esperando un hilo de T3",
   "c6368f8911eae6e5": ["Esperando novedades · ", ["age"]],
   "63db7c25fe781814": ["Trabajando en «", ["step"], "»"],
-  "dd9047fb930aa026": ["Editando ", ["file"]],
   "9ec40be10697b223": "Configurando el worktree…",
   "46f608cd8fa95054": "Worktree listo, falló el script de configuración",
   "969bb2ebedd0a18d": "Worktree listo",

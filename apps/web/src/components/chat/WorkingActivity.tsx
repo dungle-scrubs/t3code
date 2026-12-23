@@ -21,10 +21,11 @@ import {
   CalendarClockIcon,
   CircleHelpIcon,
   ClockIcon,
+  GlobeIcon,
   TerminalIcon,
   UsersIcon,
 } from "lucide-react";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNowAfter } from "~/hooks/useDeadline";
 import { useThreadActions } from "~/hooks/useThreadActions";
 import { useEnvironmentScopeDenied } from "~/state/session";
@@ -48,12 +49,17 @@ interface ActivityProps {
   readonly tasks: EnvironmentThreadShell["pendingBackgroundTasks"];
 }
 
+const SUMMARY_INTERVAL_MS = 15_000;
 const summaries = new Map<
   string,
-  { next: number; run: string | undefined; activity: string; text: string | null }
+  { next: number; phase: string; activity: string; text: string }
 >();
 
-function useSummary(thread: EnvironmentThreadShell, activity: string | null) {
+/**
+ * One plain sentence about the current activity. A new activity keeps the last sentence of the same
+ * phase until its own arrives, so the line does not fall back and forth on every tool call.
+ */
+function useSummary(thread: EnvironmentThreadShell, phase: string, activity: string | null) {
   const view = useOwnerWindow();
   const visible = useSyncExternalStore(
     (listener) => subscribeDocumentActivity(listener, view),
@@ -61,41 +67,46 @@ function useSummary(thread: EnvironmentThreadShell, activity: string | null) {
   );
   const { environmentId, id } = thread;
   const key = scopedThreadKey(scopeThreadRef(environmentId, id));
-  const run = thread.latestRun?.runId;
   const command = serverEnvironment.summarizeWorkingActivity;
   const allowed = useAtomValue(command.permissionAtom(environmentId));
   const [result, setResult] = useState(() => summaries.get(key));
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancel obsolete RPCs and coalesce tool bursts into the latest activity
+  const [asking, setAsking] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  const nextAsk = useRef(result?.next ?? 0);
+  const enabled = visible && allowed && activity !== null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels the open request when the line goes away
+  useEffect(() => () => request.current?.abort(), []);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asks for the latest activity at most once per interval
   useEffect(() => {
-    if (!visible || !allowed || !activity) return;
+    // The first request may wait for the model to load, so a newer activity waits for its answer.
+    if (!enabled || asking) return;
     const cached = summaries.get(key);
-    if (cached?.run === run && cached?.activity === activity && cached.text) return;
-    const controller = new AbortController();
-    const timer = view.setTimeout(
-      async () => {
-        const entry = { next: Date.now() + 15_000, run, activity, text: null };
-        summaries.delete(key);
-        summaries.set(key, entry);
-        if (summaries.size > 32) summaries.delete(summaries.keys().next().value!);
-        const response = await runAtomCommand(
-          appAtomRegistry,
-          command,
-          { environmentId, input: { activity } },
-          { signal: controller.signal, reportFailure: false },
-        );
-        if (controller.signal.aborted || response._tag !== "Success" || !response.value) return;
-        const value = { ...entry, text: response.value };
-        summaries.set(key, value);
-        setResult(value);
-      },
-      Math.max(0, (cached?.next ?? 0) - Date.now()),
-    );
-    return () => {
-      view.clearTimeout(timer);
-      controller.abort();
+    if (cached?.phase === phase && cached.activity === activity) return;
+    const ask = async () => {
+      const controller = new AbortController();
+      request.current = controller;
+      const next = (nextAsk.current = Date.now() + SUMMARY_INTERVAL_MS);
+      setAsking(true);
+      const response = await runAtomCommand(
+        appAtomRegistry,
+        command,
+        { environmentId, input: { activity } },
+        { signal: controller.signal, reportFailure: false },
+      );
+      if (controller.signal.aborted) return;
+      // Without an answer this asks again after the interval.
+      setAsking(false);
+      if (response._tag !== "Success" || !response.value) return;
+      const value = { next, phase, activity, text: response.value };
+      summaries.delete(key);
+      summaries.set(key, value);
+      if (summaries.size > 32) summaries.delete(summaries.keys().next().value!);
+      setResult(value);
     };
-  }, [activity, allowed, command, environmentId, key, run, view, visible]);
-  return allowed && result?.run === run && result?.activity === activity ? result?.text : null;
+    const timer = view.setTimeout(ask, Math.max(0, nextAsk.current - Date.now()));
+    return () => view.clearTimeout(timer);
+  }, [activity, asking, command, enabled, environmentId, key, phase, view]);
+  return allowed && activity !== null && result?.phase === phase ? result.text : null;
 }
 
 function SnoozeUntilRetry({ thread, until }: { thread: EnvironmentThreadShell; until: string }) {
@@ -146,10 +157,9 @@ function describeActivity(
       .sort((a, b) => Date.parse(a.nextRetryAt!) - Date.parse(b.nextRetryAt!))[0];
     if (retry?.nextRetryAt) {
       const time = formatUpcomingTimestamp(retry.nextRetryAt, format, now, undefined, m);
-      const label = m(msg`Waiting until ${{ time }}`);
       return {
         ...plain(
-          retry.description ? `${label} · ${retry.description}` : label,
+          m(msg`Waiting until ${{ time }}`),
           <CalendarClockIcon className="text-snoozed-foreground" />,
         ),
         actions: <SnoozeUntilRetry thread={thread} until={retry.nextRetryAt} />,
@@ -186,14 +196,14 @@ function describeActivity(
     if (background) {
       const agents = tasks.some((task) => task.kind === "subagent");
       return {
-        title: background.title,
+        title: m(msg("Waiting")),
         icon: agents ? <UsersIcon /> : waitIcon,
-        evidence: tasks
+        evidence: `background: ${tasks
           .filter((task) => !isPullRequestWatchTask(task))
           .slice(0, 4)
           .flatMap((task) => [task.kind, task.description?.slice(0, 140)])
           .filter(Boolean)
-          .join(" "),
+          .join(" ")}`,
       };
     }
     if (thread.remoteWorking) return plain(m(msg("Running a subagent")), <UsersIcon />);
@@ -235,20 +245,9 @@ function describeActivity(
           ? item.toolName
           : item.title;
   const detail = label?.trim();
-  const title =
-    item.status === "waiting"
-      ? detail
-        ? m(msg`Waiting · ${{ label: detail }}`)
-        : m(msg("Waiting"))
-      : !detail
-        ? item.type === "command_execution"
-          ? m(msg("Running command"))
-          : m(msg("Working"))
-        : item.type === "file_change"
-          ? m(msg`Editing ${{ file: detail }}`)
-          : m(msg`Running · ${{ label: detail }}`);
   return {
-    title,
+    // The timeline already names the exact command or file, so this line never repeats it.
+    title: item.status === "waiting" ? m(msg("Waiting")) : m(msg("Working")),
     icon:
       item.status === "waiting" ? (
         waitIcon
@@ -259,7 +258,7 @@ function describeActivity(
       ) : (
         <ActivityIcon />
       ),
-    evidence: `${item.status} ${item.type}: ${title.slice(0, 280)}`,
+    evidence: `${item.status} ${item.type}: ${detail?.slice(0, 280) ?? ""}`,
   };
 }
 
@@ -282,10 +281,15 @@ export function WorkingActivity({
         <Tooltip>
           <TooltipTrigger
             render={<span data-testid="composer-server-port" />}
-            className="ms-auto shrink-0 pb-2 text-xs text-muted-foreground tabular-nums"
+            className="ms-auto flex shrink-0 items-center gap-1.5 px-1 pb-2 text-xs text-muted-foreground tabular-nums"
           >
-            localhost:{first.port}
-            {servers.length > 1 ? ` +${servers.length - 1}` : null}
+            <GlobeIcon aria-hidden className="size-3.5 shrink-0" />
+            <span>localhost:{first.port}</span>
+            {servers.length > 1 ? (
+              <span className="text-muted-foreground/60 light:text-muted-foreground/80">
+                +{servers.length - 1}
+              </span>
+            ) : null}
           </TooltipTrigger>
           <TooltipPopup>
             {servers.map((s) => (
@@ -322,6 +326,7 @@ function ActivitySummary(props: ActivityProps) {
   );
   const summary = useSummary(
     props.thread,
+    `${thread.latestRun?.runId}:${thread.blockedOnThreadWait ? "blocked" : thread.runtime?.status}`,
     evidence && (evidence !== "Active run" || update) && locale.startsWith("en")
       ? JSON.stringify({
           topic: props.thread.title.slice(0, 120),

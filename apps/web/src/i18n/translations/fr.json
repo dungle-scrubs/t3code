@@ -5604,7 +5604,6 @@
   "1dc429b07d2f054d": "En attente d’un fil T3",
   "c6368f8911eae6e5": ["En attente d’activité · ", ["age"]],
   "63db7c25fe781814": ["Travail sur « ", ["step"], " »"],
-  "dd9047fb930aa026": ["Modification de ", ["file"]],
   "9ec40be10697b223": "Configuration du worktree…",
   "46f608cd8fa95054": "Worktree prêt, échec du script de configuration",
   "969bb2ebedd0a18d": "Worktree prêt",

@@ -516,7 +516,7 @@ it.effect("gives up on a model that takes too long", () =>
         .summarizeWorkingActivity("Editing the parser module")
         .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream)),
     );
-    yield* TestClock.adjust("10 seconds");
+    yield* TestClock.adjust("90 seconds");
     expect(yield* Fiber.join(fiber)).toBeNull();
   }),
 );
