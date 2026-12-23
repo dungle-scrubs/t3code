@@ -5178,6 +5178,8 @@
   "f3e1178af0793912": "Te hizo una pregunta",
   "4d7d4a6112f85310": "Respondió",
   "6e9dfd67a8f11931": "Inició una ejecución privada",
+  "fa4c63ab75c3b0d0": "No pudo responder",
+  "99fb95c72e63151f": ["Límite de uso hasta ", ["time"]],
   "47c18d41b1671bb2": "Salida completa, guardada durante 7 días en el equipo que ejecuta este hilo:",
   "6be907fb12ed8ad2": "Confirma las cuentas de invitados para compartir los mensajes futuros.",
   "9c3f9aca2257546b": "Volver a invitar a todos",

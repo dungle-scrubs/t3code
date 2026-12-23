@@ -72,6 +72,14 @@ it("updates one named reaction under the message being discussed", async () => {
                   },
                   { speaker: guest, alias: "B", action: "AGREE", anchor: "anchor", replyId: null },
                   { speaker: guest, alias: "B", action: "SPEAK", anchor: "anchor", replyId: 1 },
+                  {
+                    speaker: { instanceId: "codex", model: "third" },
+                    alias: "C",
+                    action: "LIMITED",
+                    until: "2099-12-27T06:00:00Z",
+                    anchor: "anchor",
+                    replyId: null,
+                  },
                 ]
               : [],
           },
@@ -107,6 +115,7 @@ it("updates one named reaction under the message being discussed", async () => {
   await expect.element(reaction).toHaveTextContent("🤔");
   await screen.rerender(ui(false, true));
   await expect.element(reaction).toHaveTextContent("👎");
+  await expect.element(page.getByText(/Usage limit until .*2099/)).toBeVisible();
   const sam = page.getByRole("img", { name: /^Sam ·/ });
   const body = page.getByText("Block off Friday.").element().getBoundingClientRect();
   const chip = sam.elements()[0]!.getBoundingClientRect();

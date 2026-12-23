@@ -2,7 +2,7 @@ import * as Milestones from "./milestones/MilestoneHub.ts";
 import { MilestoneId, RunId } from "@t3tools/contracts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as SqlClient from "effect/sql/SqlClient";
-import { ThreadId } from "@t3tools/contracts";
+import { TextGenerationError, ThreadId } from "@t3tools/contracts";
 import { ConversationRooms, layer as roomsLayer } from "./ConversationRooms.ts";
 import { ServerConfig } from "./config.ts";
 import * as Sqlite from "./persistence/Sqlite.ts";
@@ -104,6 +104,7 @@ it.effect(
       })),
     ).pipe(Layer.provide(ProviderRegistry.layerEmpty));
     const used: string[] = [];
+    let failure: string | undefined;
     const makeGuest = (id: string, driver: string, model: string): ProviderInstance => {
       const instance = makeInstance({ instanceId: id, driver, models: [model] });
       return {
@@ -139,6 +140,10 @@ it.effect(
               assert.deepEqual(modelSelection.options, [{ id: "reasoningEffort", value: "high" }]);
             if (used.length) assert.include(prompt, "Block Friday.");
             used.push(modelSelection.instanceId);
+            if (failure && id === "private-1")
+              return Effect.fail(
+                new TextGenerationError({ operation: "generateDiscussion", detail: failure }),
+              );
             return Effect.succeed({
               action: used.length % 3 === 1 ? ("SPEAK" as const) : ("AGREE" as const),
               text: used.length === 1 ? "Block Friday." : "Keep existing bookings.",
@@ -331,6 +336,34 @@ it.effect(
           Stream.runHead,
         );
         assert.deepEqual(used.slice(6), ["private-1", "private-5"]);
+
+        // Codex echoes the whole prompt before its error, so a discussion about limits is not one.
+        const prompt = "Is our API usage limit too low? ".padEnd(2000, "x");
+        for (const [index, [error, action]] of (
+          [
+            ["ERROR: You’ve hit your usage limit. Try again at 6:00 AM.", "LIMITED"],
+            ["ERROR: stream disconnected", "UNAVAILABLE"],
+          ] as const
+        ).entries()) {
+          failure = prompt + error;
+          const anchor = `skip-${index}`;
+          yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json) VALUES
+           (${anchor},'group','run','assistant',0,'2026','2026','{"text":"Block Friday.","attachments":[]}')`;
+          yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+           VALUES (${anchor},'group','run',${10 + index},'assistant_message','completed','2026',${JSON.stringify({ messageId: anchor })})`;
+          yield* advance(4 + index);
+          const skipped = yield* recovered.subscribe(threadId).pipe(
+            Stream.filter((s) => s.room?.phase === "paused" && s.room.inline.anchor === anchor),
+            Stream.runHead,
+          );
+          assert.strictEqual(
+            skipped._tag === "Some" &&
+              skipped.value.room?.inline.reactions?.find(
+                (r) => r.anchor === anchor && r.speaker.instanceId === "private-1",
+              )?.action,
+            action,
+          );
+        }
       }).pipe(Effect.provide(Layer.fresh(roomsLayer.pipe(Layer.provideMerge(Milestones.layer)))));
     }).pipe(
       Effect.provide(

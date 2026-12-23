@@ -4684,6 +4684,8 @@
   "f3e1178af0793912": "Asked you a question",
   "4d7d4a6112f85310": "Replied",
   "6e9dfd67a8f11931": "Started a private run",
+  "fa4c63ab75c3b0d0": "Couldn’t reply",
+  "99fb95c72e63151f": ["Usage limit until ", ["time"]],
   "47c18d41b1671bb2": "Full output, kept for 7 days on the machine that runs this thread:",
   "6be907fb12ed8ad2": "Confirm the guest accounts to share future messages.",
   "9c3f9aca2257546b": "Invite all guests again",

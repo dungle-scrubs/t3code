@@ -5142,6 +5142,8 @@
   "f3e1178af0793912": "Fez uma pergunta a você",
   "4d7d4a6112f85310": "Respondeu",
   "6e9dfd67a8f11931": "Iniciou uma execução privada",
+  "fa4c63ab75c3b0d0": "Não conseguiu responder",
+  "99fb95c72e63151f": ["Limite de uso até ", ["time"]],
   "47c18d41b1671bb2": "Saída completa, mantida por 7 dias na máquina que executa esta conversa:",
   "6be907fb12ed8ad2": "Confirme as contas dos convidados para compartilhar as próximas mensagens.",
   "9c3f9aca2257546b": "Convidar todos novamente",

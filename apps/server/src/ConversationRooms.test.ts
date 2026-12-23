@@ -10,7 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
-import { makeRooms, type RoomProviderInput } from "./ConversationRooms.ts";
+import { makeRooms, ParticipantUnavailable, type RoomProviderInput } from "./ConversationRooms.ts";
 import type { LocalParticipants, PrivateTask } from "./rooms/localParticipants.ts";
 import { sanitizeGuestText } from "./rooms/coordinator.ts";
 import * as Executor from "./orchestration-v2/ThreadCommandExecutor.ts";
@@ -122,7 +122,7 @@ const labelledAccess: RoomAccess = () =>
     labels: ["Work Account", "kevin@example.com", "Neon"],
   });
 const fixture = (
-  invoke: (input: RoomProviderInput) => Effect.Effect<string>,
+  invoke: (input: RoomProviderInput) => Effect.Effect<string, ParticipantUnavailable>,
   consent?: string | (() => string),
   access?: RoomAccess,
   localParticipants?: LocalParticipants,
@@ -2124,3 +2124,75 @@ for (const [name, action, remains] of [
     );
   });
 }
+
+it.layer(layer)("Unavailable participants", (test) => {
+  test.effect("skips a participant at its usage limit and hears from the others", () =>
+    Effect.gen(function* () {
+      yield* seed;
+      yield* beforeInvite;
+      const calls: string[] = [];
+      const third = { instanceId: "third", model: "other" };
+      const limited = new ParticipantUnavailable({ limited: true, until: "2026-12-27T06:00:00Z" });
+      let allDown = false;
+      const rooms = yield* fixture((input) => {
+        calls.push(input.model);
+        if (allDown) return Effect.fail(new ParticipantUnavailable({ limited: false }));
+        return input.model === guestSeat.model
+          ? Effect.fail(limited)
+          : Effect.succeed(
+              input.model === third.model
+                ? '{"action":"SPEAK","text":"Check the rollback first."}'
+                : '{"action":"AGREE","text":"Yes, rollback first."}',
+            );
+      }, "ok");
+      yield* rooms.command({
+        threadId,
+        version: 0,
+        consent: "ok",
+        action: {
+          type: "joinThread",
+          primary: primarySeat,
+          guest: guestSeat,
+          additionalGuests: [third],
+          anchor: "old-a",
+        },
+      });
+      yield* seedExchange({ question: "Plan the rollout", answer: "Friday." });
+      yield* settled("run");
+      const done = yield* waitForRoom(
+        rooms,
+        (r) => r?.inline.anchor === "answer" && r.phase !== "answer",
+      );
+      assert.deepEqual(
+        done.inline.replies.map((r) => r.text),
+        ["Check the rollback first.", "Yes, rollback first."],
+      );
+      // The others can agree without it, and it is asked only once.
+      assert.strictEqual(done.reason, "Agreed");
+      assert.strictEqual(calls.filter((model) => model === guestSeat.model).length, 1);
+      const skipped = done.inline.reactions?.find((r) => r.alias === "B");
+      assert.strictEqual(skipped?.action, "LIMITED");
+      assert.strictEqual(skipped?.until, limited.until);
+
+      allDown = true;
+      calls.length = 0;
+      yield* seedExchange({
+        run: "next",
+        ordinal: 5,
+        questionId: "next-q",
+        answerId: "next-a",
+        question: "Anything else?",
+        answer: "No.",
+      });
+      yield* settled("next");
+      const none = yield* waitForRoom(
+        rooms,
+        (r) => r?.inline.anchor === "next-a" && r.phase !== "answer",
+      );
+      assert.strictEqual(none.phase, "paused");
+      assert.strictEqual(none.reason, "No guest could reply.");
+      // The limited participant is asked again on the next exchange, so it returns by itself.
+      assert.include(calls, guestSeat.model);
+    }),
+  );
+});

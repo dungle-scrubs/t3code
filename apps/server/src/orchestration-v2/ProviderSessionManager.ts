@@ -594,7 +594,7 @@ export const layerWithOptions = (
         turnModels.set(input.threadId, input.modelSelection.model);
         if (turnModels.size > 4096) turnModels.delete(turnModels.keys().next().value!);
       };
-      /** A thread whose model is unknown counts as local, and so does every thread when settings fail. */
+      /** A thread whose model is unknown counts as local, and so does every thread when settings cannot be read. */
       const isLocalOutput = (instanceId: ProviderInstanceId, threadId: ThreadId) =>
         Option.isNone(serverSettings)
           ? Effect.succeed(false)

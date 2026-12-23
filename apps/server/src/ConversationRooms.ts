@@ -41,7 +41,9 @@ import * as Generators from "./textGeneration/TextGenerators.ts";
 import * as Queue from "effect/Queue";
 import { roomFollowupKey, roomFollowup, type PendingFollowup } from "./rooms/followup.ts";
 import * as PubSub from "effect/PubSub";
+import * as Clock from "effect/Clock";
 import * as Schema from "effect/Schema";
+import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import { MilestoneHub } from "./milestones/MilestoneHub.ts";
@@ -87,6 +89,12 @@ function addressedSeats<T extends { alias: string }>(text: string, seats: readon
 
 const error = (message: string) => new RoomError({ message });
 const failure = () => error("Room state unavailable. Reconnect and try again.");
+/** One participant could not answer. The others still can, so this never ends the discussion. */
+export class ParticipantUnavailable extends Schema.TaggedError<ParticipantUnavailable>()(
+  "ParticipantUnavailable",
+  { limited: Schema.Boolean, until: Schema.optionalKey(Schema.String) },
+) {}
+const USAGE_LIMIT = /usage limit|rate.?limit|quota|too many requests|\b429\b|out of credits/iu;
 const StoredRoom = Schema.Struct({
   ...ConversationRoom.fields,
   snapshots: Schema.optionalKey(RoomSources),
@@ -221,33 +229,52 @@ const makeRuntime = Effect.gen(function* () {
     return keys;
   }, Effect.mapError(failure));
 
-  const invoke = Effect.fn("Rooms.invoke")(function* (input: RoomProviderInput) {
-    const id = ProviderInstanceId.make(input.instanceId);
-    const instance = yield* registry.getInstance(id);
-    const generate = instance?.textGeneration.generateDiscussion;
-    const current = yield* settings.getSettings;
-    if (!current.groupConversationsEnabled) return yield* error("Group conversations are off.");
-    const config = current.providerInstances;
-    const entry = config[id];
-    if (
-      !instance?.enabled ||
-      !generate ||
-      (entry && entry.driver !== instance.driverKind) ||
-      input.consent !== (yield* revision(config))
-    )
-      return yield* error("The discussion account changed.");
-    return yield* Effect.scoped(
-      Effect.gen(function* () {
-        const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-discussion-" });
-        const reply = yield* generate({
-          cwd,
-          prompt: input.prompt,
-          modelSelection: { ...roomRoute(input), instanceId: id },
-        });
-        return { text: yield* encodeDiscussion(reply) };
-      }),
-    );
-  }, Effect.mapError(failure));
+  const invoke = Effect.fn("Rooms.invoke")(
+    function* (input: RoomProviderInput) {
+      const id = ProviderInstanceId.make(input.instanceId);
+      const instance = yield* registry.getInstance(id);
+      const generate = instance?.textGeneration.generateDiscussion;
+      const current = yield* settings.getSettings;
+      if (!current.groupConversationsEnabled) return yield* error("Group conversations are off.");
+      const config = current.providerInstances;
+      const entry = config[id];
+      if (
+        !instance?.enabled ||
+        !generate ||
+        (entry && entry.driver !== instance.driverKind) ||
+        input.consent !== (yield* revision(config))
+      )
+        return yield* error("The discussion account changed.");
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-discussion-" });
+          const reply = yield* generate({
+            cwd,
+            prompt: input.prompt,
+            modelSelection: { ...roomRoute(input), instanceId: id },
+          }).pipe(
+            Effect.catch((cause) =>
+              Effect.gen(function* () {
+                const exhausted = exhaustedUsageWindow(
+                  yield* instance.snapshot.getSnapshot,
+                  yield* Clock.currentTimeMillis,
+                  input.model,
+                );
+                // A CLI can echo the whole prompt before its error, so only the end counts.
+                const limited = !!exhausted || USAGE_LIMIT.test(cause.message.slice(-400));
+                return yield* new ParticipantUnavailable({
+                  limited,
+                  ...(exhausted?.resetsAt ? { until: exhausted.resetsAt } : {}),
+                });
+              }),
+            ),
+          );
+          return { text: yield* encodeDiscussion(reply) };
+        }),
+      );
+    },
+    Effect.mapError((cause) => (cause._tag === "ParticipantUnavailable" ? cause : failure())),
+  );
   const sql = yield* SqlClient.SqlClient;
   const access = Effect.fn("Rooms.access")(function* (
     id: ThreadId,
@@ -454,7 +481,9 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
     { simulated: boolean; primaryCanReply: boolean; labels: readonly string[] },
     RoomError
   >;
-  invoke: (input: RoomProviderInput) => Effect.Effect<{ text: string }, RoomError>;
+  invoke: (
+    input: RoomProviderInput,
+  ) => Effect.Effect<{ text: string }, RoomError | ParticipantUnavailable>;
   dev: boolean;
   accounts: (threadId: ThreadId) => Effect.Effect<readonly string[], RoomError>;
 }) {
@@ -701,11 +730,12 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
       .pipe(Effect.catch(() => Effect.logWarning("Could not pause a group conversation")));
   });
   const stopPrivateRun = Effect.fn("Rooms.stopPrivateRun")(function* (id: ThreadId) {
-    yield* FiberMap.remove(privateRuns, id);
     yield* executor
       .withLock(
         id,
         Effect.gen(function* () {
+          // Inside the lock, so a run that is just being started is found and ended.
+          yield* FiberMap.remove(privateRuns, id);
           const room = yield* read(id);
           if (!room?.privateRun) return;
           const { privateRun: _ended, ...rest } = room;
@@ -862,6 +892,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
     let callLimit = 6;
     let verify = false;
     const signals: string[] = [];
+    const skipped = new Set<string>();
     const seen = new Set<string>();
     const usage: Array<NonNullable<ConversationRoom["usage"]>[number]> = [];
     const searched = new Set<string>();
@@ -918,8 +949,65 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
               })
         ).pipe(
           Effect.timeout("60 seconds"),
-          Effect.mapError(() => error("No reply. Check the invited model.")),
+          Effect.catchTags({
+            ParticipantUnavailable: (cause) => Effect.succeed(cause),
+            TimeoutError: () => Effect.succeed(new ParticipantUnavailable({ limited: false })),
+          }),
         );
+        if ("limited" in result) {
+          skipped.add(seat.alias);
+          order = order.filter((s) => s.alias !== seat.alias);
+          cycle = cycle.filter((s) => s.alias !== seat.alias);
+          // A skipped participant does not use up one of the group's calls.
+          callLimit = Math.min(12, callLimit + 1);
+          const following = turn + 1 < callLimit ? order[0] : undefined;
+          const updated = yield* executor.withLock(
+            id,
+            Effect.gen(function* () {
+              const current = yield* currentDiscussion();
+              if (!current) return;
+              const replyId = roomReactionTarget(room);
+              const noted = {
+                ...current,
+                inline: {
+                  ...inline,
+                  next:
+                    following?.alias === primary.alias ? ("primary" as const) : ("guest" as const),
+                  reactions: [
+                    ...(inline.reactions ?? []).filter(
+                      (r) =>
+                        r.anchor !== inline.anchor ||
+                        r.replyId !== replyId ||
+                        !sameRoomRoute(r.speaker, seat),
+                    ),
+                    {
+                      anchor: inline.anchor,
+                      replyId,
+                      alias: seat.alias,
+                      speaker: roomRoute(seat),
+                      action: result.limited ? ("LIMITED" as const) : ("UNAVAILABLE" as const),
+                      ...(result.until ? { until: result.until } : {}),
+                    },
+                  ],
+                },
+              };
+              return yield* save(
+                id,
+                following
+                  ? { ...noted, next: following.alias }
+                  : stop(noted, published ? "" : "No guest could reply."),
+              );
+            }),
+          );
+          if (!updated) return;
+          if (!running(updated)) {
+            if (published && verify && latest.question !== null)
+              yield* resumeLead(id, updated, "verification");
+            return;
+          }
+          room = { ...updated, seats: initial.seats };
+          continue;
+        }
         const parsed = readContribution(result.text, room, allowed.labels);
         const reply =
           (parsed?.action === "LOOKUP" && !lookup) || (parsed?.action === "RUN" && !canRun)
@@ -962,7 +1050,9 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           }
         }
         const following = order[0];
-        const agreed = reply?.action === "AGREE" && room.seats.every((s) => support.has(s.alias));
+        const agreed =
+          reply?.action === "AGREE" &&
+          room.seats.every((s) => support.has(s.alias) || skipped.has(s.alias));
         signals.push(seat.alias + ":" + (reply?.action ?? "INVALID"));
         const privateRun =
           reply?.action === "RUN" ? { id: yield* random.uuidV4(), alias: seat.alias } : undefined;

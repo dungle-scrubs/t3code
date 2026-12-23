@@ -21,7 +21,6 @@ import {
   roomReactionTarget,
   sameRoomRoute,
   roomRoute,
-  type DiscussionAction,
   type EnvironmentId,
   type ResolvedKeybindingsConfig,
   type ConversationRoom,
@@ -33,7 +32,9 @@ import {
   type ServerProviderModel,
 } from "@t3tools/contracts";
 import { cn } from "~/lib/utils";
-import { useGT } from "gt-react";
+import { formatUpcomingTimestamp } from "../../timestampFormat";
+import { usePrimarySettings } from "../../hooks/useSettings";
+import { useGT, useMessages } from "gt-react";
 import {
   StarIcon,
   XIcon,
@@ -771,6 +772,7 @@ export function DiscussionAuthor({
     (inline?.anchor === id ? d?.room?.seats[0] : null);
   return d && primary ? <MessageSpeaker route={primary} providers={d.providers} /> : null;
 }
+type RoomReaction = NonNullable<ConversationRoom["inline"]["reactions"]>[number];
 function ReactionStrip({
   reactions,
   providers,
@@ -778,11 +780,14 @@ function ReactionStrip({
   reactions: readonly {
     speaker: RoomRoute;
     alias: string;
-    action: "QUEUED" | "RESPONDING" | DiscussionAction;
+    action: "QUEUED" | "RESPONDING" | RoomReaction["action"];
+    until?: string;
   }[];
   providers: readonly ServerProvider[];
 }) {
   const gt = useGT();
+  const m = useMessages();
+  const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
   if (!reactions.length) return null;
   const states = {
     QUEUED: ["👀", gt`Message included`],
@@ -797,11 +802,17 @@ function ReactionStrip({
     HUMAN: ["🙋", gt`Asked you a question`],
     SPEAK: ["💬", gt`Replied`],
     RUN: ["⚙️", gt`Started a private run`],
+    LIMITED: ["⏳", gt`Usage limit reached`],
+    UNAVAILABLE: ["⚠️", gt`Couldn’t reply`],
   } as const;
   return (
     <div className="mt-1.5 flex flex-wrap gap-1">
-      {reactions.map(({ speaker, alias, action }) => {
-        const [emoji, status] = states[action];
+      {reactions.map(({ speaker, alias, action, until }) => {
+        const [emoji, state] = states[action];
+        const status = until
+          ? gt`Usage limit until ${{ time: formatUpcomingTimestamp(until, timestampFormat, undefined, undefined, m) }}`
+          : state;
+        const skipped = action === "LIMITED" || action === "UNAVAILABLE";
         const label = `${roomName(alias)} · ${speakerName(speaker, providers)} · ${status}`;
         return (
           <Tooltip key={JSON.stringify([speaker.instanceId, speaker.model])}>
@@ -818,6 +829,7 @@ function ReactionStrip({
               <span aria-hidden className="inline-flex w-4 justify-center">
                 {emoji}
               </span>
+              {skipped && status}
             </TooltipTrigger>
             <TooltipPopup>{label}</TooltipPopup>
           </Tooltip>

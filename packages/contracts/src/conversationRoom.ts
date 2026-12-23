@@ -57,7 +57,10 @@ const Reaction = Schema.Struct({
   replyId: Schema.NullOr(Schema.Int),
   alias: Short,
   speaker: RoomRoute,
-  action: DiscussionAction,
+  /** The last two are T3's own record of a participant it skipped. A participant cannot choose them. */
+  action: Schema.Union([DiscussionAction, Schema.Literals(["LIMITED", "UNAVAILABLE"])]),
+  /** When a usage limit resets, if the provider said. */
+  until: Schema.optionalKey(Schema.String),
 });
 const Section = Schema.String.check(Schema.isMaxLength(2000));
 export const RoomBrief = Schema.Struct({

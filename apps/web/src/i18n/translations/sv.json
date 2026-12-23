@@ -4936,6 +4936,8 @@
   "f3e1178af0793912": "Ställde en fråga till dig",
   "4d7d4a6112f85310": "Svarade",
   "6e9dfd67a8f11931": "Startade en privat körning",
+  "fa4c63ab75c3b0d0": "Kunde inte svara",
+  "99fb95c72e63151f": ["Användningsgräns till ", ["time"]],
   "47c18d41b1671bb2": "Fullständig utdata, sparas i 7 dagar på datorn som kör tråden:",
   "6be907fb12ed8ad2": "Bekräfta gästkontona för att dela framtida meddelanden.",
   "9c3f9aca2257546b": "Bjud in alla gäster igen",

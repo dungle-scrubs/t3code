@@ -5353,6 +5353,8 @@
   "f3e1178af0793912": "Hat dir eine Frage gestellt",
   "4d7d4a6112f85310": "Hat geantwortet",
   "6e9dfd67a8f11931": "Hat eine private Ausführung gestartet",
+  "fa4c63ab75c3b0d0": "Konnte nicht antworten",
+  "99fb95c72e63151f": ["Nutzungslimit bis ", ["time"]],
   "47c18d41b1671bb2": "Vollständige Ausgabe, 7 Tage auf dem Rechner gespeichert, der diesen Thread ausführt:",
   "6be907fb12ed8ad2": "Bestätige die Gastkonten, um künftige Nachrichten zu teilen.",
   "9c3f9aca2257546b": "Alle Gäste erneut einladen",
