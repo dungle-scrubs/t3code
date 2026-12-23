@@ -829,7 +829,7 @@ function ReactionStrip({
               <span aria-hidden className="inline-flex w-4 justify-center">
                 {emoji}
               </span>
-              {skipped && status}
+              {skipped && `${roomName(alias)} · ${status}`}
             </TooltipTrigger>
             <TooltipPopup>{label}</TooltipPopup>
           </Tooltip>

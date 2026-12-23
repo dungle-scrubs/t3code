@@ -966,6 +966,9 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             Effect.gen(function* () {
               const current = yield* currentDiscussion();
               if (!current) return;
+              if ((yield* latestExchange(sql, id)).anchor !== inline.anchor)
+                return yield* error("The conversation moved on.");
+              yield* requireEnabled();
               const replyId = roomReactionTarget(room);
               const noted = {
                 ...current,
@@ -995,7 +998,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
                 id,
                 following
                   ? { ...noted, next: following.alias }
-                  : stop(noted, published ? "" : "No guest could reply."),
+                  : stop(noted, published ? "" : "No participant could reply."),
               );
             }),
           );

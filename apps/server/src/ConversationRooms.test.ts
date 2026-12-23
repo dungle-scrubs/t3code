@@ -2190,7 +2190,7 @@ it.layer(layer)("Unavailable participants", (test) => {
         (r) => r?.inline.anchor === "next-a" && r.phase !== "answer",
       );
       assert.strictEqual(none.phase, "paused");
-      assert.strictEqual(none.reason, "No guest could reply.");
+      assert.strictEqual(none.reason, "No participant could reply.");
       // The limited participant is asked again on the next exchange, so it returns by itself.
       assert.include(calls, guestSeat.model);
     }),
