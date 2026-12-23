@@ -83,6 +83,24 @@ export const makeLocalParticipants = Effect.fn("Rooms.makeLocalParticipants")(fu
     return marked && marked.endpoint === (yield* endpoint(route)) ? marked.endpoint : undefined;
   });
 
+  /** Whether a model answers, or may once have answered, from the user's own computer. */
+  const mayBePrivate = Effect.fn("Rooms.localMayBePrivate")(
+    function* (route: RoomRoute) {
+      const instance = yield* registry.getInstance(ProviderInstanceId.make(route.instanceId));
+      if (!instance?.enabled) return true;
+      // A model that is gone can no longer show where it ran.
+      const known = (yield* instance.snapshot.getSnapshot).models.some(
+        (model) => model.slug === route.model,
+      );
+      return (
+        (instance.privateTasks !== undefined && !known) ||
+        (yield* settings.getSettings).localParticipants.some((p) => sameRoomRoute(p, route)) ||
+        (yield* endpoint(route)) !== undefined
+      );
+    },
+    Effect.orElseSucceed(() => true),
+  );
+
   // Two groups changing marks at once must not restore one the user just removed.
   const marking = yield* Semaphore.make(1);
   const setLocal = Effect.fn("Rooms.setLocal")(function* (route: RoomRoute, local: boolean) {
@@ -153,6 +171,7 @@ export const makeLocalParticipants = Effect.fn("Rooms.makeLocalParticipants")(fu
   return {
     endpoint: (route: RoomRoute) => endpoint(route).pipe(Effect.mapError(unavailable)),
     verified: (route: RoomRoute) => verified(route).pipe(Effect.mapError(unavailable)),
+    mayBePrivate,
     setLocal: (route: RoomRoute, local: boolean) =>
       setLocal(route, local).pipe(Effect.mapError(unavailable)),
     run: (task: PrivateTask): Effect.Effect<PrivateResult, RoomError> =>

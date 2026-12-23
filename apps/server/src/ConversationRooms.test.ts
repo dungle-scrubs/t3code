@@ -125,6 +125,20 @@ const seedWake = Effect.fn("seedWake")(function* ({
       )})`;
   }
 });
+/** A message the user sent while the reply was still being written. */
+const seedSteer = Effect.fn("seedSteer")(function* (
+  run: string,
+  ordinal: number,
+  text: string,
+  attachments: ReadonlyArray<unknown> = [],
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const id = `${run}-steer-${ordinal}`;
+  yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json)
+    VALUES (${id},'room',${run},'user',0,'2026','2026',${JSON.stringify({ createdBy: "user", creationSource: "web", text, attachments })})`;
+  yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+    VALUES (${`${id}-item`},'room',${run},${ordinal},'user_message','completed','2026',${JSON.stringify({ messageId: id, inputIntent: "steer" })})`;
+});
 const primarySeat = { instanceId: "private-primary", model: "openai-codex/gpt-6.3-astra" };
 const guestSeat = { instanceId: "private-guest", model: "zai/glm-5.3" };
 type RoomAccess = Parameters<typeof makeRooms>[0]["access"];
@@ -321,7 +335,7 @@ for (const source of [
   "server follow-up",
 ] as const) {
   it.layer(layer)("Silent invitations after " + source, (test) => {
-    test.effect("adds and reconfirms guests without sharing the previous exchange", () =>
+    test.effect("adds and reconfirms guests silently, then shares only what they may read", () =>
       Effect.gen(function* () {
         yield* seed;
         const sql = yield* SqlClient.SqlClient;
@@ -393,7 +407,14 @@ for (const source of [
         yield* waitForRoom(rooms, (r) => r?.inline.anchor === "new-a" && r.phase === "human");
         assert.lengthOf(prompts, 1);
         assert.include(prompts[0]!, "Can we meet?");
-        assert.notMatch(prompts[0]!, /Prior request|Prior result|room-followup:room/);
+        assert.notInclude(prompts[0]!, "room-followup:room");
+        const readable = source === "web" || source === "long answer";
+        assert.strictEqual(prompts[0]!.includes("Prior request"), readable);
+        // Work the provider or the group itself started is shared without the note that started it.
+        assert.strictEqual(
+          prompts[0]!.includes("Prior result"),
+          readable || source === "provider" || source === "server follow-up",
+        );
       }),
     );
   });
@@ -441,7 +462,8 @@ for (const status of ["interrupted", "cancelled", "running", "empty"] as const) 
         yield* waitForRoom(rooms, (r) => r?.inline.run === "next" && r.phase === "human");
         assert.lengthOf(prompts, 1);
         assert.include(prompts[0]!, "Next prompt");
-        assert.notInclude(prompts[0]!, "Earlier prompt");
+        // A turn that did not finish has no answer to share.
+        assert.strictEqual(prompts[0]!.includes("Earlier prompt"), status === "running");
       }),
     );
   });
@@ -729,7 +751,7 @@ for (const scenario of [
           assert.include(prompt, "Start with cancellation tests.");
           assert.include(prompt, "Evidence 1");
           assert.notInclude(prompt, "The group discussion ended");
-          assert.notInclude(prompt, "Prior answer");
+          assert.include(prompt, "Prior answer");
           assert.strictEqual(calls, 2);
           return;
         }
@@ -1350,12 +1372,144 @@ it.layer(layer)("Answer continued by a Stop hook", (test) => {
         answer: "The tests pass.",
       });
       yield* before("steered", 1, "The auth check is missing.", "final_answer");
-      yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
-        VALUES ('steer','room','steered',2,'user_message','completed','2026','{"messageId":"steer"}')`;
+      yield* seedSteer("steered", 2, "Only look at the tests.");
       yield* settled("steered");
       const steered = yield* waitForRoom(rooms, (room) => room?.inline.anchor === "a4");
-      assert.strictEqual(steered.messages[1]?.text, "The tests pass.");
+      assert.deepEqual(
+        steered.messages.slice(0, 2).map((m) => m.text),
+        ["Only look at the tests.", "The tests pass."],
+      );
+      yield* waitForRoom(rooms, (r) => r?.inline.anchor === "a4" && r.phase === "human");
+      assert.include(
+        calls.at(-1)?.prompt,
+        '["Human","Review it"],["Alex","The auth check is missing."]]\nCurrent exchange: [["Human","Only look at the tests."]',
+      );
     }),
+  );
+});
+it.layer(layer)("Thread history", (test) => {
+  test.effect(
+    "catches a late participant up, newest first, without private or withheld turns",
+    () =>
+      Effect.gen(function* () {
+        yield* seed;
+        const sql = yield* SqlClient.SqlClient;
+        const exchange = (n: number, question: string, answer: string) =>
+          seedExchange({
+            run: `r${n}`,
+            ordinal: n,
+            questionId: `q${n}`,
+            answerId: `a${n}`,
+            question,
+            answer,
+          });
+        yield* exchange(1, "Too long ago", "Dropped");
+        for (const n of [2, 3, 4]) yield* exchange(n, `Topic ${n}`, `${n}`.repeat(4000));
+        yield* exchange(5, "Read my diary", "Private diary entry");
+        yield* sql`UPDATE orchestration_v2_projection_runs SET provider_instance_id=${guestSeat.instanceId},payload_json=json_set(payload_json,'$.modelSelection.model',${guestSeat.model}) WHERE run_id='r5'`;
+        yield* exchange(6, "Plan the queue", "Gap list: enforcement, memory.");
+        yield* sql`UPDATE orchestration_v2_projection_turn_items SET payload_json=json_set(payload_json,'$.phase','final_answer') WHERE run_id='r6'`;
+        yield* seedSteer("r6", 7, "See this screenshot", [{ id: "image" }]);
+        yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json)
+        VALUES ('a6b','room','r6','assistant',0,'2026','2026','{"text":"The screenshot shows a password.","attachments":[]}')`;
+        yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+        VALUES ('a6b-item','room','r6',8,'assistant_message','completed','2026','{"messageId":"a6b"}')`;
+
+        const calls: RoomProviderInput[] = [];
+        const rooms = yield* fixture(
+          (input) => {
+            calls.push(input);
+            return Effect.succeed('{"action":"HUMAN","text":"Which gap first?"}');
+          },
+          "ok",
+          labelledAccess,
+          localGuest(() => Effect.die("No private run")).service,
+        );
+        const other = { instanceId: "third", model: "other" };
+        yield* rooms.command({
+          threadId,
+          version: 0,
+          consent: "ok",
+          action: { type: "joinThread", primary: primarySeat, guest: other, anchor: null },
+        });
+        assert.isEmpty(calls);
+        yield* exchange(7, "What is missing?", "Over to the group.");
+        yield* settled("r7");
+        const room = yield* waitForRoom(
+          rooms,
+          (r) => r?.inline.anchor === "a7" && r.phase === "human",
+        );
+        const prompt = calls[0]!.prompt;
+        assert.include(
+          prompt,
+          '["Human","Plan the queue"],["Alex","Gap list: enforcement, memory."]',
+        );
+        assert.notMatch(prompt, /diary|screenshot|Too long ago/u);
+        assert.isBelow(prompt.indexOf("Topic 3"), prompt.indexOf("Topic 4"));
+        assert.isBelow(prompt.length, 20000);
+        // Only the prompt carries history. The saved group and every client keep the current exchange.
+        assert.notInclude(JSON.stringify(room.messages), "Gap list");
+
+        // A redirect that restarted the turn becomes its request, but still came second.
+        yield* exchange(8, "Review everything", "Only memory, then.");
+        yield* seedSteer("r8", 7, "Only memory");
+        yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+          VALUES ('r8-opening','room','r8',5,'user_message','completed','2026','{"messageId":"q8"}')`;
+        yield* sql`UPDATE orchestration_v2_projection_runs SET payload_json=json_set(payload_json,'$.userMessageId','r8-steer-7') WHERE run_id='r8'`;
+        yield* settled("r8");
+        const restarted = yield* waitForRoom(
+          rooms,
+          (r) => r?.inline.anchor === "a8" && r.phase === "human",
+        );
+        assert.strictEqual(restarted.messages[0]?.text, "Only memory");
+        assert.include(calls.at(-1)?.prompt, '["Human","Review everything"]]\nCurrent exchange');
+
+        // The answer to a withheld or oversized redirect is withheld too.
+        for (const [n, text, attachments] of [
+          [9, "See this screenshot", [{ id: "image" }]],
+          [10, "Z".repeat(12001), []],
+        ] as const) {
+          const spent = calls.length;
+          yield* exchange(n, "Continue", "It shows a password.");
+          yield* sql`UPDATE orchestration_v2_projection_turn_items SET ordinal=100 WHERE run_id=${`r${n}`}`;
+          yield* seedSteer(`r${n}`, 50, text, attachments);
+          yield* settled(`r${n}`);
+          const held = yield* waitForRoom(rooms, (r) => r?.inline.anchor === `a${n}`);
+          assert.isEmpty(held.messages);
+          assert.include(held.reason, "text-only");
+          assert.lengthOf(calls, spent);
+        }
+
+        // A file attached to a question card is recorded only as a path in the answer.
+        yield* exchange(11, "Review the login", "The picture shows a password.");
+        yield* sql`UPDATE orchestration_v2_projection_turn_items SET ordinal=100 WHERE run_id='r11'`;
+        yield* seedSteer("r11", 50, 'This one\n\nAttached image "a.png": "/private/a.png"');
+        yield* sql`UPDATE orchestration_v2_projection_messages SET message_id='async-answer:1' WHERE message_id='r11-steer-50'`;
+        yield* sql`UPDATE orchestration_v2_projection_turn_items SET payload_json='{"messageId":"async-answer:1"}' WHERE turn_item_id='r11-steer-50-item'`;
+        yield* settled("r11");
+        const card = yield* waitForRoom(rooms, (r) => r?.inline.anchor === "a11");
+        assert.isEmpty(card.messages);
+
+        // A participant's remark during the reply is T3's note. It neither shows nor blocks.
+        yield* exchange(12, "Finish the plan", "Plan finished.");
+        yield* sql`UPDATE orchestration_v2_projection_turn_items SET ordinal=100 WHERE run_id='r12'`;
+        yield* seedSteer("r12", 50, "Sam asked about Friday");
+        yield* sql`UPDATE orchestration_v2_projection_messages SET payload_json=json_set(payload_json,'$.createdBy','agent','$.creationSource','server','$.notification.source.kind','background_task') WHERE message_id='r12-steer-50'`;
+        yield* settled("r12");
+        const finished = yield* waitForRoom(
+          rooms,
+          (r) => r?.inline.anchor === "a12" && r.phase === "human",
+        );
+        assert.deepEqual(
+          finished.messages.slice(0, 2).map((m) => m.text),
+          ["Finish the plan", "Plan finished."],
+        );
+        assert.notMatch(calls.at(-1)!.prompt, /picture shows|asked about Friday|private\/a\.png/u);
+        assert.include(
+          calls[1]?.prompt,
+          '["Alex","Over to the group."],["Sam","Which gap first?"]',
+        );
+      }),
   );
 });
 it.layer(layer)("Anonymous guest input: mixed context", (test) => {
@@ -1679,7 +1833,8 @@ it.layer(layer)("Shared brief", (test) => {
         for (const call of calls) {
           assert.include(call.prompt, "writes race");
           assert.include(call.prompt, "No Redis");
-          assert.notMatch(call.prompt, /earlier history|unrelatedDetails|astra|neon/i);
+          assert.include(call.prompt, "Earlier history");
+          assert.notMatch(call.prompt, /unrelatedDetails|astra|neon/i);
         }
       }),
   );
@@ -1743,7 +1898,6 @@ it.layer(layer)("Automatic turn", (test) => {
       const joined = yield* waitFor(rooms, "paused");
       assert.strictEqual(joined.phase, "paused");
       assert.strictEqual(joined.inline.anchor, "answer-2");
-      assert.isTrue(calls.every((c) => !c.prompt.includes("Can I take Friday off?")));
       assert.sameMembers(
         [...new Set(calls.map((c) => c.model))],
         [primarySeat.model, guestSeat.model, "two", "three"],
@@ -1800,6 +1954,7 @@ it.layer(layer)("Automatic turn", (test) => {
       assert.strictEqual(back.inline.anchor, "a5");
       assert.strictEqual(back.reason, "");
       assert.isTrue(calls.some((call) => call.prompt.includes("And Tuesday?")));
+      assert.isTrue(calls.every((call) => !/Read this file|Here is a summary/u.test(call.prompt)));
     }),
   );
 });
@@ -1899,7 +2054,8 @@ it.layer(layer)("Provider background task", (test) => {
         const direct = calls.at(-1)!.prompt;
         assert.include(direct, "Monday is open.");
         assert.include(direct, "Keep Friday open.");
-        assert.notInclude(direct, "Friday is open.");
+        assert.include(direct, "Friday is open.");
+        assert.notInclude(direct, "The check is running.");
         assert.isTrue(calls.every((call) => !call.prompt.includes("bt_42")));
         // The wake left no reply of its own.
         assert.strictEqual(
@@ -1926,6 +2082,7 @@ const localGuest = (run: LocalParticipants["run"]) => {
     service: {
       endpoint: (route) => Effect.sync(() => (isGuest(route) ? address : undefined)),
       verified: (route) => Effect.sync(() => (isGuest(route) && marked ? address : undefined)),
+      mayBePrivate: (route) => Effect.succeed(isGuest(route)),
       setLocal: (route, local) =>
         Effect.sync(() => {
           if (!isGuest(route)) return false;
@@ -2503,6 +2660,12 @@ for (const [name, change] of [
     "UPDATE orchestration_v2_projection_messages SET payload_json=json_set(payload_json,'$.scheduledTaskId','task') WHERE message_id='question'",
   ],
   [
+    "another agent redirected the reply",
+    `INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json)
+     SELECT 'steer',thread_id,run_id,role,streaming,created_at,updated_at,json_set(payload_json,'$.createdBy','agent','$.creationSource','mcp')
+     FROM orchestration_v2_projection_messages WHERE message_id='question'`,
+  ],
+  [
     "the guest was invited during the reply",
     "UPDATE conversation_rooms SET state=json_set(state,'$.waiting.B',1)",
   ],
@@ -2517,6 +2680,7 @@ for (const [name, change] of [
             ? undefined
             : {
                 endpoint: () => Effect.succeed("http://127.0.0.1:1"),
+                mayBePrivate: () => Effect.succeed(true),
                 verified: (route) =>
                   Effect.succeed(
                     route.model === primarySeat.model ? "http://127.0.0.1:1" : undefined,

@@ -679,7 +679,7 @@ function InvitePicker({
             ) : null}
             {savedGroups}
             {d.problem ? <p role="alert">{d.problem}</p> : null}
-            {gt`Guests start with your next message. They receive text from any device, even when this thread is closed. They see the shared brief and can request passages from selected files. During replies over 20 minutes, the first guest can question decisions, at most four times. Six discussion calls, up to twelve for open issues, including passes and lookups. The main agent can then verify findings, continue authorized work or ask you to decide.`}
+            {gt`Guests start with your next message. They can read this thread’s recent messages, except turns with attachments or from a model on your computer. They receive text from any device, even when this thread is closed. They see the shared brief and can request passages from selected files. During replies over 20 minutes, the first guest can question decisions, at most four times. Six discussion calls, up to twelve for open issues, including passes and lookups. The main agent can then verify findings, continue authorized work or ask you to decide.`}
           </div>
         }
         onInstanceModelChange={(instanceId, model) => {
@@ -720,7 +720,7 @@ function InvitePicker({
               <AlertDialogTitle>
                 <span className="text-balance">{gt`Resume the group and add ${{ model: speakerName(pending, d.providers) }}?`}</span>
               </AlertDialogTitle>
-              <AlertDialogDescription>{gt`Confirm the guest accounts. Share the brief, selected file passages and future messages from all devices, even when this thread is closed?`}</AlertDialogDescription>
+              <AlertDialogDescription>{gt`Confirm the guest accounts. Share recent messages, the brief, selected file passages and future messages from all devices, even when this thread is closed?`}</AlertDialogDescription>
             </AlertDialogHeader>
             <div className="flex flex-col gap-2 px-6 pb-4 text-sm">
               {[...present, pending].map((route) => (
@@ -981,7 +981,7 @@ export function DiscussionReplies({
           {room.seats.slice(1).map((s) => (
             <Speaker key={s.alias} route={s} providers={d.providers} />
           ))}
-          <span>{gt`Confirm the guest accounts to share future messages.`}</span>
+          <span>{gt`Confirm the guest accounts to share recent and future messages.`}</span>
           <Button
             size="compact"
             variant="outline"

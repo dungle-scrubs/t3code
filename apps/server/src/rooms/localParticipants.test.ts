@@ -36,7 +36,13 @@ it.effect("pins the marked address and keeps raw output in an owner-only file", 
         return { reply: leaky, observed };
       }).pipe(Effect.orDie, Effect.provide(NodeServices.layer)),
   };
-  const instance = { enabled: true, privateTasks } as unknown as ProviderInstance;
+  const instance = {
+    enabled: true,
+    privateTasks,
+    snapshot: {
+      getSnapshot: Effect.sync(() => ({ models: [{ slug: route.model }, { slug: "far/big" }] })),
+    },
+  } as unknown as ProviderInstance;
   const registry = Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry)({
     getInstance: (id: ProviderInstanceId) => Effect.succeed(id === "pi" ? instance : undefined),
   } as unknown as ProviderInstanceRegistry.ProviderInstanceRegistry["Service"]);
@@ -53,6 +59,13 @@ it.effect("pins the marked address and keeps raw output in an owner-only file", 
     assert.isUndefined(yield* local.verified(route));
     assert.include((yield* local.run(task)).text, "no longer marked as local");
     assert.isFalse(yield* local.setLocal({ instanceId: "pi", model: "far/big" }, true));
+
+    // An answer from this computer counts as private before anyone marks the model, and so does one
+    // from a model or provider that is gone.
+    assert.isTrue(yield* local.mayBePrivate(route));
+    assert.isTrue(yield* local.mayBePrivate({ instanceId: "pi", model: "removed" }));
+    assert.isTrue(yield* local.mayBePrivate({ instanceId: "gone", model: "any" }));
+    assert.isFalse(yield* local.mayBePrivate({ instanceId: "pi", model: "far/big" }));
 
     assert.isTrue(yield* local.setLocal(route, true));
     assert.strictEqual(yield* local.verified(route), address);

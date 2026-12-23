@@ -13,7 +13,7 @@ export const followupGuard = Context.Reference<Effect.Effect<boolean>>("room/fol
   defaultValue: () => Effect.succeed(true),
 });
 
-export const roomFollowupKey = (threadId: ThreadId, room: ConversationRoom) =>
+const roomFollowupKey = (threadId: ThreadId, room: ConversationRoom) =>
   "room-followup:" + threadId + ":" + room.inline.run + ":" + room.version;
 
 export function roomFollowup(

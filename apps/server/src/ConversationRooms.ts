@@ -48,7 +48,7 @@ import {
   planText,
   type CheckInRun,
 } from "./rooms/checkIns.ts";
-import { roomFollowupKey, roomFollowup, type PendingFollowup } from "./rooms/followup.ts";
+import { roomFollowup, type PendingFollowup } from "./rooms/followup.ts";
 import * as PubSub from "effect/PubSub";
 import * as Clock from "effect/Clock";
 import * as Schedule from "effect/Schedule";
@@ -61,7 +61,13 @@ import { ServerConfig } from "./config.ts";
 import * as Executor from "./orchestration-v2/ThreadCommandExecutor.ts";
 import { ProviderInstanceRegistry } from "./provider/ProviderInstanceRegistry.ts";
 import { ServerSettingsService } from "./serverSettings.ts";
-import { discussionPrompt, latestExchange, readContribution, replySoFar } from "./rooms/inline.ts";
+import {
+  discussionPrompt,
+  latestExchange,
+  readContribution,
+  replySoFar,
+  threadHistory,
+} from "./rooms/inline.ts";
 import {
   makeLocalParticipants,
   type LocalParticipants,
@@ -113,13 +119,12 @@ export class ParticipantUnavailable extends Schema.TaggedError<ParticipantUnavai
   { limited: Schema.Boolean, until: Schema.optionalKey(Schema.String) },
 ) {}
 const USAGE_LIMIT = /usage limit|rate.?limit|quota|too many requests|\b429\b|out of credits/iu;
+// Slow models can need a minute for a short reply. Stays under the providers' own three minutes.
+const REPLY_LIMIT = "150 seconds";
 const StoredRoom = Schema.Struct({
   ...ConversationRoom.fields,
   snapshots: Schema.optionalKey(RoomSources),
   pinned: Schema.optionalKey(Schema.Array(Schema.Literals(["progress", "questions"]))),
-  priorLead: Schema.optionalKey(
-    Schema.Struct({ ...RoomRoute.fields, alias: Schema.String, key: Schema.String }),
-  ),
   waiting: Schema.optionalKey(Schema.Record(Schema.String, Schema.Int)),
   lastHumanSend: Schema.optionalKey(Schema.Int),
   heldLabels: Schema.optionalKey(Schema.Array(Schema.String)),
@@ -629,7 +634,6 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             pinned: _pinned,
             lastHumanSend: _lastSend,
             waiting: _waiting,
-            priorLead: _priorLead,
             heldLabels: _,
             consent: _revision,
             invitationAccounts: _accounts,
@@ -724,7 +728,6 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           yield* FiberMap.remove(workers, id);
           yield* save(id, {
             ...room,
-            priorLead: room.priorLead ?? { ...old, key: roomFollowupKey(id, room) },
             seats: [primary, ...guests],
             ...(invitationAccounts ? { invitationAccounts: accounts } : {}),
             phase: "human",
@@ -917,6 +920,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
     order: StoredRoom["seats"][number][],
     cycle: StoredRoom["seats"],
     prior: readonly (readonly [string, string])[],
+    addressed: boolean,
   ) {
     // Adding a guest advances the roster version while the same discussion keeps its original speakers.
     const currentDiscussion = Effect.fn("Rooms.currentDiscussion")(function* () {
@@ -970,6 +974,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           lookup,
           prior,
           canRun,
+          addressed,
         );
         evidence = undefined;
         const result = yield* (
@@ -990,7 +995,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
                 ...(room.consent ? { consent: room.consent } : {}),
               })
         ).pipe(
-          Effect.timeout("60 seconds"),
+          Effect.timeout(REPLY_LIMIT),
           Effect.catchTags({
             ParticipantUnavailable: (cause) => Effect.succeed(cause),
             TimeoutError: () => Effect.succeed(new ParticipantUnavailable({ limited: false })),
@@ -1568,7 +1573,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             )
           : (ordinal - 1) % participants.length;
         const addressed =
-          action.type === "respond" ? addressedSeats(exchange?.question ?? "", eligible) : [];
+          action.type === "respond" ? addressedSeats(exchange?.asked ?? "", eligible) : [];
         let order = addressed.length
           ? addressed.filter((seat) => seat.alias !== leadAlias)
           : [...participants.slice(offset), ...participants.slice(0, offset)];
@@ -1684,44 +1689,39 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
         }
         if (action.type === "respond" && current && running(current))
           yield* FiberMap.remove(workers, id);
+        const earlier = [
+          ...(yield* threadHistory(
+            sql,
+            id,
+            ordinal,
+            next,
+            localParticipants?.mayBePrivate ?? (() => Effect.succeed(false)),
+          )),
+          ...(exchange?.before ?? []).map(
+            ({ user, text }) => [user ? "Human" : roomName(leadAlias), text] as const,
+          ),
+        ];
         const prior: [string, string][] = [];
-        if (addressed.length && existing?.messages.length) {
-          const gap = ordinal - existing.inline.ordinal;
-          const followup =
-            gap === 2
-              ? yield* latestExchange(sql, id, {
-                  ordinal: ordinal - 1,
-                  key: existing.priorLead?.key ?? roomFollowupKey(id, existing),
-                }).pipe(Effect.orElseSucceed(() => null))
-              : null;
-          if (gap === 1 || (followup && sameRoomRoute(existing.priorLead ?? primary, followup))) {
-            const previous = [...existing.messages];
-            if (followup)
-              previous.push({
-                author: existing.priorLead?.alias ?? leadAlias,
-                lead: true,
-                text: followup.answer,
-              });
-            let remaining = 6000;
-            for (const message of previous.reverse()) {
-              if (remaining < 100) break;
-              const text = cleanContext(message.text, guestLabels);
-              const excerpt =
-                text.length <= remaining
-                  ? text
-                  : text.slice(0, Math.floor(remaining / 2)) +
-                    "…" +
-                    text.slice(-Math.floor((remaining - 2) / 2));
-              prior.unshift([roomName(message.author), excerpt]);
-              remaining -= excerpt.length;
-            }
-          }
+        let remaining = 12000;
+        // The newest messages matter most when a long thread does not fit.
+        for (const [author, message] of earlier.reverse()) {
+          if (remaining < 100) break;
+          const limit = Math.min(4000, remaining);
+          const text = cleanContext(message, guestLabels);
+          const excerpt =
+            text.length <= limit
+              ? text
+              : text.slice(0, Math.floor(limit / 2)) +
+                "…" +
+                text.slice(-Math.floor((limit - 2) / 2));
+          prior.unshift([author, excerpt]);
+          remaining -= excerpt.length;
         }
         const updated = yield* save(id, checked);
         yield* FiberMap.run(
           workers,
           id,
-          discuss(id, { ...updated, seats: eligible }, order, cycle, prior),
+          discuss(id, { ...updated, seats: eligible }, order, cycle, prior, addressed.length > 0),
         );
       }).pipe(
         Effect.catchTags({
@@ -1807,7 +1807,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             }),
             ...(room.consent ? { consent: room.consent } : {}),
           })
-    ).pipe(Effect.timeout("60 seconds"));
+    ).pipe(Effect.timeout(REPLY_LIMIT));
     const remark = readContribution(result.text, room, allowed.labels);
     if (remark?.action !== "SPEAK") return;
     const current = Effect.gen(function* () {
