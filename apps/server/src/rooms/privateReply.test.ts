@@ -46,6 +46,7 @@ describe("private replies", () => {
     ["an amount in words", "The total is 4000 dollars"],
     ["a number from the files", "Check the row ending 4417"],
     ["an amount", "The total is off by 12.40"],
+    ["an amount after its currency", "The total is USD 4000"],
     ["a computed amount", "The total is $4000"],
     ["an account number", "Check 4417-2290-1183"],
     ["a date", "Row 2026-03-09 does not match"],
@@ -74,6 +75,8 @@ describe("private replies", () => {
         Zorblatt: 2,
         balance: 120455,
         total: 1200,
+        net_balance: 1300,
+        totalAmount: 1400,
         big: 1204,
         last: 4417,
         checked: 812,
@@ -83,7 +86,7 @@ describe("private replies", () => {
     assert.include(reviewPrivateReply(text, observed, known) ?? "", "counts");
     const shared = sharePrivateReply(text, observed, known);
     assert.include(shared, "checked: 812, rows: 3");
-    assert.notMatch(shared, /Zorblatt|120455|1200|1204|4417/u);
+    assert.notMatch(shared, /Zorblatt|120455|1[234]00|1204|4417/u);
   });
 
   it("shares nothing from a reply it cannot parse", () => {

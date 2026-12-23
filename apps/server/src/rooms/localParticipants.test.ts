@@ -25,13 +25,16 @@ it.effect("pins the marked address and keeps raw output in an owner-only file", 
   const privateTasks: ProviderPrivateTasks = {
     endpoint: (model) => Effect.sync(() => (model === route.model ? address : undefined)),
     run: (input) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
         runs.push(input);
+        const fs = yield* FileSystem.FileSystem;
+        // A run can link any name in its own folder, so T3 must not write through one there.
+        yield* fs.symlink(`${input.runDir}/../../../leak.txt`, `${input.runDir}/output.txt`);
         const observed = "largest Zorblatt 1204.55";
         const leaky = '{"outcome":"passed","counts":{"rows":3},"note":"Zorblatt was largest"}';
         assert.isDefined(input.review(leaky, observed));
         return { reply: leaky, observed };
-      }),
+      }).pipe(Effect.orDie, Effect.provide(NodeServices.layer)),
   };
   const instance = { enabled: true, privateTasks } as unknown as ProviderInstance;
   const registry = Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry)({
@@ -67,6 +70,7 @@ it.effect("pins the marked address and keeps raw output in an owner-only file", 
     assert.strictEqual(yield* mode(result.output ?? ""), 0o600);
     assert.strictEqual(yield* mode(path.dirname(result.output ?? "")), 0o700);
     assert.isFalse(yield* fs.exists(path.join(root, "old")));
+    assert.isFalse(yield* fs.exists(path.join(config.stateDir, "leak.txt")));
 
     address = "http://127.0.0.1:9999/v1";
     assert.isUndefined(yield* local.verified(route));

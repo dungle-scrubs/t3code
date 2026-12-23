@@ -72,6 +72,9 @@ const loopbackEndpoint = (value: unknown) => {
     : undefined;
 };
 
+/** The reply check compares words, so the model must not read private details from a picture. */
+const textOnly = (model: unknown) => ({ ...Object(model), input: ["text"] });
+
 /** Text anywhere in a tool result, since tools put output in both `content` and structured fields. */
 const textsIn = (value: unknown): string[] =>
   typeof value === "string"
@@ -113,7 +116,7 @@ export const makePiPrivateTasks = Effect.fn("makePiPrivateTasks")(function* (
       const endpoint = loopbackEndpoint(piRecordField(model, "baseUrl") ?? entry.baseUrl);
       const modelId = piRecordString(model, "id");
       return endpoint && modelId
-        ? { provider, modelId, endpoint, entry: { ...entry, models: [model] } }
+        ? { provider, modelId, endpoint, entry: { ...entry, models: [textOnly(model)] } }
         : undefined;
     }
     return undefined;

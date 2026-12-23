@@ -3065,6 +3065,119 @@ it.effect("ProviderSessionManagerV2 refreshes a pinned idle session on command_o
   }),
 );
 
+it.effect("ProviderSessionManagerV2 keeps a local model's live output out of thread reads", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const appended = yield* Queue.unbounded<string>();
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const now = yield* DateTime.now;
+      const projectId = yield* idAllocator.allocate.project({ fixtureName: "local-output" });
+      const threadId = yield* idAllocator.allocate.thread({
+        fixtureName: "local-output",
+        projectId,
+      });
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      const runtime = yield* manager.open({
+        threadId,
+        providerSessionId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const events = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!;
+      const emit = (chunk: string) =>
+        Queue.offer(events, {
+          type: "command_output.delta",
+          driver: CODEX_DRIVER,
+          threadId,
+          itemId: idAllocator.derive.turnItemFromProviderItem({
+            driver: CODEX_DRIVER,
+            nativeItemId: "sh",
+          }),
+          chunk,
+        });
+      const turn = Effect.fnUntraced(function* (ordinal: number, model: string) {
+        const runId = idAllocator.derive.run({ threadId, ordinal });
+        yield* runtime.startTurn({
+          appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
+          threadId,
+          runId,
+          runOrdinal: ordinal,
+          providerTurnOrdinal: ordinal,
+          attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
+          rootNodeId: idAllocator.derive.rootNode({ runId }),
+          providerThread: makeProviderThread({
+            idAllocator,
+            threadId,
+            providerSessionId,
+            now,
+            nativeThreadId: "native",
+          }),
+          message: {
+            createdBy: "user",
+            creationSource: "web",
+            messageId: yield* idAllocator.allocate.message({ threadId, ordinal }),
+            text: "turn",
+            attachments: [],
+          },
+          modelSelection: { ...modelSelection, model },
+          runtimePolicy,
+        });
+      });
+
+      yield* emit("before any turn");
+      yield* turn(1, "local-model");
+      yield* emit("private");
+      // The pump handles events in order, so this marker proves both chunks above were dropped.
+      yield* Queue.offer(events, {
+        type: "prompt_suggestion.updated",
+        driver: CODEX_DRIVER,
+        threadId,
+        runId: idAllocator.derive.run({ threadId, ordinal: 1 }),
+        text: "handled",
+      });
+      yield* manager.subscribePromptSuggestion(threadId).pipe(
+        Stream.filter((suggestion) => suggestion?.text === "handled"),
+        Stream.runHead,
+      );
+      yield* turn(2, "hosted-model");
+      yield* emit("hosted");
+      assert.equal(yield* Queue.take(appended), "hosted");
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          commandOutputLayer: Layer.succeed(CommandOutputHub.CommandOutputHub, {
+            append: ({ chunk }) => Queue.offer(appended, chunk).pipe(Effect.asVoid),
+            finish: () => Effect.void,
+            subscribe: () => Stream.empty,
+            withLiveOutput: Effect.succeed,
+          }),
+          serverSettingsLayer: ServerSettings.layerTest({
+            localParticipants: [
+              {
+                instanceId: modelSelection.instanceId,
+                model: "local-model",
+                endpoint: "http://127.0.0.1:1234/v1",
+              },
+            ],
+          }),
+        }),
+      ),
+      Effect.scoped,
+    );
+  }),
+);
+
 it.effect(
   "ProviderSessionManagerV2 archives a delivered delegated child only once across parent detaches",
   () =>

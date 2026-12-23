@@ -825,7 +825,13 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           runs.pipe(Stream.filter((event) => event.threadId === id)),
         ),
       ).pipe(
-        Stream.mapEffect(() => post),
+        // A failed write must not lose the result of a long run.
+        Stream.mapEffect(() =>
+          post.pipe(
+            Effect.retry({ times: 3 }),
+            Effect.orElseSucceed(() => false),
+          ),
+        ),
         Stream.takeUntil((done) => done),
         Stream.runDrain,
       );
@@ -1028,7 +1034,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             }
             published++;
             const next = following;
-            return yield* save(id, {
+            const saving = save(id, {
               ...reacted,
               ...(privateRun ? { privateRun } : {}),
               next: next?.alias ?? "",
@@ -1052,27 +1058,36 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
                 ],
               },
             });
+            if (!privateRun || !localParticipants) return yield* saving;
+            // Saved and started as one step, so a stop always finds a run to end.
+            return yield* saving.pipe(
+              Effect.tap((saved) =>
+                FiberMap.run(
+                  privateRuns,
+                  id,
+                  localParticipants
+                    .run({
+                      threadId: id,
+                      route: roomRoute(seat),
+                      task: reply.text,
+                      shared: guestCopy(saved, guestLabels)
+                        .messages.map((m) => roomName(m.author) + ": " + m.text)
+                        .join("\n"),
+                    })
+                    .pipe(
+                      Effect.orElseSucceed((): PrivateResult => ({
+                        text: "The private run stopped before it could report a result.",
+                      })),
+                      Effect.flatMap((result) => finishPrivateRun(id, privateRun, result)),
+                    ),
+                ),
+              ),
+              Effect.uninterruptible,
+            );
           }),
         );
         if (!updated) return;
-        if (privateRun && reply && localParticipants) {
-          const shared = guestCopy(updated, guestLabels)
-            .messages.map((m) => roomName(m.author) + ": " + m.text)
-            .join("\n");
-          yield* FiberMap.run(
-            privateRuns,
-            id,
-            localParticipants
-              .run({ threadId: id, route: roomRoute(seat), task: reply.text, shared })
-              .pipe(
-                Effect.orElseSucceed((): PrivateResult => ({
-                  text: "The private run stopped before it could report a result.",
-                })),
-                Effect.flatMap((result) => finishPrivateRun(id, privateRun, result)),
-              ),
-          );
-          return;
-        }
+        if (privateRun) return;
         if (!running(updated)) {
           if (!reply || !published || allowed.simulated || latest.question === null) return;
           const reason = human

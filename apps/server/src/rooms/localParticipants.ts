@@ -123,7 +123,9 @@ export const makeLocalParticipants = Effect.fn("Rooms.makeLocalParticipants")(fu
     yield* prune().pipe(Effect.ignore);
     // Tools open Unix sockets in this folder, and macOS caps those paths at 104 bytes.
     const runDir = path.join(root, (yield* random.uuidV4()).slice(0, 8));
-    yield* fs.makeDirectory(runDir, { mode: 0o700 });
+    // The run writes only here. T3 writes beside it, where the run cannot leave a link to follow.
+    const files = path.join(runDir, "files");
+    yield* fs.makeDirectory(files, { recursive: true, mode: 0o700 });
     const output = path.join(runDir, "output.txt");
 
     // Only tracked names are public. An untracked private file's name can itself be private.
@@ -134,7 +136,7 @@ export const makeLocalParticipants = Effect.fn("Rooms.makeLocalParticipants")(fu
     const known = { shared: `${input.task}\n${input.shared}\n${tracked}`, dictionary };
     const result = yield* tasks.run({
       cwd,
-      runDir,
+      runDir: files,
       endpoint: address,
       prompt: privatePrompt(input.task, input.shared),
       modelSelection: {

@@ -584,6 +584,31 @@ export const layerWithOptions = (
               .hasAgentServerForThreads(threadIds)
               .pipe(Effect.catchCause(() => Effect.succeed(false)));
       const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
+      // Thread reads merge live command output, so a local model's never enters the hub.
+      const turnModels = new Map<ThreadId, string>();
+      const noteTurnModel = (input: {
+        readonly threadId: ThreadId;
+        readonly modelSelection: ModelSelection;
+      }) => {
+        turnModels.delete(input.threadId);
+        turnModels.set(input.threadId, input.modelSelection.model);
+        if (turnModels.size > 4096) turnModels.delete(turnModels.keys().next().value!);
+      };
+      /** A thread whose model is unknown counts as local, and so does every thread when settings fail. */
+      const isLocalOutput = (instanceId: ProviderInstanceId, threadId: ThreadId) =>
+        Option.isNone(serverSettings)
+          ? Effect.succeed(false)
+          : serverSettings.value.getSettings.pipe(
+              Effect.map((settings) => {
+                const model = turnModels.get(threadId);
+                return settings.localParticipants.some(
+                  (local) =>
+                    local.instanceId === instanceId &&
+                    (model === undefined || local.model === model),
+                );
+              }),
+              Effect.orElseSucceed(() => true),
+            );
       // Read live: Codex per turn (its shared session outlives a toggle), Claude per query.
       // Unreadable settings keep it off.
       const promptSuggestionsEnabled = Option.isNone(serverSettings)
@@ -3167,22 +3192,24 @@ export const layerWithOptions = (
               ),
             ),
           startTurn: (input) =>
-            busyTurn(input, () =>
-              prepareTextCache(input.message.attachments).pipe(
+            busyTurn(input, () => {
+              noteTurnModel(input);
+              return prepareTextCache(input.message.attachments).pipe(
                 Effect.andThen(agentFeedbackMode),
                 Effect.flatMap((agentFeedback) => runtime.startTurn({ ...input, agentFeedback })),
                 turnMetrics("send", input.modelSelection.model),
-              ),
-            ),
+              );
+            }),
           ...(runtime.resumeTurn === undefined
             ? {}
             : {
                 resumeTurn: (input: ProviderAdapter.ProviderAdapterResumeTurnInput) =>
-                  busyTurn(input, () =>
-                    runtime.resumeTurn!(input).pipe(
+                  busyTurn(input, () => {
+                    noteTurnModel(input);
+                    return runtime.resumeTurn!(input).pipe(
                       turnMetrics("resume", input.modelSelection.model),
-                    ),
-                  ),
+                    );
+                  }),
               }),
           ...(runtime.compactThread === undefined
             ? {}
@@ -3505,7 +3532,10 @@ export const layerWithOptions = (
             // Live output bypasses persistence and subscribers so floods cannot delay domain events.
             if (nativeEvent.type === "command_output.delta") {
               return refreshPinnedIdle(entry).pipe(
-                Effect.andThen(commandOutput.append(nativeEvent)),
+                Effect.andThen(isLocalOutput(entry.runtime.instanceId, nativeEvent.threadId)),
+                Effect.flatMap((local) =>
+                  local ? Effect.void : commandOutput.append(nativeEvent),
+                ),
               );
             }
             // A query process can exit under a live session, after the run's last event.

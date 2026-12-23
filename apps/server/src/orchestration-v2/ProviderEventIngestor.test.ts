@@ -331,6 +331,7 @@ describe("ProviderEventIngestor local models", () => {
             toolName: "read",
             input: { path: "statement.csv" },
             output: { text: secret },
+            viewedImagePath: `/private/${secret}.png`,
           },
           {
             ...base,
@@ -339,6 +340,7 @@ describe("ProviderEventIngestor local models", () => {
             type: "file_change",
             fileName: "notes.txt",
             newStr: secret,
+            oldStr: secret,
             diffStr: secret,
           },
           {

@@ -9,7 +9,7 @@ export interface ProviderPrivateTasks {
   /** The loopback address the model answers from, or undefined when it is not one. */
   readonly endpoint: (model: string) => Effect.Effect<string | undefined>;
   readonly run: (input: {
-    /** The project folder. The run may read anything and write here, except to Git metadata. */
+    /** The project folder. The run may read it, but writes only to `runDir`. */
     readonly cwd: string;
     /** An existing owner-only folder for scratch files. Keep it short: tools put sockets in it. */
     readonly runDir: string;

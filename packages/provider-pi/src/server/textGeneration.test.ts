@@ -293,7 +293,11 @@ it.effect("contains a private run and starts it only at the address marked local
         path.join(home, "models.json"),
         encodeModels({
           providers: {
-            near: { baseUrl, apiKey: "k", models: [{ id: "small" }, { id: "other" }] },
+            near: {
+              baseUrl,
+              apiKey: "NEAR_KEY",
+              models: [{ id: "small", input: ["text", "image"] }, { id: "other" }],
+            },
             far: { baseUrl: "https://example.com/v1", apiKey: "secret", models: [{ id: "big" }] },
           },
         }),
@@ -329,7 +333,7 @@ it.effect("contains a private run and starts it only at the address marked local
     );
     const tasks = yield* makePiPrivateTasks(
       { enabled: true, binaryPath: "pi", launchArgs: "--extension evil.ts", customModels: [] },
-      { HOME: home, PI_CODING_AGENT_DIR: home, OTHER_API_KEY: "secret" },
+      { HOME: home, PI_CODING_AGENT_DIR: home, OTHER_API_KEY: "secret", NEAR_KEY: "k" },
     ).pipe(
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       Effect.provideService(HostProcess.Platform, "darwin"),
@@ -383,7 +387,8 @@ it.effect("contains a private run and starts it only at the address marked local
     );
     assert.notInclude(launch?.args.join(" ") ?? "", "evil.ts");
     assert.notInclude(launch?.models ?? "", "secret");
-    assert.include(launch?.env ?? [], "HOME");
+    assert.notInclude(launch?.models ?? "", "image");
+    assert.includeMembers([...(launch?.env ?? [])], ["HOME", "NEAR_KEY"]);
     assert.notInclude(launch?.env ?? [], "OTHER_API_KEY");
     assert.isFalse(yield* fs.exists(path.join(runDir, "agent")));
 
