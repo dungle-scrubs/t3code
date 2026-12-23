@@ -119,8 +119,9 @@ export class ParticipantUnavailable extends Schema.TaggedError<ParticipantUnavai
   { limited: Schema.Boolean, until: Schema.optionalKey(Schema.String) },
 ) {}
 const USAGE_LIMIT = /usage limit|rate.?limit|quota|too many requests|\b429\b|out of credits/iu;
-// Slow models can need a minute for a short reply. Stays under the providers' own three minutes.
 const REPLY_LIMIT = "150 seconds";
+// A model can think past any limit before a short reply, so it is asked again to think less.
+const LONG_THINKING = "80 seconds";
 const StoredRoom = Schema.Struct({
   ...ConversationRoom.fields,
   snapshots: Schema.optionalKey(RoomSources),
@@ -287,13 +288,53 @@ const makeRuntime = Effect.gen(function* () {
       return yield* Effect.scoped(
         Effect.gen(function* () {
           const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-discussion-" });
-          const reply = yield* generate({
-            cwd,
-            prompt: input.prompt,
-            modelSelection: { ...roomRoute(input), instanceId: id },
-          }).pipe(
+          const ask = (options = input.options) =>
+            generate({
+              cwd,
+              prompt: input.prompt,
+              modelSelection: {
+                instanceId: id,
+                model: input.model,
+                ...(options ? { options } : {}),
+              },
+            });
+          const thinking = (yield* instance.snapshot.getSnapshot).models
+            .find((m) => m.slug === input.model)
+            ?.capabilities?.optionDescriptors?.find(
+              (d) =>
+                d.type === "select" &&
+                (d.role === "reasoning" || REASONING_EFFORT_OPTION_IDS.includes(d.id)),
+            );
+          // Codex text generation already runs at low when no level was chosen.
+          const level =
+            input.options?.find((option) => option.id === thinking?.id)?.value ??
+            (instance.driverKind === "codex" ? "low" : undefined);
+          const canThinkLess =
+            thinking?.type === "select" &&
+            thinking.options.some((choice) => choice.id === "low") &&
+            level !== "low";
+          const askBriefly = Effect.fn("Rooms.askBriefly")(function* (option: string) {
+            const now = yield* settings.getSettings;
+            if (
+              !now.groupConversationsEnabled ||
+              input.consent !== (yield* revision(now.providerInstances))
+            )
+              return yield* error("The discussion account changed.");
+            return yield* ask([{ id: option, value: "low" }]);
+          });
+          const reply = yield* (
+            canThinkLess
+              ? ask().pipe(
+                  Effect.timeoutOrElse({
+                    duration: LONG_THINKING,
+                    orElse: () => askBriefly(thinking.id),
+                  }),
+                )
+              : ask()
+          ).pipe(
             Effect.catch((cause) =>
               Effect.gen(function* () {
+                if (cause._tag === "RoomError") return yield* cause;
                 const exhausted = exhaustedUsageWindow(
                   yield* instance.snapshot.getSnapshot,
                   yield* Clock.currentTimeMillis,

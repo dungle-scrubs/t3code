@@ -13,6 +13,7 @@ import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import {
   ProviderDriverKind,
   ProviderInstanceId,
@@ -107,6 +108,7 @@ it.effect(
     ).pipe(Layer.provide(ProviderRegistry.layerEmpty));
     const used: string[] = [];
     let failure: string | undefined;
+    let thinkingLong: Effect.Effect<unknown> | undefined;
     const makeGuest = (id: string, driver: string, model: string): ProviderInstance => {
       const instance = makeInstance({ instanceId: id, driver, models: [model] });
       return {
@@ -128,7 +130,7 @@ it.effect(
                       type: "select" as const,
                       id: "reasoningEffort",
                       label: "Reasoning",
-                      options: [{ id: "high", label: "High" }],
+                      options: ["low", "high"].map((value) => ({ id: value, label: value })),
                     },
                   ],
                 },
@@ -144,7 +146,9 @@ it.effect(
           generateDiscussion: ({ modelSelection, prompt }) => {
             assert.notMatch(prompt, /codex|claude|private-|antigravity|gemini|grok/i);
             assert.strictEqual(modelSelection.model, model);
-            if (id === "private-1")
+            if (thinkingLong && modelSelection.options?.[0]?.value !== "low")
+              return thinkingLong.pipe(Effect.andThen(Effect.never));
+            if (id === "private-1" && !thinkingLong)
               assert.deepEqual(modelSelection.options, [{ id: "reasoningEffort", value: "high" }]);
             if (used.length) assert.include(prompt, "Block Friday.");
             used.push(modelSelection.instanceId);
@@ -381,6 +385,31 @@ it.effect(
             action,
           );
         }
+
+        // A participant still thinking at the limit is asked once more to think less.
+        failure = undefined;
+        const asked = yield* Queue.unbounded<void>();
+        thinkingLong = Queue.offer(asked, undefined);
+        used.length = 0;
+        yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json) VALUES
+         ('slow','group','run','assistant',0,'2026','2026','{"text":"Block Friday.","attachments":[]}')`;
+        yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+         VALUES ('slow','group','run',20,'assistant_message','completed','2026','{"messageId":"slow"}')`;
+        yield* advance(6);
+        yield* Queue.take(asked);
+        assert.isEmpty(used);
+        yield* TestClock.adjust("80 seconds");
+        const answered = yield* recovered.subscribe(threadId).pipe(
+          Stream.filter((s) => !!s.room?.inline.replies.some((r) => r.anchor === "slow")),
+          Stream.runHead,
+        );
+        assert.strictEqual(used[0], "private-1");
+        assert.isFalse(
+          answered._tag === "Some" &&
+            answered.value.room?.inline.reactions?.some(
+              (r) => r.anchor === "slow" && r.action === "UNAVAILABLE",
+            ),
+        );
       }).pipe(Effect.provide(Layer.fresh(roomsLayer.pipe(Layer.provideMerge(Milestones.layer)))));
     }).pipe(
       Effect.provide(
