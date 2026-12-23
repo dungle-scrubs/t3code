@@ -4,7 +4,11 @@ import { ServerSettingsService } from "./serverSettings.ts";
 import { previousDiscussion, readContribution } from "./rooms/inline.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { ThreadId, type ConversationRoom } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, type ConversationRoom } from "@t3tools/contracts";
+import {
+  participantReplyMessageId,
+  serializeAssistantCitation,
+} from "@t3tools/shared/assistantCitations";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -2193,6 +2197,57 @@ it.layer(layer)("Unavailable participants", (test) => {
       assert.strictEqual(none.reason, "No participant could reply.");
       // The limited participant is asked again on the next exchange, so it returns by itself.
       assert.include(calls, guestSeat.model);
+    }),
+  );
+});
+
+it.layer(layer)("A quoted participant reply", (test) => {
+  test.effect("reaches guests as readable text without calling on names inside the quote", () =>
+    Effect.gen(function* () {
+      yield* seed;
+      yield* beforeInvite;
+      const calls: RoomProviderInput[] = [];
+      const third = { instanceId: "third", model: "other" };
+      const rooms = yield* fixture((input) => {
+        calls.push(input);
+        return Effect.succeed('{"action":"PASS","text":""}');
+      }, "ok");
+      yield* rooms.command({
+        threadId,
+        version: 0,
+        consent: "ok",
+        action: {
+          type: "joinThread",
+          primary: primarySeat,
+          guest: guestSeat,
+          additionalGuests: [third],
+          anchor: "old-a",
+        },
+      });
+      const quote = serializeAssistantCitation({
+        version: 1,
+        environmentId: EnvironmentId.make("environment"),
+        threadId,
+        messageId: participantReplyMessageId("old-a", { id: 3, alias: "C" }),
+        text: "@Riley Keep the job until a restore passes.",
+        start: 0,
+        end: 43,
+        prefix: "",
+        suffix: "",
+        comment: "@Sam is that right?",
+      });
+      yield* seedExchange({ question: quote, answer: "Checking." });
+      yield* settled("run");
+      yield* waitForRoom(rooms, (r) => r?.inline.anchor === "answer" && r.phase !== "answer");
+      assert.deepEqual(
+        calls.map((call) => call.model),
+        [guestSeat.model],
+      );
+      assert.include(
+        calls[0]?.prompt ?? "",
+        'Riley said: \\"Riley Keep the job until a restore passes.\\" My comment on it: @Sam is that right?',
+      );
+      assert.notInclude(calls[0]?.prompt ?? "", "t3-citation");
     }),
   );
 });

@@ -7,6 +7,7 @@ import {
   CheckpointScopeId,
   ComposerContextId,
   EnvironmentId,
+  type AssistantCitation,
   MessageId,
   NodeId,
   ProviderDriverKind,
@@ -39,6 +40,7 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentThreadDetails } from "../../state/threads";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import { observeResize } from "~/lib/observeResize";
+import { ThreadDiscussion } from "./ThreadDiscussion";
 import { findAssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import { RevertConfirmHost, openRevertConfirm } from "./ChatOverlayHosts";
 import { MessagesTimeline } from "./MessagesTimeline";
@@ -1431,6 +1433,95 @@ const CITATION_REQUEST = {
 } satisfies NonNullable<TimelineProps["citationRequest"]>;
 
 describe("MessagesTimeline citations", () => {
+  it("quotes a group participant's reply and jumps back to it", async () => {
+    const onCite = vi.fn((_citation: AssistantCitation) => true);
+    const primary = { instanceId: "pi", model: "first" };
+    const guest = { instanceId: "pi", model: "second" };
+    const base = baseProps();
+    const entries = [
+      message("A question", {}, "question"),
+      message("the cited answer", { role: "assistant" }, "cited"),
+    ];
+    const discussion = (props: Partial<TimelineProps>) => (
+      <ThreadDiscussion
+        value={{
+          updateFavorites: vi.fn(),
+          room: {
+            version: 4,
+            phase: "paused",
+            reason: "",
+            next: "",
+            messages: [],
+            seats: [
+              { ...primary, alias: "C" },
+              { ...guest, alias: "A" },
+            ],
+            inline: {
+              anchor: "cited",
+              run: "run",
+              ordinal: 1,
+              next: "guest",
+              replies: [
+                { id: 3, anchor: "cited", primary, speaker: guest, alias: "A", text: "Defer it." },
+              ],
+            },
+          },
+          editing: false,
+          busy: false,
+          primary,
+          anchor: "cited",
+          act: vi.fn(),
+          providers: [],
+          accounts: [],
+          replay: false,
+          open: false,
+          setOpen: vi.fn(),
+          problem: "",
+        }}
+      >
+        <MessagesTimeline
+          {...base}
+          timelineEntries={entries}
+          onCiteAssistantText={onCite}
+          {...props}
+        />
+      </ThreadDiscussion>
+    );
+    await using screen = await renderElement(discussion({}));
+    const text = (content: string) =>
+      [...document.querySelectorAll<HTMLElement>(".chat-markdown p")].find(
+        (element) => element.textContent === content,
+      )!;
+    await vi.waitFor(() => expect(text("Defer it.")).toBeDefined());
+    const [reply, answer] = [text("Defer it."), text("the cited answer")].map((element) =>
+      getComputedStyle(element),
+    );
+    expect([reply!.fontSize, reply!.lineHeight, reply!.color]).toStrictEqual([
+      answer!.fontSize,
+      answer!.lineHeight,
+      answer!.color,
+    ]);
+
+    getSelection()?.selectAllChildren(text("Defer it."));
+    const cite = page.getByRole("button", { name: /^Cite/ });
+    await expect.element(cite).toBeVisible();
+    await cite.click();
+    const citation = onCite.mock.calls[0]![0];
+    expect(citation.text).toBe("Defer it.");
+    expect(citation.messageId).toBe("cited~reply:3:A");
+
+    await screen.rerender(
+      discussion({
+        citationRequest: { key: "jump", citation },
+        citationHistory: { _tag: "found" },
+      }),
+    );
+    await vi.waitFor(() => {
+      const cited = document.querySelector("[data-citation-highlighted]");
+      expect(cited?.textContent).toBe("Defer it.");
+    });
+  });
+
   it("moves focus to the cited response so screen readers follow it", async () => {
     await using _screen = await renderTimeline(
       [

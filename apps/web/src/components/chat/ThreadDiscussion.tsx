@@ -44,7 +44,18 @@ import {
   SquareIcon,
   ArrowRightIcon,
 } from "lucide-react";
-import { createContext, use, useState, useEffect, useEffectEvent, type ReactNode } from "react";
+import {
+  createContext,
+  use,
+  useState,
+  useEffect,
+  useEffectEvent,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
+import { citedMessage, participantReplyMessageId } from "@t3tools/shared/assistantCitations";
+import ChatMarkdown from "../ChatMarkdown";
+import { AssistantCitationSource, type AssistantCitationTarget } from "./AssistantCitationSource";
 import { getTriggerDisplayModelName } from "./providerIconUtils";
 import {
   AlertDialog,
@@ -882,7 +893,29 @@ export function DiscussionReactions({
   );
 }
 
-export function DiscussionReplies({ id }: { id: string }) {
+/** Sends a quote whose reply is gone, such as after leaving the group, to the answer it was under. */
+export function useCitationRequest(id: string, request: AssistantCitationTarget | null) {
+  const room = use(DiscussionContext)?.room;
+  if (!request || !room) return request;
+  const { messageId } = request.citation;
+  const cited = citedMessage(messageId);
+  if (!cited.speaker || cited.messageId !== id) return request;
+  const shown = room.inline.replies.some(
+    (r) => participantReplyMessageId(id, { id: r.id, alias: r.alias ?? "B" }) === messageId,
+  );
+  return shown
+    ? request
+    : { ...request, citation: { ...request.citation, messageId: cited.messageId } };
+}
+
+export function DiscussionReplies({
+  id,
+  citationSource,
+}: {
+  id: string;
+  /** Lets the user quote a reply and jump back to it. */
+  citationSource?: Omit<ComponentProps<typeof AssistantCitationSource>, "children" | "messageId">;
+}) {
   const d = use(DiscussionContext);
   const gt = useGT();
   const room = d?.room;
@@ -915,9 +948,21 @@ export function DiscussionReplies({ id }: { id: string }) {
       {replies.map((reply) => (
         <div key={reply.id} className="mt-5 ps-11">
           <MessageSpeaker alias={reply.alias} route={reply.speaker} providers={d.providers} />
-          <p data-thread-find-text="true" className="whitespace-pre-wrap wrap-anywhere">
-            {reply.text}
-          </p>
+          <div data-thread-find-text="true">
+            {citationSource ? (
+              <AssistantCitationSource
+                {...citationSource}
+                messageId={participantReplyMessageId(id, {
+                  id: reply.id,
+                  alias: reply.alias ?? "B",
+                })}
+              >
+                <ChatMarkdown text={reply.text} cwd={undefined} lineBreaks />
+              </AssistantCitationSource>
+            ) : (
+              <ChatMarkdown text={reply.text} cwd={undefined} lineBreaks />
+            )}
+          </div>
           {reply.output ? (
             <p className="mt-1 text-xs text-muted-foreground">
               {gt`Full output, kept for 7 days on the machine that runs this thread:`}{" "}

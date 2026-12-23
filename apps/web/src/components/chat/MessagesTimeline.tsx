@@ -96,6 +96,7 @@ import {
   type RememberedTimelinePosition,
   rememberTimelinePosition,
 } from "./timelineScrollAnchoring";
+import { citedMessage } from "@t3tools/shared/assistantCitations";
 import { AssistantSelectionToolbar } from "./AssistantSelectionToolbar";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import type { ShortcutMatchContext } from "~/keybindings";
@@ -677,7 +678,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
   );
   const toolCallVisibility =
     findActive && preferredToolCallVisibility === "zen" ? "hideAll" : preferredToolCallVisibility;
-  const revealedMessageId = purposeJump?.messageId ?? citationRequest?.citation.messageId ?? null;
+  const citedMessageId = citationRequest
+    ? citedMessage(citationRequest.citation.messageId).messageId
+    : null;
+  const revealedMessageId = purposeJump?.messageId ?? citedMessageId;
   // Imported turns and post-steer work fold under synthetic keys, not the entries' run ids.
   const findFoldRunIds = findActive
     ? timelineTurnFoldRunIdsByEntryId(
@@ -720,9 +724,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
           (entry) =>
             (entry.kind === "message" &&
               entry.message.role === "assistant" &&
-              entry.message.id === citationRequest.citation.messageId) ||
+              entry.message.id === citedMessageId) ||
             ((entry.kind === "sent-message" || entry.kind === "proposed-plan") &&
-              entry.id === citationRequest.citation.messageId),
+              entry.id === citedMessageId),
         )
       : undefined;
   if (citationRequest && citedEntry) {
@@ -1010,10 +1014,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
     alwaysRender: citationAlwaysRender,
   } = useAssistantCitationTarget({
     request: citationRequest,
-    phase: citationRequest
+    phase: citedMessageId
       ? resolveCitationPhase({
           history: citationHistory,
-          messageId: citationRequest.citation.messageId,
+          messageId: citedMessageId,
           entries: timelineEntries,
           rows,
         })

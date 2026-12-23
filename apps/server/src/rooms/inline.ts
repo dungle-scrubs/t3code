@@ -14,6 +14,7 @@ import {
   collectComposerContextReferences,
   replaceComposerContextReferences,
 } from "@t3tools/shared/composerContextReferences";
+import { citedMessage, collectAssistantCitations } from "@t3tools/shared/assistantCitations";
 import { replaceThreadLinks } from "@t3tools/shared/threadLinks";
 import { maskSet, sanitizeGuestText } from "./coordinator.ts";
 
@@ -28,6 +29,15 @@ const validContext = Schema.decodeUnknownOption(
 );
 const threadReferencesOnly = (text: string) =>
   collectComposerContextReferences(text).every((reference) => reference.kind === "thread");
+
+/** Without the @ of names in the quote, which would call on participants the user did not address. */
+const readableQuotes = (text: string) =>
+  collectAssistantCitations(text).reduce((result, { citation, source }) => {
+    const speaker = citedMessage(citation.messageId).speaker ?? "The thread model";
+    const quote = citation.text.replace(/@(?=\p{L})/gu, "");
+    const comment = citation.comment ? ` My comment on it: ${citation.comment}` : "";
+    return result.replace(source, () => `${speaker} said: "${quote}"${comment}`);
+  }, text);
 
 const guestText = (text: string) =>
   replaceThreadLinks(
@@ -94,7 +104,7 @@ export const latestExchange = Effect.fn("Rooms.latestExchange")(function* (
   );
   // A wake the provider sent itself carries no question. The room keeps the answer it produced.
   const wake = !!followup || row?.wake === 1;
-  const question = wake ? null : (row?.question ?? "");
+  const question = wake ? null : readableQuotes(row?.question ?? "");
   const answer = row?.answer ?? "";
   if (
     !row ||

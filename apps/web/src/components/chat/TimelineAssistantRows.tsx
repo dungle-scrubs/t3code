@@ -1,4 +1,9 @@
-import { DiscussionAuthor, DiscussionReactions, DiscussionReplies } from "./ThreadDiscussion";
+import {
+  DiscussionAuthor,
+  DiscussionReactions,
+  DiscussionReplies,
+  useCitationRequest,
+} from "./ThreadDiscussion";
 import { ReadAloudButton, toastReadAloudError } from "./ReadAloudButton";
 import {
   clearReadAloudHover,
@@ -46,6 +51,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
     row.projectedItem?.item.id,
   );
   const text = liveText ?? row.message.text;
+  const citationRequest = useCitationRequest(row.message.id, ctx.citationRequest);
   const readAloudId = `${ctx.routeThreadKey}:${row.message.id}`;
   const emptyResponse = !row.message.streaming && text.trim().length === 0;
   const messageText = emptyResponse && !row.suppressEmptyResponse ? gt`(empty response)` : text;
@@ -70,7 +76,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             messageId={row.message.id}
             {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
             itemKey={row.id}
-            request={ctx.citationRequest}
+            request={citationRequest}
             listRef={ctx.listRef}
           >
             <ChatMarkdown
@@ -134,7 +140,15 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
           ) : null}
         </div>
       </div>
-      <DiscussionReplies id={row.message.id} />
+      <DiscussionReplies
+        id={row.message.id}
+        citationSource={{
+          ...(ctx.threadRef ? { threadRef: ctx.threadRef } : {}),
+          itemKey: row.id,
+          request: ctx.citationRequest,
+          listRef: ctx.listRef,
+        }}
+      />
     </>
   );
 }

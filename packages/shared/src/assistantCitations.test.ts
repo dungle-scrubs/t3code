@@ -2,10 +2,12 @@ import { describe, expect, it } from "vite-plus/test";
 import { EnvironmentId, MessageId, ThreadId, type AssistantCitation } from "@t3tools/contracts";
 import {
   assistantCitationsToPlainText,
+  citedMessage,
   collectAssistantCitations,
   expandAssistantCitationsForProvider,
   formatAssistantCitationHref,
   parseAssistantCitationHref,
+  participantReplyMessageId,
   serializeAssistantCitation,
   withAssistantCitationComment,
 } from "./assistantCitations.ts";
@@ -137,6 +139,26 @@ describe("assistant citation references", () => {
     expect(expanded.match(/<\/assistant_citations>/g)).toHaveLength(1);
     expect(expanded).not.toContain("<other>");
     expect(expanded).not.toContain("t3-citation://");
+  });
+
+  it("names the participant who wrote a quoted group reply", () => {
+    const reply = {
+      ...citation,
+      messageId: participantReplyMessageId("message:a~reply:1:B", { id: 12, alias: "A" }),
+    };
+    expect(citedMessage(reply.messageId)).toStrictEqual({
+      messageId: "message:a~reply:1:B",
+      speaker: "Alex",
+    });
+    expect(citedMessage(citation.messageId)).toStrictEqual({ messageId: citation.messageId });
+    const expanded = expandAssistantCitationsForProvider(
+      serializeAssistantCitation(reply) + serializeAssistantCitation(citation),
+    );
+    expect(readProviderContext(expanded)).toStrictEqual([
+      { id: "assistant-quote-1", speaker: "Alex", citation: reply },
+      { id: "assistant-quote-2", citation },
+    ]);
+    expect(expanded).toContain("quotes that participant");
   });
 
   it("replaces each marker once, including adjacent and repeated citations", () => {
