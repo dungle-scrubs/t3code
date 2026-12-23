@@ -2443,3 +2443,31 @@ for (const [name, change] of [
     );
   });
 }
+
+it.layer(layer)("Check-in on work a finished background task started", (test) => {
+  test.effect("shares all of the work, but neither the task's note nor side messages", () =>
+    Effect.gen(function* () {
+      const reply = yield* runningReply(() => '{"action":"PASS","text":""}');
+      const { sql } = reply;
+      yield* sql`DELETE FROM orchestration_v2_projection_runs WHERE run_id='run'`;
+      yield* sql`DELETE FROM orchestration_v2_projection_messages WHERE run_id='run'`;
+      yield* sql`DELETE FROM orchestration_v2_projection_turn_items WHERE run_id='run'`;
+      yield* seedWake({
+        answers: [
+          { id: "first", text: "The rehearsal finished." },
+          { id: "side", text: "Sent on the side." },
+          { id: "last", text: "Starting the real move." },
+        ],
+      });
+      yield* sql`UPDATE orchestration_v2_projection_runs SET status='running' WHERE run_id='run'`;
+      yield* sql`UPDATE orchestration_v2_projection_turn_items SET payload_json=json_set(payload_json,'$.delivery','async') WHERE turn_item_id='run-item-side'`;
+      yield* TestClock.adjust("46 minutes");
+      const { prompt } = yield* Queue.take(reply.asked);
+      assert.include(
+        prompt,
+        'Work so far: [["Alex","The rehearsal finished."],["Alex","Starting the real move."]]',
+      );
+      assert.notInclude(prompt, "bt_42");
+    }),
+  );
+});

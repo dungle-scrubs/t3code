@@ -1737,18 +1737,19 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
     const allowed = yield* access(id, room, true);
     const reason = checkInWatch.take(run, yield* Clock.currentTimeMillis);
     const labels = maskSet(room, allowed.labels);
+    // Keep the request and the newest work when a reply is too long to share whole.
     let remaining = 8000;
-    const transcript: [string, string][] = [];
-    const [opening, ...later] = reply.messages;
-    for (const message of [...(opening?.user ? [opening] : []), ...later.toReversed()]) {
+    const clip = ({ user, text }: (typeof reply.messages)[number]): [string, string] => {
+      const shared = cleanContext(text, labels).slice(0, Math.min(3000, remaining));
+      remaining -= shared.length;
+      return [user ? "Human" : roomName(lead.alias), shared];
+    };
+    const request = reply.messages.slice(0, reply.messages[0]?.user ? 1 : 0).map(clip);
+    const work: [string, string][] = [];
+    for (const message of reply.messages.slice(request.length).toReversed()) {
       if (remaining < 100) break;
-      const text = cleanContext(message.text, labels).slice(0, Math.min(3000, remaining));
-      remaining -= text.length;
-      transcript.push([message.user ? "Human" : roomName(lead.alias), text]);
+      work.unshift(clip(message));
     }
-    const ordered = opening?.user
-      ? [...transcript.slice(0, 1), ...transcript.slice(1).toReversed()]
-      : transcript.toReversed();
     const result = yield* (
       allowed.simulated
         ? Effect.succeed({
@@ -1761,7 +1762,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
               speaker: guest.alias,
               reason,
               plan: cleanContext(plan, labels).slice(0, 3000),
-              transcript: ordered,
+              transcript: [...request, ...work],
             }),
             ...(room.consent ? { consent: room.consent } : {}),
           })

@@ -157,7 +157,8 @@ export const replySoFar = Effect.fn("Rooms.replySoFar")(function* (
       WHERE r.thread_id=${id} AND r.run_id=${runId} AND r.status='running'
         AND json_type(r.payload_json,'$.freshContext') IS NULL
         AND m.streaming=0 AND json_array_length(m.payload_json,'$.attachments')=0
-        AND ((m.role='assistant' AND t.turn_item_id IS NOT NULL AND t.parent_item_id IS NULL)
+        AND ((m.role='assistant' AND t.status='completed' AND t.parent_item_id IS NULL
+            AND json_type(t.payload_json,'$.delivery') IS NULL)
           OR (m.role='user'
             AND ((json_extract(m.payload_json,'$.createdBy')='user'
                 AND json_extract(m.payload_json,'$.creationSource') IN ('web','mobile'))

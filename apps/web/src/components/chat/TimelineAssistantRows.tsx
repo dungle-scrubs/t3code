@@ -13,7 +13,7 @@ import {
   readAloudHighlightRoot,
 } from "../../speech/readAloudHighlight";
 import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/assistantInsights";
-import { MessageId, type TurnItemId } from "@t3tools/contracts";
+import { MessageId, roomName, type TurnItemId } from "@t3tools/contracts";
 import { participantReplyMessageId } from "@t3tools/shared/assistantCitations";
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
 import {
@@ -186,7 +186,9 @@ export function SentMessageTimelineRow({
 
   return (
     <div className="relative min-w-0 px-1 py-0.5 has-[[data-discussion-author]]:ps-12">
-      <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
+      <MessageAuthorHeading>
+        {row.participant ? roomName(row.participant) : "T3 Code"}
+      </MessageAuthorHeading>
       {row.participant ? <RemarkSpeaker alias={row.participant} /> : null}
       {/* Sent messages have no message id; citations name their turn item instead. */}
       <AssistantCitationSource
