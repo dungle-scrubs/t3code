@@ -274,13 +274,15 @@ export function WorkingActivity({
   if (!onWorkingShelf && !servers.length) return null;
   const first = servers[0];
   return (
-    <div className="flex items-center gap-2 bg-background pt-1">
+    // The negative margin takes back the space the timeline and composer leave between them, so this
+    // line sits under the timeline's own status lines instead of below an empty band.
+    <div className="-mt-4.5 flex items-center gap-2 bg-background pt-1 sm:-mt-6">
       {onWorkingShelf ? <ActivitySummary {...props} /> : null}
       {first ? (
         <Tooltip>
           <TooltipTrigger
             render={<span data-testid="composer-server-port" />}
-            className="ms-auto shrink-0 text-xs text-muted-foreground tabular-nums"
+            className="ms-auto shrink-0 pb-2 text-xs text-muted-foreground tabular-nums"
           >
             localhost:{first.port}
             {servers.length > 1 ? ` +${servers.length - 1}` : null}
