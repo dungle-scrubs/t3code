@@ -17,7 +17,6 @@ import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import {
   ProviderDriverKind,
   roomName,
-  availableRoomAliases,
   roomReactionTarget,
   sameRoomRoute,
   roomRoute,
@@ -70,7 +69,7 @@ import { Tooltip, TooltipTrigger, TooltipPopup } from "../ui/tooltip";
 import { Button, InlineButton } from "../ui/button";
 import { Popover, PopoverTrigger, PopoverPopup } from "../ui/popover";
 import { ComposerControl } from "./ComposerControl";
-import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
+import { ProviderInstanceIcon, providerTextColor } from "./ProviderInstanceIcon";
 
 type Discussion = {
   responding?: boolean;
@@ -132,7 +131,7 @@ export function useParticipantMentions(query: string | null) {
       id: "participant:" + s.alias,
       label: "@" + roomName(s.alias),
       description: speakerName(s, d.providers),
-      icon: <SpeakerIcon route={s} providers={d.providers} alias={s.alias} />,
+      icon: <SpeakerIcon route={s} providers={d.providers} />,
     }));
 }
 
@@ -157,29 +156,21 @@ function routeLevel(route: RoomRoute, providers: readonly ServerProvider[]): str
 function SpeakerIcon({
   route,
   providers,
-  alias,
   large = false,
-}: SpeakerProps & { large?: boolean }) {
-  const d = use(DiscussionContext);
+}: Pick<SpeakerProps, "route" | "providers"> & { large?: boolean }) {
   const provider = providers.find((p) => p.instanceId === route.instanceId);
   const driver = route.model.startsWith("openai-codex/")
     ? ProviderDriverKind.make("codex")
     : provider?.driver;
-  const seat = alias ?? d?.room?.seats.find((s) => sameRoomRoute(s, route))?.alias;
-  const tone =
-    seat === "C"
-      ? "text-discussion-sky"
-      : seat === "D"
-        ? "text-discussion-rose"
-        : seat === "A" || (!seat && d && sameRoomRoute(d.primary, route))
-          ? "text-discussion-mint"
-          : "text-discussion-peach";
+  // The tile takes the logo's own color too, so a participant never looks like another provider.
+  const color = driver ? providerTextColor(driver) : {};
   return (
     <span
       aria-hidden
+      style={color.style}
       className={cn(
         "inline-grid shrink-0 place-items-center bg-current/10",
-        tone,
+        color.className ?? "text-muted-foreground",
         large ? "size-8 rounded-lg" : "size-5.5 rounded-full",
       )}
     >
@@ -188,7 +179,7 @@ function SpeakerIcon({
           driverKind={driver}
           displayName={provider?.displayName ?? speakerName(route, providers)}
           size="compact"
-          iconClassName={cn("fill-current dark:fill-current", large ? "size-5" : "size-3.5")}
+          iconClassName={large ? "size-5" : "size-3.5"}
         />
       ) : (
         <UserRoundIcon className={large ? "size-5" : "size-3.5"} />
@@ -197,11 +188,11 @@ function SpeakerIcon({
   );
 }
 
-function Speaker({ route, providers, alias }: SpeakerProps) {
+function Speaker({ route, providers }: Pick<SpeakerProps, "route" | "providers">) {
   const level = routeLevel(route, providers);
   return (
     <span className="inline-flex min-w-0 items-center gap-2">
-      <SpeakerIcon route={route} providers={providers} alias={alias} />
+      <SpeakerIcon route={route} providers={providers} />
       <span className="truncate">{speakerName(route, providers)}</span>
       {level ? <span className="shrink-0 text-xs text-muted-foreground">{level}</span> : null}
     </span>
@@ -235,7 +226,7 @@ function MessageSpeaker({ route, providers, alias }: SpeakerProps) {
       className="relative mb-1 text-sm leading-6 font-semibold text-foreground"
     >
       <span className="absolute -start-11 top-0">
-        <SpeakerIcon route={route} providers={providers} alias={alias} large />
+        <SpeakerIcon route={route} providers={providers} large />
       </span>
       <ParticipantName alias={alias} route={route} />
       <span className="ms-2 text-xs font-normal text-muted-foreground">
@@ -734,13 +725,7 @@ function InvitePicker({
             <div className="flex flex-col gap-2 px-6 pb-4 text-sm">
               {[...present, pending].map((route) => (
                 <div key={groupKey([route])} className="flex items-center justify-between gap-2">
-                  <Speaker
-                    route={route}
-                    providers={d.providers}
-                    alias={
-                      route === pending ? availableRoomAliases(d.room?.seats ?? [])[0] : undefined
-                    }
-                  />
+                  <Speaker route={route} providers={d.providers} />
                   <span className="truncate text-xs text-muted-foreground">
                     {d.providers.find((p) => p.instanceId === route.instanceId)?.displayName ??
                       route.instanceId}
@@ -848,7 +833,7 @@ function ReactionStrip({
                 />
               }
             >
-              <SpeakerIcon route={speaker} alias={alias} providers={providers} />
+              <SpeakerIcon route={speaker} providers={providers} />
               <span aria-hidden className="inline-flex w-4 justify-center">
                 {emoji}
               </span>

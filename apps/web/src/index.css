@@ -295,9 +295,6 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --color-diff-deletion-foreground: var(--diff-deletion-foreground);
   --color-info-foreground: var(--info-foreground);
   --color-info: var(--info);
-  --color-discussion-rose: light-dark(#9b3574, #efa8d4);
-  --color-discussion-mint: light-dark(#00705d, #85d7c3);
-  --color-discussion-peach: light-dark(#a24624, #ffac86);
   --color-discussion-sky: light-dark(#3658ad, #a9bfff);
   --color-guest: var(--guest);
   --color-guest-foreground: var(--guest-foreground);

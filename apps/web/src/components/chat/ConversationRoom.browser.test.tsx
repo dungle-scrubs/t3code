@@ -434,13 +434,6 @@ it.each([390, 1440, 1920])(
     await all.click();
     const save = page.getByRole("button", { name: "Save group" });
     await expect.element(save).toBeVisible();
-    expect(
-      new Set(
-        Array.from(all.element().querySelectorAll("svg"))
-          .slice(0, 4)
-          .map((icon) => getComputedStyle(icon).fill),
-      ).size,
-    ).toBe(4);
     await save.click();
     expect(updateFavorites).toHaveBeenCalledExactlyOnceWith([[guest, ...extras]]);
     // A roster update can reach the client before the thread projection.
@@ -758,4 +751,57 @@ it("shows which guest is local, lets the user change that and keeps a private ru
   );
   await expect.element(page.getByText("/runs/ab/output.txt")).toBeVisible();
   await expect.element(page.getByText(/working on private files/)).not.toBeInTheDocument();
+});
+
+it("keeps each provider's own logo color, whichever seat the participant has", async () => {
+  const seats = ["codex", "pi", "claudeAgent"].map((instanceId, i) => ({
+    instanceId,
+    model: instanceId + "-model",
+    alias: "ABC"[i]!,
+  }));
+  const [primary, guest, claude] = seats;
+  const room = inlineRoom(primary!, guest!, "anchor");
+  await using _screen = await render(
+    <ThreadDiscussion
+      value={{
+        updateFavorites: vi.fn(),
+        room: {
+          ...room,
+          seats,
+          inline: {
+            ...room.inline,
+            replies: [{ ...room.inline.replies[0]!, speaker: claude!, alias: "C" }],
+          },
+        },
+        editing: false,
+        busy: false,
+        primary: primary!,
+        anchor: null,
+        act: vi.fn(),
+        providers: seats.map(({ instanceId }) => ({
+          instanceId: ProviderInstanceId.make(instanceId),
+          driver: ProviderDriverKind.make(instanceId),
+          enabled: true,
+          installed: true,
+          version: null,
+          status: "ready" as const,
+          auth: { status: "authenticated" as const },
+          checkedAt: "2026-12-23T00:00:00.000Z",
+          models: [],
+          slashCommands: [],
+          skills: [],
+        })),
+        accounts: [],
+        replay: false,
+        open: false,
+        setOpen: vi.fn(),
+        problem: "",
+      }}
+    >
+      <DiscussionReplies id="anchor" />
+    </ThreadDiscussion>,
+  );
+  await expect.element(page.getByText("Riley")).toBeVisible();
+  const logo = document.querySelector("[data-discussion-author] svg")!;
+  expect(getComputedStyle(logo).fill).toBe("rgb(217, 119, 87)");
 });
