@@ -6,7 +6,7 @@ import type {
   ThreadStructureVisibleTurnItem,
 } from "@t3tools/client-runtime/state/shell";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { presentPendingBackgroundWork } from "@t3tools/client-runtime/state/thread-execution";
 import { resolveThreadWaitStatus } from "@t3tools/client-runtime/state/thread-wait-status";
 import {
@@ -37,9 +37,10 @@ import { useClientSettings } from "~/hooks/useSettings";
 import { getDocumentActivity, subscribeDocumentActivity } from "~/lib/documentActivity";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { useAssistantMessageText } from "~/state/entities";
+import { useAssistantMessageText, useQuietThreadVisibleTurnItems } from "~/state/entities";
 import { serverEnvironment } from "~/state/server";
-import { formatUpcomingTimestamp, formatElapsedDurationLabel } from "~/timestampFormat";
+import { formatUpcomingTimestamp } from "~/timestampFormat";
+import { formatElapsedDurationLabel } from "@t3tools/client-runtime/relative-time";
 import { useThreadDiscoveredPorts } from "../../portDiscoveryState";
 import { ThreadNowLine } from "./ThreadNow";
 
@@ -265,7 +266,7 @@ function describeActivity(
 export function WorkingActivity({
   onWorkingShelf,
   ...props
-}: ActivityProps & { readonly onWorkingShelf: boolean }) {
+}: Omit<ActivityProps, "items"> & { readonly onWorkingShelf: boolean }) {
   const servers = useThreadDiscoveredPorts({
     environmentId: props.thread.environmentId,
     threadId: props.thread.id,
@@ -302,7 +303,11 @@ export function WorkingActivity({
   );
 }
 
-function ActivitySummary(props: ActivityProps) {
+// Reading the rows here keeps ChatView from rendering for every tool update.
+function ActivitySummary({ thread, tasks: allTasks }: Omit<ActivityProps, "items">) {
+  const threadRef = scopeThreadRef(thread.environmentId, thread.id);
+  const items = useQuietThreadVisibleTurnItems(threadRef);
+  const props = { thread, items, tasks: allTasks };
   const m = useMessages();
   const locale = useLocale();
   const minute = useNowMinute();
@@ -310,7 +315,6 @@ function ActivitySummary(props: ActivityProps) {
   const tasks = props.tasks.filter((task) => !isBackgroundServer(task));
   const details = describeActivity({ ...props, tasks }, Date.parse(`${minute}:00.000Z`), m, format);
   const evidence = details?.evidence;
-  const { thread, items } = props;
   const lastUpdate = items
     .slice(-24)
     .findLast(

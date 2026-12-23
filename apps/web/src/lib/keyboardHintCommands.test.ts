@@ -1,4 +1,5 @@
-import { SourceControlProviderKind, type RepositoryIdentity } from "@t3tools/contracts";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
+import type { RepositoryIdentity } from "@t3tools/contracts/environment";
 import { describe, expect, it } from "vite-plus/test";
 
 import { githubIssuesUrl } from "./keyboardHintCommands";

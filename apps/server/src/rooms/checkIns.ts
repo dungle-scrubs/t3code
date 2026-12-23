@@ -1,13 +1,9 @@
-import {
-  CommandId,
-  MessageId,
-  roomName,
-  type ConversationRoom,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2TurnItem,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { roomName, type ConversationRoom } from "@t3tools/contracts/conversationRoom";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import { commandIndicatesFailure } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 

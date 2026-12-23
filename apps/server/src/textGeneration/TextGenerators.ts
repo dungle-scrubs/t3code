@@ -1,14 +1,13 @@
+import { TextGenerationError } from "@t3tools/contracts/git";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   type ListTextGeneratorModelsInput,
   type ListTextGeneratorModelsResult,
-  type ProviderInstanceId,
-  TextGenerationError,
   type TextGeneratorConfig,
-  TextGeneratorError,
   type TextGeneratorModel,
+  TextGeneratorError,
   textGeneratorForSelection,
-} from "@t3tools/contracts";
-import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
+} from "@t3tools/contracts/settings";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Context from "effect/Context";
@@ -16,21 +15,21 @@ import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
-import * as Schema from "effect/Schema";
-import { HttpClient, HttpClientRequest } from "effect/http";
-
+import * as HttpClient from "effect/http/HttpClient";
 import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { SECRET_REDACTED } from "../settingsSecrets.ts";
 import {
-  generateChatCompletion,
-  sendJson,
   TEXT_GENERATOR_DRIVERS,
   type TextGeneratorConnection,
   TextGeneratorRequestError,
+  generateChatCompletion,
+  sendJson,
 } from "./textGeneratorDrivers.ts";
-
+import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
+import * as Schema from "effect/Schema";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { PurposeChoice, type PurposeEvidence, transitionQuestion } from "./threadPurposeChoice.ts";
 
 export type PurposeClassifier = ProviderInstanceId | { readonly socketPath: string };

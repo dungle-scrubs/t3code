@@ -1,6 +1,7 @@
 import { ChatHeader } from "./ChatHeader";
 import { useState } from "react";
-import { RunId, ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
+import { RunId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import "../../index.css";
@@ -11,12 +12,7 @@ import {
   DiscussionReplies,
   DiscussionPicker,
 } from "./ThreadDiscussion";
-import {
-  EnvironmentId,
-  ThreadId,
-  type ConversationRoom as Room,
-  type RoomRoute,
-} from "@t3tools/contracts";
+import type { ConversationRoom as Room, RoomRoute } from "@t3tools/contracts/conversationRoom";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { createModelCapabilities } from "@t3tools/shared/model";
@@ -197,7 +193,7 @@ it.each([390, 1440, 1920])(
   async (width) => {
     const instanceId = ProviderInstanceId.make("pi");
     const primary = { instanceId, model: "openai-codex/gpt-6.3-astra" };
-    const providers: import("@t3tools/contracts").ServerProvider[] = [
+    const providers: import("@t3tools/contracts/server").ServerProvider[] = [
       {
         instanceId,
         driver: ProviderDriverKind.make("pi"),
@@ -506,7 +502,7 @@ it("chooses a guest's thinking level before inviting and keeps it through renewa
         },
       ],
     });
-  const providers: import("@t3tools/contracts").ServerProvider[] = [
+  const providers: import("@t3tools/contracts/server").ServerProvider[] = [
     {
       instanceId,
       driver: ProviderDriverKind.make("pi"),

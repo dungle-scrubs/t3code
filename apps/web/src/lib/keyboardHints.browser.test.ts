@@ -1,4 +1,5 @@
-import { EnvironmentId, ThreadId, type RepositoryIdentity } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { RepositoryIdentity } from "@t3tools/contracts/environment";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { createElement, Fragment } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";

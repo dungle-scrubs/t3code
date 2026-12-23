@@ -4,11 +4,11 @@ import {
   ASSISTANT_CITATION_MAX_ID_LENGTH,
   ASSISTANT_CITATION_MAX_TEXT_LENGTH,
   AssistantCitation,
-  MessageId,
-  roomName,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/assistantCitations";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { MessageId } from "@t3tools/contracts/baseSchemas";
+import { roomName } from "@t3tools/contracts/conversationRoom";
 
 const CITATION_PROTOCOL = "t3-citation:";
 const CITATION_HREF_PREFIX = `${CITATION_PROTOCOL}//v1/`;

@@ -1,12 +1,8 @@
 import { useUpdateEnvironmentSettings } from "../../hooks/useSettings";
 import { ThreadDiscussion } from "./ThreadDiscussion";
-import type {
-  RoomCommand,
-  RoomRoute,
-  EnvironmentId,
-  ThreadId,
-  ServerProvider,
-} from "@t3tools/contracts";
+import type { RoomCommand, RoomRoute } from "@t3tools/contracts/conversationRoom";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { useAtomValue } from "@effect/atom-react";
 import { atomCommandFailureMessage } from "@t3tools/client-runtime/state/runtime";
 import { useGT, useMessages } from "gt-react";

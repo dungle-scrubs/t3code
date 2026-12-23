@@ -1,9 +1,7 @@
-import {
-  AuthOrchestrationOperateScope,
-  type MessageId,
-  type ScopedThreadRef,
-  type ThreadPurpose,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { MessageId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ThreadPurpose } from "@t3tools/contracts/threadPurpose";
 import { T, useGT } from "gt-react";
 import { PencilIcon, PinIcon, PinOffIcon, TargetIcon } from "lucide-react";
 import { useState } from "react";

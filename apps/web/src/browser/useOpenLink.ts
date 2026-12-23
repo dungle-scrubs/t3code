@@ -1,4 +1,4 @@
-import type { BrowserLinkTarget, ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -6,7 +6,6 @@ import {
 import { recordVisitForThread } from "~/browserHistoryStore";
 import { previewEnvironment } from "~/state/preview";
 import { useAtomCommand } from "~/state/use-atom-command";
-
 import {
   canOpenLinksInApp,
   resolveBrowserLinkTargetPreference,
@@ -15,6 +14,7 @@ import {
 } from "./browserLinkTarget";
 import { isBrowserSettingsReadError, openUrlInPreview } from "./openFileInPreview";
 import { useOpenInSystemBrowser } from "./useOpenInSystemBrowser";
+import type { BrowserLinkTarget } from "@t3tools/contracts/settings";
 
 const NO_MODIFIER = { metaKey: false, ctrlKey: false } as const;
 

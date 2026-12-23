@@ -1,8 +1,5 @@
-import {
-  AgentPurposeUpdate,
-  type ProviderInstanceId,
-  type ThreadPurpose,
-} from "@t3tools/contracts";
+import { AgentPurposeUpdate, type ThreadPurpose } from "@t3tools/contracts/threadPurpose";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { type PurposeClassifier, TextGenerators } from "./TextGenerators.ts";

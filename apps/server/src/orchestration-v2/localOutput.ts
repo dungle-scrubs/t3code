@@ -1,4 +1,7 @@
-import type { OrchestrationV2Subagent, OrchestrationV2TurnItem } from "@t3tools/contracts";
+import type {
+  OrchestrationV2Subagent,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 
 const WITHHELD = "Output kept private. A local model ran this.";
 

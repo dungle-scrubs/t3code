@@ -1,11 +1,11 @@
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
-  ProviderInstanceId,
   RoomError,
   roomRoute,
   sameRoomRoute,
   type RoomRoute,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/conversationRoom";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

@@ -13,8 +13,8 @@ import {
 import {
   orchestrationV2SubagentDisplayStatus,
   type OrchestrationV2Subagent,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { copySorted } from "@t3tools/shared/Array";
 import { REASONING_EFFORT_OPTION_IDS, resolveSelectableModel } from "@t3tools/shared/model";
 import { msg } from "gt-i18n";

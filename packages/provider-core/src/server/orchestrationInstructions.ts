@@ -1,4 +1,4 @@
-import type { ProviderInteractionMode } from "@t3tools/contracts";
+import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import type { McpToolExposureMode } from "./mcpSession.ts";
 import { AGENT_FEEDBACK_INSTRUCTIONS } from "./runtimeInstructions.ts";
 
@@ -28,14 +28,16 @@ Ordinary coding needs no T3 tools. Workflow only on request.
 
 - ${
     nativeSubagents
-      ? `Use native subagents for your provider's models within your settings (Claude \`Agent\`, \`run_in_background:false\`; Codex \`spawn_agent\`, then wait). Use \`delegate_task\` if named, for other providers (even native types), user-specified settings, children past native slots, separate checkouts (\`isolation:"worktree"\`) or background work. Never background \`Agent\`.`
-      : `Use \`delegate_task\` for all subagents, with \`isolation:"worktree"\` for separate checkouts.`
-  }
-- Call \`orchestrator_capabilities\` before the thread's first \`delegate_task\`. Repeat only on error or user-named provider change. Settings in \`target.options\`. Report unavailable models/providers. Never switch unasked or fall back to native, Workflow or CLI. No child checkout setup in shell or prompt.
-- Reviews and rechecks each need a fresh \`delegate_task\` (brief, findings, objections), never \`t3_thread_send\`. Sole exception with standing user authorization: if neither T3 nor native delegation enforces read-only access required for review, prefer a fresh \`hcn run <harness> --access read\` only where enforced. Disclose off-T3 work. Keep model, privacy and approval limits. Stop if unavailable or denied.
-- Give reviewers in separate worktrees a commit they can access or a patch. Before asking a remote reviewer to check unpushed work, run \`git diff --binary\` locally against their base. Include relevant new files and uncommitted edits, then paste the complete patch into the initial task.
-- Fix small findings yourself without delegating. Follow \`next\`; never poll (\`task_status\`, sleep, watchers, Monitor, ScheduleWakeup). Stop replaced, unwanted or excess delegates via \`task_cancel\`, never \`t3_thread_interrupt\` on \`childThreadId\`. No replacements when told fewer or none.
-- Children work directly unless explicitly assigned subagents.`,
+      ? `Subagents: use your native tool for a child on your provider, a model it offers and no settings beyond yours (Claude \`Agent\`, \`run_in_background:false\`; Codex \`spawn_agent\`, then wait). Use \`delegate_task\` for another provider's model (native types too), user-asked settings, children past native slots, a separate checkout (\`isolation:"worktree"\`), or when named. Background agent: \`delegate_task\`, never a background \`Agent\`. Send async \`delegate_task\`s before any blocking \`Agent\`.`
+      : `Use \`delegate_task\` for subagents, including when the child uses your provider and model. Set \`isolation:"worktree"\` for a separate checkout.`
+  } Workflow only when asked.
+- Call \`orchestrator_capabilities\` once per thread, before the first \`delegate_task\`. Again only after an error or a user-named provider change. Settings go in \`target.options\`. Provider or model unavailable: say so. Never switch unasked or fall back to native tools, Workflow or CLIs. Never make a child's checkout in the shell or in \`task\`.
+- Reviews and re-checks: a new \`delegate_task\` by default, with original brief, prior findings and objections. Sole exception with standing user authorization: if neither T3 nor native delegation enforces read-only access required for review, prefer a fresh \`hcn run <harness> --access read\` only where enforced. Disclose off-T3 work. Keep model, privacy and approval limits. Stop if unavailable or denied.
+- User wants to keep working with a reviewer: \`t3_thread_send\` to the delegate's thread even after it ends. Native: the provider's follow-up tool, if any.
+- Give reviewers in separate worktrees a reachable commit or patch. Remote review of unpushed work: paste the complete local \`git diff --binary\` against their base into the task or follow-up, plus new files and uncommitted edits.
+- Fix small findings yourself. Asked for fewer delegates or none: \`task_cancel\` the extras, no replacements.
+- Follow a running delegate's \`next\`. Don't poll it (\`task_status\`, \`sleep\`, watchers, Monitor, ScheduleWakeup). Stop a delegate you replace or no longer need with \`task_cancel\`, never \`t3_thread_interrupt\` on a \`childThreadId\`.
+- Subagent or child: do the work yourself. No subagents unless your task says to.`,
   `- \`t3_thread_launch\` and \`create_threads\` make new top-level threads, only when the user asks for a new thread. "Subagent", "delegate", and "parallel" never mean one. Worktree thread: set \`workspaceStrategy\`. Honor a requested base. Otherwise independent work uses the default branch as \`remote/branch\` with \`startFromOrigin:true\`; with no remote, use the local default. Required unpublished commits and dependent work use their local base. Shell worktrees don't bind it, and no checkout setup in its prompt. No \`workspaceStrategy\`: project root, not your worktree.
 - Given a thread id, \`t3_thread_read\` it before you answer about it. To look back past a compaction, \`t3_thread_read\` this thread (id: \`t3_thread_list\`), never a transcript file, even if the summary names it. Asked to settle a thread, this one too: \`t3_thread_organize\`.
 - Another machine: \`t3_environment_links\` lists linked ones. Pass its \`environmentId\` and that machine's \`threadId\` to T3 tools. Continuing this thread there: \`t3_thread_handoff\`, not a delegate.

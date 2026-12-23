@@ -2,13 +2,12 @@ import {
   roomName,
   sameRoomRoute,
   DiscussionAction,
-  ThreadContextRecord,
   type ConversationRoom,
   type RoomRoute,
-  type RunId,
-  type ThreadId,
   RoomError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/conversationRoom";
+import { ThreadContextRecord } from "@t3tools/contracts/composerContext";
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";

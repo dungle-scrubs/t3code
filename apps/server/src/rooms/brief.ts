@@ -1,4 +1,4 @@
-import type { RoomBrief, RoomSources } from "@t3tools/contracts";
+import type { RoomBrief, RoomSources } from "@t3tools/contracts/conversationRoom";
 import { sanitizeGuestText } from "./coordinator.ts";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { replaceThreadLinks } from "@t3tools/shared/threadLinks";

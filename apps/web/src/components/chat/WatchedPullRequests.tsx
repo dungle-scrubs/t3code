@@ -1,30 +1,21 @@
 import { pullRequestAuthorPriority } from "@t3tools/client-runtime/thread-pull-requests";
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OrchestrationV2PendingBackgroundTask } from "@t3tools/contracts/orchestrationV2";
+import type { PullRequestSummary, PullRequestRef } from "@t3tools/contracts/pullRequest";
 import type {
-  EnvironmentId,
-  PullRequestSummary,
-  OrchestrationV2PendingBackgroundTask,
-  PullRequestRef,
-  ScopedThreadRef,
   ThreadPullRequestLink,
   ThreadPullRequestWatch,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/threadPullRequest";
 import { pullRequestWatchTaskId } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import { resolvePullRequestWaitStatus } from "@t3tools/shared/pullRequestWaitStatus";
-import {
-  pullRequestWaitEvidence,
-  pullRequestWaitNextAction,
-} from "@t3tools/shared/pullRequestWaitStatusCopy";
-import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { useGT, useMessages, plural, part } from "gt-react";
 import { useState, type MouseEvent } from "react";
-
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { useOpenPrLink } from "~/lib/openPullRequestLink";
 import { useProjects, useQuietThreadShell } from "~/state/entities";
-import { useNowMinute } from "~/hooks/useNowMinute";
 import {
   linkedThreadPullRequestReference,
   sharedPullRequestSummaryAtom,
@@ -44,6 +35,13 @@ import {
   THREAD_DETAILS_PANEL_SPLIT_GROUP_CLASS,
 } from "./threadDetailsPanelStyles";
 import { preloadPullRequestDetailPanel } from "./rightPanelSurfacePreload";
+import { resolvePullRequestWaitStatus } from "@t3tools/shared/pullRequestWaitStatus";
+import {
+  pullRequestWaitEvidence,
+  pullRequestWaitNextAction,
+} from "@t3tools/shared/pullRequestWaitStatusCopy";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
+import { useNowMinute } from "~/hooks/useNowMinute";
 
 const WATCH_PREVIEW_LIMIT = 3;
 

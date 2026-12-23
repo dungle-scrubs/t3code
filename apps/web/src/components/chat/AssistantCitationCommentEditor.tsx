@@ -1,5 +1,7 @@
-import { ASSISTANT_CITATION_MAX_COMMENT_LENGTH, type AssistantCitation } from "@t3tools/contracts";
-import { ImageIcon, XIcon } from "lucide-react";
+import {
+  ASSISTANT_CITATION_MAX_COMMENT_LENGTH,
+  type AssistantCitation,
+} from "@t3tools/contracts/assistantCitations";
 import { T, useGT, Var } from "gt-react";
 import {
   use,
@@ -11,7 +13,6 @@ import {
   type RefObject,
 } from "react";
 import { flushSync } from "react-dom";
-
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { isMacPlatform, randomUUID } from "~/lib/utils";
 import type { VoiceInputPersistentDraft } from "~/speech/useEnvironmentSpeechInput";
@@ -21,11 +22,12 @@ import {
   useTextFieldSpeech,
 } from "~/speech/useTextFieldSpeech";
 import { textDirection } from "~/textDirection";
-
 import { ComposerContextActionsContext } from "../composerContextActions";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { assistantCitationCommentChanged } from "./assistantCitationCommentDismissal";
+import { ComposerDictationLevel } from "./ComposerSpeechButton";
+import { ImageIcon, XIcon } from "lucide-react";
 import { ComposerImageThumbnail } from "./ComposerImageThumbnail";
 import {
   classifyComposerAttachmentFile,
@@ -33,7 +35,6 @@ import {
   shouldHandleComposerAttachmentPaste,
 } from "./composerAttachmentFiles";
 import { splitTransferredFiles } from "./workspaceFileDrop";
-import { ComposerDictationLevel } from "./ComposerSpeechButton";
 
 /** Lets the popover settle the editor's draft when the popover itself is dismissed. */
 export type AssistantCitationCommentEditorHandle = {

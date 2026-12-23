@@ -6,7 +6,7 @@ import {
   type RoomCommand,
   type ConversationRoom,
   type RoomBrief,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/conversationRoom";
 import { useGT } from "gt-react";
 import { useState } from "react";
 import { Button, InlineButton } from "../ui/button";

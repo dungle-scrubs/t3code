@@ -1,10 +1,5 @@
-import {
-  CommandId,
-  MessageId,
-  roomName,
-  type ConversationRoom,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { roomName, type ConversationRoom } from "@t3tools/contracts/conversationRoom";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type { checkInMessage } from "./checkIns.ts";

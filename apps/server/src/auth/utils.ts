@@ -2,8 +2,8 @@ import type {
   AuthClientMetadata,
   AuthClientMetadataDeviceType,
   AuthClientPresentationMetadata,
-  OrchestrationV2SenderClient,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import type { OrchestrationV2SenderClient } from "@t3tools/contracts/orchestrationV2";
 import type * as HttpServerRequest from "effect/http/HttpServerRequest";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's Digest is effectful; the cookie name stays a plain function.
 import * as NodeCrypto from "node:crypto";

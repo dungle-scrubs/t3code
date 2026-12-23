@@ -1,20 +1,10 @@
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import {
-  isPullRequestWatchTask,
-  pullRequestWatchTaskId,
-} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import { resolveThreadWaitStatus } from "@t3tools/client-runtime/state/thread-wait-status";
-import { pullRequestWaitRowLabel } from "@t3tools/shared/pullRequestWaitStatusCopy";
-import { useQuietThreadShell } from "~/state/entities";
-import { useNowMinute } from "~/hooks/useNowMinute";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderGoal,
   OrchestrationV2ProviderSession,
-  ProviderDriverKind,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { EnvironmentThreadShell, ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import {
   sideThreadOpenIntentOf,
@@ -52,6 +42,15 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 import type { ThreadNowItem } from "./ThreadNow";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  isPullRequestWatchTask,
+  pullRequestWatchTaskId,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { resolveThreadWaitStatus } from "@t3tools/client-runtime/state/thread-wait-status";
+import { pullRequestWaitRowLabel } from "@t3tools/shared/pullRequestWaitStatusCopy";
+import { useQuietThreadShell } from "~/state/entities";
+import { useNowMinute } from "~/hooks/useNowMinute";
 
 export function extensionStatusBannerItem(
   statuses: NonNullable<OrchestrationV2ProviderSession["extensionStatuses"]>,

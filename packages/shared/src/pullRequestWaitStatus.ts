@@ -1,4 +1,7 @@
-import type { ThreadPullRequestWatch, ThreadPullRequestWatchChecks } from "@t3tools/contracts";
+import type {
+  ThreadPullRequestWatch,
+  ThreadPullRequestWatchChecks,
+} from "@t3tools/contracts/threadPullRequest";
 
 /** Who acts next on a watched pull request. */
 export type PullRequestWaitActor = "agent" | "reviewer" | "ci" | "t3" | "external";

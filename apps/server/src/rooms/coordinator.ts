@@ -1,4 +1,4 @@
-import type { ConversationRoom as Room } from "@t3tools/contracts";
+import type { ConversationRoom as Room } from "@t3tools/contracts/conversationRoom";
 
 export const running = (room: Room) => room.phase === "answer";
 export const stop = (room: Room, reason: string, phase: Room["phase"] = "paused"): Room => ({

@@ -1,8 +1,9 @@
 import * as Milestones from "./milestones/MilestoneHub.ts";
-import { MilestoneId, RunId } from "@t3tools/contracts";
+import { MilestoneId } from "@t3tools/contracts/milestones";
+import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as SqlClient from "effect/sql/SqlClient";
-import { TextGenerationError, ThreadId } from "@t3tools/contracts";
+import { TextGenerationError } from "@t3tools/contracts/git";
 import { ConversationRooms, layer as roomsLayer } from "./ConversationRooms.ts";
 import { ServerConfig } from "./config.ts";
 import * as Sqlite from "./persistence/Sqlite.ts";
@@ -14,12 +15,9 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import {
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ServerProvider,
-  type ServerSettings,
-} from "@t3tools/contracts";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";

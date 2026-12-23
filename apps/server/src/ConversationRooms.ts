@@ -20,20 +20,19 @@ import {
   roomName,
   availableRoomAliases,
   roomReactionTarget,
-  isProviderAvailable,
-  isProviderTextGenerationCapable,
-  ProjectId,
-  ProviderInstanceId,
-  resolveProjectProviderInstanceEnabled,
   RoomError,
-  type ServerSettings,
   RoomRoute,
-  type OrchestrationV2DomainEvent,
   type RoomCommand,
   type RoomSnapshot,
-  type RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/conversationRoom";
+import { isProviderAvailable, isProviderTextGenerationCapable } from "@t3tools/contracts/server";
+import { ProjectId, type RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
+  resolveProjectProviderInstanceEnabled,
+  type ServerSettings,
+} from "@t3tools/contracts/settings";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

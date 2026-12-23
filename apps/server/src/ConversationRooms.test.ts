@@ -1,15 +1,12 @@
 import * as Milestones from "./milestones/MilestoneHub.ts";
-import { MilestoneId, RunId } from "@t3tools/contracts";
+import { MilestoneId } from "@t3tools/contracts/milestones";
+import { RunId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ServerSettingsService } from "./serverSettings.ts";
 import { previousDiscussion, readContribution } from "./rooms/inline.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import {
-  EnvironmentId,
-  ThreadId,
-  type ConversationRoom,
-  type OrchestrationV2DomainEvent,
-} from "@t3tools/contracts";
+import type { ConversationRoom } from "@t3tools/contracts/conversationRoom";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import {
   participantReplyMessageId,
   serializeAssistantCitation,

@@ -1,4 +1,4 @@
-import { TextGenerationError } from "@t3tools/contracts";
+import { TextGenerationError } from "@t3tools/contracts/git";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import type { ProviderPrivateTasks } from "@t3tools/provider-core/server/privateTasks";
 import * as HostProcess from "@t3tools/shared/HostProcess";

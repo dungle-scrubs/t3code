@@ -1,10 +1,6 @@
-import {
-  CommandId,
-  ProviderInstanceId,
-  isProviderNativeSubagentThread,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { isProviderNativeSubagentThread } from "@t3tools/contracts/orchestrationV2";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import { ServerConfig } from "../config.ts";

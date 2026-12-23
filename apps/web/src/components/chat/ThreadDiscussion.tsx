@@ -14,22 +14,20 @@ import { getTextGenerationModelOptionsByInstance } from "../../modelSelection";
 import { isProviderInstancePickerReady, type ProviderInstanceEntry } from "../../providerInstances";
 import { getProviderModelCapabilities } from "../../providerModels";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
+import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
-  ProviderDriverKind,
   roomName,
   roomReactionTarget,
   sameRoomRoute,
   roomRoute,
-  type EnvironmentId,
-  type ResolvedKeybindingsConfig,
   type ConversationRoom,
-  type ProviderInstanceId,
-  type ProviderOptionSelection,
   type RoomCommand,
   type RoomRoute,
-  type ServerProvider,
-  type ServerProviderModel,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/conversationRoom";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
+import type { ProviderOptionSelection } from "@t3tools/contracts/model";
+import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
 import { cn } from "~/lib/utils";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { usePrimarySettings } from "../../hooks/useSettings";
