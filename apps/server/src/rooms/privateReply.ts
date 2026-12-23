@@ -42,10 +42,16 @@ const everyday = (word: string, dictionary: ReadonlySet<string>) => {
 /** Error classes and codes describe a failure without describing the data. */
 const diagnostic = (word: string) => /^(?:[A-Z]\w*(?:Error|Exception)|E[A-Z]{3,})$/u.test(word);
 
-const amount = /[$€£¥฿₹]\s*\d|\d+[.,]\d{2}(?!\d)/u;
+const amount =
+  /[$€£¥฿₹]\s*\d|\d[.,]\d|\d\s*(?:k|dollars?|cents?|euros?|pounds?|baht|usd|eur|gbp|thb|jpy|yen)\b/iu;
 const longNumber = /\d(?:[ .-]?\d){4,}/u;
+const monthDay =
+  /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d|\d(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/iu;
 const date = /\b\d{4}-\d{1,2}-\d{1,2}\b|\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b/u;
 const email = /[^\s@]+@[^\s@]+\.[^\s@]+/u;
+const generatedKey = /^(?=.*\d)(?=.*\p{L})[\p{L}\p{N}]{16,}$/u;
+const moneyOrId =
+  /\b(?:amount|total|sum|balance|price|cost|charge|paid|spent|income|salary|fee|tax|account|card|pin|code|id)s?\b/iu;
 const COPIED_WORDS = 5;
 
 /**
@@ -54,6 +60,16 @@ const COPIED_WORDS = 5;
  */
 const makeLeakCheck = (observed: string, { shared, dictionary }: PublicText) => {
   const seen = new Set<string>();
+  // Digits the files show inside an amount, account number or date, never as a plain count.
+  const inside = new Set(
+    Array.from(
+      plain(observed)
+        .replace(/(\d),(?=\d{3})/gu, "$1")
+        .matchAll(/[$€£¥฿₹]\s*\d+|\d+(?:[./-]\d+)+|\d{4}(?: \d{4}){2,}/gu),
+      ([match]) => match.match(/\d+/gu) ?? [],
+    ).flat(),
+  );
+  const exact = new Set(words(plain(observed)).flatMap((word) => [word, ...parts(word)]));
   const phrases = new Set<string>();
   const observedWords = words(plain(observed)).map((word) => word.toLowerCase());
   for (const [index, word] of observedWords.entries()) {
@@ -66,9 +82,23 @@ const makeLeakCheck = (observed: string, { shared, dictionary }: PublicText) => 
     words(plain(shared)).flatMap((word) => [word.toLowerCase(), ...parts(word.toLowerCase())]),
   );
   const publicPhrases = ` ${words(plain(shared)).join(" ").toLowerCase()} `;
-  return (raw: string) => {
+  const leaksCount = (label: string, count: number) => {
+    const size = Math.abs(count);
+    return (
+      leaks(label) ||
+      size > 9999 ||
+      (size > 99 && (moneyOrId.test(label) || inside.has(String(size))))
+    );
+  };
+  const leaks = (raw: string) => {
     const text = plain(raw);
-    if (amount.test(text) || longNumber.test(text) || date.test(text) || email.test(text))
+    if (
+      amount.test(text) ||
+      longNumber.test(text) ||
+      date.test(text) ||
+      monthDay.test(text) ||
+      email.test(text)
+    )
       return true;
     if (secretPatterns.some(([pattern]) => text.search(pattern) !== -1)) return true;
     const own = words(text);
@@ -90,16 +120,22 @@ const makeLeakCheck = (observed: string, { shared, dictionary }: PublicText) => 
       if (publicWords.has(lower)) continue;
       for (const part of parts(word)) {
         const key = part.toLowerCase();
+        if (generatedKey.test(part) && !publicWords.has(key)) return true;
         if (!seen.has(key) || publicWords.has(key)) continue;
-        // Small whole numbers are counts. Anything longer was caught above.
-        if (/^\d+$/u.test(key)) continue;
-        // A capital mid-sentence marks a name, even one that is also an everyday word.
-        const named = /^\p{Lu}/u.test(part) && !sentenceStart;
+        // Counts have their own field, so a longer number in prose may be a balance or an ID.
+        if (/^\d+$/u.test(key)) {
+          if (key.length > 2) return true;
+          continue;
+        }
+        // A capital marks a name, even one that is also an everyday word. At the start of a
+        // sentence it counts only when the files never use the word in lower case.
+        const named = /^\p{Lu}/u.test(part) && (!sentenceStart || !exact.has(key));
         if (named || !everyday(key, dictionary)) return true;
       }
     }
     return false;
   };
+  return { leaks, leaksCount };
 };
 
 const parse = (text: string) => {
@@ -107,11 +143,12 @@ const parse = (text: string) => {
   return Option.getOrNull(decode(body.slice(Math.max(0, body.indexOf("{")))));
 };
 
-const problems = (reply: typeof PrivateReply.Type, leaks: (text: string) => boolean) => [
+const problems = (
+  reply: typeof PrivateReply.Type,
+  { leaks, leaksCount }: ReturnType<typeof makeLeakCheck>,
+) => [
   ...fields.filter((field) => reply[field] && leaks(reply[field])),
-  ...(Object.entries(reply.counts ?? {}).some(
-    ([label, count]) => leaks(label) || Math.abs(count) > 9999,
-  )
+  ...(Object.entries(reply.counts ?? {}).some(([label, count]) => leaksCount(label, count))
     ? ["counts"]
     : []),
 ];
@@ -133,11 +170,11 @@ export const reviewPrivateReply = (text: string, observed: string, known: Public
 export const sharePrivateReply = (text: string, observed: string, known: PublicText) => {
   const reply = parse(text);
   if (reply === null) return "The private run ended, but its result was not in a form I can share.";
-  const leaks = makeLeakCheck(observed, known);
-  const held = problems(reply, leaks);
+  const check = makeLeakCheck(observed, known);
+  const held = problems(reply, check);
   const safe = (field: (typeof fields)[number]) => (held.includes(field) ? "" : reply[field]);
   const counts = Object.entries(reply.counts ?? {}).filter(
-    ([label, count]) => label.trim() && !leaks(label) && Math.abs(count) <= 9999,
+    ([label, count]) => label.trim() && !check.leaksCount(label, count),
   );
   const lines = [
     { passed: "Passed.", failed: "Failed.", blocked: "Blocked." }[reply.outcome],

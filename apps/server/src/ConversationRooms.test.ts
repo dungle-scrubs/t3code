@@ -1986,7 +1986,39 @@ it.layer(layer)("Participants that are not local", (test) => {
         undefined,
         local.service,
       );
-      const room = yield* markLocal(rooms);
+      const marked = yield* markLocal(rooms);
+      yield* rooms.command({
+        threadId,
+        version: marked.version,
+        consent: "ok",
+        action: { type: "setLocal", participant: guestSeat, local: false },
+      });
+      const unmarked = yield* waitForRoom(rooms, (r) => !!r && !r.local);
+      yield* seedExchange({
+        run: "unmarked",
+        ordinal: 1,
+        questionId: "q0",
+        answerId: "a0",
+        question: "@Sam run the rehearsal",
+        answer: "Over to @Sam.",
+      });
+      yield* settled("unmarked");
+      const unmarkedTurn = yield* waitForRoom(
+        rooms,
+        (r) => r?.inline.anchor === "a0" && r.phase !== "answer",
+      );
+      assert.isAbove(unmarkedTurn.version, unmarked.version);
+      assert.isUndefined(unmarkedTurn.privateRun);
+      assert.strictEqual(calls[0]?.model, guestSeat.model);
+      assert.notInclude(calls[0]?.prompt ?? "", "You are local");
+      calls.length = 0;
+      yield* rooms.command({
+        threadId,
+        version: unmarkedTurn.version,
+        consent: "ok",
+        action: { type: "setLocal", participant: guestSeat, local: true },
+      });
+      const room = yield* waitForRoom(rooms, (r) => r?.local?.[0] === "B");
       const refused = yield* Effect.flip(
         rooms.command({
           threadId,
@@ -1996,7 +2028,11 @@ it.layer(layer)("Participants that are not local", (test) => {
         }),
       );
       assert.include(refused.message, "does not answer from this computer");
-      yield* seedExchange({ question: "@Riley run the rehearsal", answer: "Over to @Riley." });
+      yield* seedExchange({
+        ordinal: 2,
+        question: "@Riley run the rehearsal",
+        answer: "Over to @Riley.",
+      });
       yield* settled("run");
       const hostedTurn = yield* waitForRoom(
         rooms,
@@ -2010,7 +2046,7 @@ it.layer(layer)("Participants that are not local", (test) => {
       local.move();
       yield* seedExchange({
         run: "later",
-        ordinal: 2,
+        ordinal: 3,
         questionId: "q2",
         answerId: "a2",
         question: "@Sam run the rehearsal",
@@ -2060,3 +2096,31 @@ it.layer(layer)("Stopping private work", (test) => {
     }),
   );
 });
+
+for (const [name, action, remains] of [
+  ["stop", { type: "stopPrivateRun" }, true],
+  ["removing the guest", { type: "leaveThread", guest: guestSeat }, true],
+  ["leaving the group", { type: "leaveThread" }, false],
+] as const) {
+  it.layer(layer)(`Ending a private run by ${name}`, (test) => {
+    test.effect("interrupts the work and clears it from the group", () =>
+      Effect.gen(function* () {
+        yield* seed;
+        yield* beforeInvite;
+        const interrupted = yield* Deferred.make<void>();
+        const local = localGuest(() =>
+          Effect.never.pipe(Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined))),
+        );
+        const rooms = yield* fixture(() => Effect.succeed(runTask), "ok", undefined, local.service);
+        yield* markLocal(rooms);
+        yield* seedExchange({ question: "@Sam run the rehearsal", answer: "Over to @Sam." });
+        yield* settled("run");
+        const running = yield* waitForRoom(rooms, (r) => !!r?.privateRun);
+        yield* rooms.command({ threadId, version: running.version, consent: "ok", action });
+        yield* Deferred.await(interrupted);
+        const after = yield* waitForRoom(rooms, (r) => !!r && !r.privateRun);
+        assert.strictEqual(after.phase !== "ended", remains);
+      }),
+    );
+  });
+}

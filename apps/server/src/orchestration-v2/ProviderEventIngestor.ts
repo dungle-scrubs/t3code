@@ -357,7 +357,8 @@ export const layer: Layer.Layer<
         return event;
       });
 
-    /** Whether the run belongs to a model the user marked local. An unknown run counts as one. */
+    /** Whether the run belongs to a model the user marked local. An unknown run counts as one.
+     * Untraced: it runs for every tool event, and the enclosing operation owns the span. */
     const isLocalRun = Effect.fnUntraced(function* (
       input: ProviderEventIngestInput,
       runId: RunId | null | undefined,

@@ -38,12 +38,20 @@ describe("private replies", () => {
     ["a merchant in lower case", "check the zorblatt row"],
     ["a name made of everyday words", "The row for Rose does not match"],
     ["a name split by an invisible character", "The Zorb\u200blatt row does not match"],
+    ["a name that starts a sentence", "Rose did not match"],
+    ["a name after a colon", "Unmatched: Rose"],
+    ["a month and day", "The row from March 9 does not match"],
+    ["a day and month", "The row from 9 March does not match"],
+    ["a short decimal", "The total is off by 12.5"],
+    ["an amount in words", "The total is 4000 dollars"],
+    ["a number from the files", "Check the row ending 4417"],
     ["an amount", "The total is off by 12.40"],
     ["a computed amount", "The total is $4000"],
     ["an account number", "Check 4417-2290-1183"],
     ["a date", "Row 2026-03-09 does not match"],
     ["an email", "Owner is someone@else.org"],
     ["a credential", "api_key: hunter2hunter2"],
+    ["a key the files never showed", "Use zq81hx02mmap77ktv3"],
     ["a copied phrase in everyday words", "for the garden wall repair in spring"],
   ])("asks again about %s and then leaves it out", (_name, note) => {
     const text = reply({ counts: { rows: 3 }, note });
@@ -54,12 +62,28 @@ describe("private replies", () => {
     assert.include(shared, "kept some details back");
   });
 
+  it.each(["failedStep", "error", "next"])("checks the %s field too", (field) => {
+    const text = reply({ [field]: "Look at Zorblatt" });
+    assert.include(reviewPrivateReply(text, observed, known) ?? "", field);
+    assert.notInclude(sharePrivateReply(text, observed, known), "Zorblatt");
+  });
+
   it("checks count labels and values", () => {
-    const text = reply({ counts: { Zorblatt: 2, balance: 120455, rows: 3 } });
+    const text = reply({
+      counts: {
+        Zorblatt: 2,
+        balance: 120455,
+        total: 1200,
+        big: 1204,
+        last: 4417,
+        checked: 812,
+        rows: 3,
+      },
+    });
     assert.include(reviewPrivateReply(text, observed, known) ?? "", "counts");
     const shared = sharePrivateReply(text, observed, known);
-    assert.include(shared, "rows: 3");
-    assert.notMatch(shared, /Zorblatt|120455/u);
+    assert.include(shared, "checked: 812, rows: 3");
+    assert.notMatch(shared, /Zorblatt|120455|1200|1204|4417/u);
   });
 
   it("shares nothing from a reply it cannot parse", () => {

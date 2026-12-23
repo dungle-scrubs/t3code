@@ -2,6 +2,7 @@ import { TextGenerationError } from "@t3tools/contracts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import type { ProviderPrivateTasks } from "@t3tools/provider-core/server/privateTasks";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -20,20 +21,22 @@ const operation = "runPrivateTask";
 const TIMEOUT = "45 minutes";
 const MAX_CORRECTIONS = 2;
 const MAX_OBSERVED_CHARS = 8_000_000;
+/** The rest of the environment can hold API keys, which a command would print into the run. */
+const PASSED_ENVIRONMENT = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TZ"];
 
 /**
  * Pi and every command it starts inherit this. The model's port is the only way out: other network,
- * DNS, local services, app launching, launchd jobs and hard links would each let data leave.
+ * DNS, local services, app launching, launchd jobs and hard links would each let data leave. So would
+ * a project file, which a hosted participant can read and a later command can run.
  */
-const PROFILE = `(version 1)
+export const PROFILE = `(version 1)
 (allow default)
 (deny network*)
 (allow network-outbound (remote tcp (string-append "localhost:" (param "PORT"))))
 (allow network* (local unix-socket (subpath (param "RUN"))))
 (allow network-outbound (remote unix-socket (subpath (param "RUN"))))
 (deny file-write*)
-(allow file-write* (subpath (param "RUN")) (subpath (param "PROJECT")) (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))
-(deny file-write* (regex #"/\\.git(/|$)"))
+(allow file-write* (subpath (param "RUN")) (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))
 (deny file-link)
 (deny appleevent-send)
 (deny job-creation)
@@ -61,7 +64,7 @@ const loopbackEndpoint = (value: unknown) => {
   if (typeof value !== "string" || !URL.canParse(value)) return undefined;
   const url = new URL(value);
   return url.protocol === "http:" &&
-    ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname) &&
+    isLocalLoopbackHost(url.hostname) &&
     url.port !== "" &&
     url.username === "" &&
     url.password === ""
@@ -127,11 +130,6 @@ export const makePiPrivateTasks = Effect.fn("makePiPrivateTasks")(function* (
         });
       // A private agent folder: the sandboxed Pi sees this one model and none of the user's logins.
       const runDir = yield* fs.realPath(input.runDir);
-      const project = yield* fs.realPath(input.cwd);
-      // A thread opened on the home folder or above it would otherwise let the run edit login items.
-      const writable = `${yield* fs.realPath(home || "/")}/`.startsWith(`${project}/`)
-        ? runDir
-        : project;
       const isolated = path.join(runDir, "agent");
       const tmp = path.join(runDir, "tmp");
       yield* fs.makeDirectory(isolated, { mode: 0o700 });
@@ -144,6 +142,13 @@ export const makePiPrivateTasks = Effect.fn("makePiPrivateTasks")(function* (
         yield* encodeModels({ providers: { [local.provider]: local.entry } }),
         { mode: 0o600 },
       );
+      // Pi also accepts a variable's name as a key.
+      const keyName = (piRecordString(local.entry, "apiKey") ?? "").replace(/^\$/u, "");
+      const passed = Object.fromEntries(
+        [...PASSED_ENVIRONMENT, keyName].flatMap((name) =>
+          environment[name] === undefined ? [] : [[name, environment[name]]],
+        ),
+      );
       const launch = buildPiRpcLaunch({
         // The user's launch arguments could load extensions or name another provider.
         launchArgs: [
@@ -153,7 +158,7 @@ export const makePiPrivateTasks = Effect.fn("makePiPrivateTasks")(function* (
           "--no-prompt-templates",
           "--no-approve",
         ],
-        environment: { ...environment, PI_CODING_AGENT_DIR: isolated, TMPDIR: tmp },
+        environment: { ...passed, PI_CODING_AGENT_DIR: isolated, TMPDIR: tmp },
         mcpSession: undefined,
         extensionPath: undefined,
         ephemeral: true,
@@ -167,14 +172,12 @@ export const makePiPrivateTasks = Effect.fn("makePiPrivateTasks")(function* (
           `PORT=${new URL(local.endpoint).port}`,
           "-D",
           `RUN=${runDir}`,
-          "-D",
-          `PROJECT=${writable}`,
           "-p",
           PROFILE,
           settings.binaryPath || "pi",
           ...launch.args,
         ],
-        cwd: project,
+        cwd: input.cwd,
         env: launch.env,
       }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
       yield* connection.request({

@@ -373,7 +373,7 @@ export function DiscussionPicker(props: PickerProps) {
                     key={s.alias}
                     className="flex flex-col gap-1 border-t border-border pt-2 text-xs"
                   >
-                    <span className="font-medium">
+                    <span className="text-balance font-medium">
                       {gt`${{ name: roomName(s.alias) }} runs on your own machine`}
                     </span>
                     <span className="text-pretty text-muted-foreground">

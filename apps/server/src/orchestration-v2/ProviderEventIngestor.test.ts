@@ -349,6 +349,36 @@ describe("ProviderEventIngestor local models", () => {
             text: secret,
             streaming: false,
           },
+          {
+            ...base,
+            id: TurnItemId.make(`${runId}:search`),
+            ordinal: 5,
+            type: "file_search",
+            pattern: "total",
+            results: [{ fileName: "statement.csv", preview: secret }],
+          },
+          {
+            ...base,
+            id: TurnItemId.make(`${runId}:helper`),
+            ordinal: 6,
+            type: "subagent",
+            subagentId: NodeId.make(`${runId}:helper`),
+            origin: "provider_native",
+            driver,
+            providerInstanceId: instanceId,
+            childThreadId: null,
+            prompt: "check",
+            progress: secret,
+            result: secret,
+          },
+          {
+            ...base,
+            id: TurnItemId.make(`${runId}:compaction`),
+            ordinal: 7,
+            type: "compaction",
+            driver,
+            summary: secret,
+          },
         ];
         for (const turnItem of items)
           yield* ingestor.ingestNormalized({
@@ -366,6 +396,40 @@ describe("ProviderEventIngestor local models", () => {
       });
       assert.strictEqual(yield* store(yield* seedRun("run:local", 1, "local-model")), 0);
       assert.isAbove(yield* store(yield* seedRun("run:hosted", 2, "hosted-model")), 0);
+      // An item T3 cannot tie to a run might be the local model's, so it is withheld too.
+      const [orphan] = yield* ingestor.normalize({
+        providerSessionId: ProviderSessionId.make("provider-session:local"),
+        providerInstanceId: instanceId,
+        threadId,
+        event: {
+          type: "subagent.updated",
+          driver,
+          subagent: {
+            id: NodeId.make("node:orphan"),
+            threadId,
+            runId: null,
+            parentNodeId: NodeId.make("node:parent"),
+            origin: "provider_native",
+            createdBy: "agent",
+            driver,
+            providerInstanceId: instanceId,
+            providerThreadId: null,
+            childThreadId: null,
+            nativeTaskRef: null,
+            prompt: "check",
+            title: null,
+            model: null,
+            status: "completed",
+            progress: secret,
+            result: secret,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+          },
+        },
+      });
+      assert.isDefined(orphan);
+      assert.notInclude(JSON.stringify(orphan), secret);
     }).pipe(Effect.provide(layer)),
   );
 });
