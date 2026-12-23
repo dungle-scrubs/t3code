@@ -582,7 +582,7 @@ it.layer(layer)("Reinvite after restart", (test) => {
         const rooms = yield* makeRooms({
           consent: Effect.succeed(consent),
           invitationAccounts: () => Effect.succeed({ A: "primary", B: identity, C: "other" }),
-          prepareInvite: () =>
+          checkSignIns: () =>
             Effect.sync(() => {
               if (identity === "loading") identity = "renewed";
             }),

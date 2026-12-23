@@ -138,8 +138,15 @@ const guestCopy = (room: StoredRoom, labels: readonly string[]) => ({
 });
 const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(StoredRoom));
 const encode = Schema.encodeEffect(Schema.fromJsonString(StoredRoom));
-const matchesInvitation = (room: StoredRoom, keys: Readonly<Record<string, string>>) =>
-  room.seats.every((s) => !!keys[s.alias] && room.invitationAccounts?.[s.alias] === keys[s.alias]);
+// A sign-in T3 has not checked yet, such as just after a restart. It never matches an invitation.
+const UNCHECKED_ACCOUNT = "";
+const accountState = (room: StoredRoom, keys: Readonly<Record<string, string>>) => {
+  const differs = room.seats.filter(
+    (s) => !keys[s.alias] || room.invitationAccounts?.[s.alias] !== keys[s.alias],
+  );
+  if (!differs.length) return "confirmed";
+  return differs.every((s) => keys[s.alias] === UNCHECKED_ACCOUNT) ? "checking" : "changed";
+};
 const makeRuntime = Effect.gen(function* () {
   const localParticipants = yield* makeLocalParticipants();
   const config = yield* ServerConfig;
@@ -148,17 +155,23 @@ const makeRuntime = Effect.gen(function* () {
   const registry = yield* ProviderInstanceRegistry;
   const digest = yield* Digest.Digest;
   const providerChanges = (yield* ProviderRegistry).streamChanges.pipe(
-    Stream.map((providers) =>
-      providers.map((p) => [
-        p.instanceId,
-        p.enabled,
-        p.auth.status,
-        p.auth.type,
-        p.auth.email,
-        p.auth.profileId,
-        p.auth.workspaceId,
-        p.auth.endpoint,
-      ]),
+    // The registry starts from saved sign-ins, so a finished check can look unchanged there.
+    // Compare the live ones, which are what a group confirms.
+    Stream.mapEffect(() =>
+      Effect.flatMap(registry.listInstances, (instances) =>
+        Effect.forEach(instances, (instance) =>
+          Effect.map(instance.snapshot.getSnapshot, (p) => [
+            p.instanceId,
+            p.enabled,
+            p.auth.status,
+            p.auth.type,
+            p.auth.email,
+            p.auth.profileId,
+            p.auth.workspaceId,
+            p.auth.endpoint,
+          ]),
+        ),
+      ),
     ),
     Stream.changesWith((a, b) => NodeUtil.isDeepStrictEqual(a, b)),
     Stream.map(() => undefined),
@@ -209,7 +222,10 @@ const makeRuntime = Effect.gen(function* () {
       if (!instance) continue;
       const snapshot = yield* instance.snapshot.getSnapshot;
       const auth = snapshot.auth;
-      if (auth.status !== "authenticated" && !(dev && id === "devReplay")) continue;
+      if (auth.status !== "authenticated" && !(dev && id === "devReplay")) {
+        if (auth.status === "unknown") keys[seat.alias] = UNCHECKED_ACCOUNT;
+        continue;
+      }
       const entry = config[id];
       const dir = entry?.environment?.find((v) => v.name === "PI_CODING_AGENT_DIR")?.value;
       // Pi doesn't always report a profile. Compare file metadata without opening its account store.
@@ -329,7 +345,7 @@ const makeRuntime = Effect.gen(function* () {
             unavailable.model +
             ". Check the provider on the thread’s machine and try again.",
         );
-      if (!matchesInvitation(r, identities))
+      if (accountState(r, identities) !== "confirmed")
         return yield* error("A participant account changed. Confirm the group again.");
     }
     let primaryCanReply = simulated;
@@ -424,19 +440,24 @@ const makeRuntime = Effect.gen(function* () {
       )
       .map((instance) => String(instance.instanceId));
   });
-  const prepareInvite = Effect.fn("Rooms.prepareInvite")(function* (
+  const checkSignIns = Effect.fn("Rooms.checkSignIns")(function* (
     id: ThreadId,
     routes: readonly RoomRoute[],
   ) {
     const eligible = yield* accounts(id);
-    for (const key of new Set(routes.map((route) => route.instanceId))) {
-      if (!eligible.includes(key)) continue;
-      const instance = yield* registry.getInstance(ProviderInstanceId.make(key));
-      if (!instance || (yield* instance.snapshot.getSnapshot).auth.status !== "unknown") continue;
-      // Antigravity's health check can retain a cached account. Only catalog discovery verifies the live session.
-      if (instance.refreshModels) yield* instance.refreshModels().pipe(Effect.ignore);
-      else yield* instance.snapshot.refresh;
-    }
+    yield* Effect.forEach(
+      new Set(routes.map((route) => route.instanceId)),
+      (key) =>
+        Effect.gen(function* () {
+          if (!eligible.includes(key)) return;
+          const instance = yield* registry.getInstance(ProviderInstanceId.make(key));
+          if (!instance || (yield* instance.snapshot.getSnapshot).auth.status !== "unknown") return;
+          // Antigravity's health check can retain a cached account. Only catalog discovery verifies the live session.
+          if (instance.refreshModels) yield* instance.refreshModels().pipe(Effect.ignore);
+          else yield* instance.snapshot.refresh;
+        }),
+      { concurrency: "unbounded", discard: true },
+    );
   });
   const useSocket =
     !dev &&
@@ -459,7 +480,7 @@ const makeRuntime = Effect.gen(function* () {
       : {}),
     access,
     localParticipants,
-    prepareInvite,
+    checkSignIns,
     invitationAccounts,
     providerChanges,
     invoke,
@@ -478,13 +499,13 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
   accounts,
   consent,
   invitationAccounts,
-  prepareInvite,
+  checkSignIns,
   classify,
   localParticipants,
   providerChanges = Stream.empty,
 }: {
   localParticipants?: LocalParticipants;
-  prepareInvite?: (id: ThreadId, routes: readonly RoomRoute[]) => Effect.Effect<void, RoomError>;
+  checkSignIns?: (id: ThreadId, routes: readonly RoomRoute[]) => Effect.Effect<void, RoomError>;
   classify?: (signals: readonly string[]) => Effect.Effect<string | undefined>;
   providerChanges?: Stream.Stream<void>;
   invitationAccounts?: (
@@ -550,13 +571,13 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
     }>`SELECT state FROM conversation_rooms WHERE thread_id=${id}`;
     return row ? yield* decode(row.state) : null;
   }, Effect.mapError(failure));
-  const confirmed = Effect.fn("Rooms.confirmed")(function* (
+  const confirmation = Effect.fn("Rooms.confirmation")(function* (
     room: StoredRoom,
     current: string | undefined,
   ) {
-    if (!invitationAccounts) return room.consent === current;
-    if (dev && room.seats.every((s) => s.instanceId === "devReplay")) return true;
-    return matchesInvitation(room, yield* invitationAccounts(room.seats));
+    if (!invitationAccounts) return room.consent === current ? "confirmed" : "changed";
+    if (dev && room.seats.every((s) => s.instanceId === "devReplay")) return "confirmed";
+    return accountState(room, yield* invitationAccounts(room.seats));
   });
   const subscribe = (id: ThreadId | null) =>
     Stream.unwrap(
@@ -625,16 +646,19 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             needsConfirmation:
               room.phase !== "ended" &&
               current !== undefined &&
-              !(yield* confirmed(value, current)),
+              (yield* confirmation(value, current)) === "changed",
           };
         });
-        return Stream.concat(
-          Stream.fromEffect(snapshot),
-          Stream.merge(
+        // Listen before the first read, so a check finishing meanwhile is not missed.
+        return Stream.mergeAll(
+          [
             Stream.fromSubscription(sub).pipe(Stream.filter((key) => key === null || key === id)),
-            providerChanges,
-          ).pipe(Stream.mapEffect(() => snapshot)),
+            Stream.map(providerChanges, () => null),
+            Stream.succeed(null),
+          ],
+          { concurrency: "unbounded" },
         ).pipe(
+          Stream.mapEffect(() => snapshot),
           Stream.changesWith(
             (a, b) =>
               a.consent === b.consent &&
@@ -1314,11 +1338,23 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
         version?: never;
         consent?: never;
       }) {
-    if (action.type === "joinThread" && prepareInvite) {
+    if (action.type === "joinThread" && checkSignIns) {
       yield* requireEnabled();
       if (consent && reviewed !== (yield* consent))
         return yield* error("Account settings changed. Refresh the thread before inviting again.");
-      yield* prepareInvite(id, [action.primary, action.guest, ...(action.additionalGuests ?? [])]);
+      yield* checkSignIns(id, [action.primary, action.guest, ...(action.additionalGuests ?? [])]);
+    }
+    if (
+      (action.type === "joinThread" ||
+        action.type === "respond" ||
+        action.type === "continueDiscussion") &&
+      checkSignIns &&
+      (yield* enabled)
+    ) {
+      const room = yield* read(id);
+      // A reply can finish before a restart's sign-in checks do. Wait instead of dropping it.
+      if (room && room.phase !== "ended")
+        yield* checkSignIns(id, room.seats).pipe(Effect.timeoutOption("2 minutes"), Effect.ignore);
     }
     yield* executor.withLock(
       id,
@@ -1453,7 +1489,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
         const existing = current && current.phase !== "ended" ? current : null;
         const present = existing?.seats.slice(1) ?? [];
         const requested = joining ? [action.guest, ...(action.additionalGuests ?? [])] : [];
-        const renewing = !!existing && !(yield* confirmed(existing, revision));
+        const renewing = !!existing && (yield* confirmation(existing, revision)) === "changed";
         // A refresh can finish while the confirmation button is in flight.
         const reconfirm =
           joining &&
@@ -1585,7 +1621,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           existing &&
           !renewing &&
           invitationAccounts &&
-          !matchesInvitation(existing, next.invitationAccounts ?? {})
+          accountState(existing, next.invitationAccounts ?? {}) === "changed"
         )
           return yield* error("A participant account changed. Confirm the group again.");
         const allowed = yield* access(id, next, joining);
@@ -1700,19 +1736,24 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
   // Live milestones only. Reopening a thread or restarting the server must never spend a guest call.
   const settled = yield* milestones.subscribe({ types: ["thread.run_settled"] });
   yield* settled.pipe(
-    Stream.runForEach((event) => {
-      if (
-        event.type !== "thread.run_settled" ||
-        event.outcome !== "completed" ||
-        !event.threadId ||
-        event.workflowRunId
-      )
-        return Effect.void;
-      return command({
-        threadId: event.threadId,
-        action: { type: "respond", runId: event.runId },
-      }).pipe(Effect.ignore);
-    }),
+    // One group waiting for a sign-in check must not hold up the others.
+    Stream.mapEffect(
+      (event) => {
+        if (
+          event.type !== "thread.run_settled" ||
+          event.outcome !== "completed" ||
+          !event.threadId ||
+          event.workflowRunId
+        )
+          return Effect.void;
+        return command({
+          threadId: event.threadId,
+          action: { type: "respond", runId: event.runId },
+        }).pipe(Effect.ignore);
+      },
+      { concurrency: "unbounded" },
+    ),
+    Stream.runDrain,
     Effect.forkScoped,
   );
   const checkInWatch = makeCheckInWatch();

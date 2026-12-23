@@ -10,6 +10,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import {
   ProviderDriverKind,
@@ -91,17 +93,17 @@ it.effect(
   "lists configured guest accounts and runs mixed discussion turns without a fallback",
   () => {
     const profiles = new Map<string, string>();
+    const unchecked = new Set<string>();
+    let publishProviders: Effect.Effect<unknown> = Effect.void;
     const providerUpdates = Layer.effect(
       ProviderRegistry.ProviderRegistry,
-      Effect.map(ProviderRegistry.ProviderRegistry, (registry) => ({
-        ...registry,
-        streamChanges: Stream.fromEffect(
-          Effect.sync(() => {
-            if (profiles.get("private-1") === "loading") profiles.delete("private-1");
-            return [];
-          }),
-        ),
-      })),
+      Effect.gen(function* () {
+        const registry = yield* ProviderRegistry.ProviderRegistry;
+        const updates = yield* PubSub.unbounded<ReadonlyArray<ServerProvider>>();
+        // Saved sign-ins look the same before and after a check.
+        publishProviders = PubSub.publish(updates, []);
+        return { ...registry, streamChanges: Stream.fromPubSub(updates) };
+      }),
     ).pipe(Layer.provide(ProviderRegistry.layerEmpty));
     const used: string[] = [];
     let failure: string | undefined;
@@ -111,6 +113,10 @@ it.effect(
         ...instance,
         snapshot: {
           ...instance.snapshot,
+          refresh: Effect.suspend(() => {
+            unchecked.delete(id);
+            return instance.snapshot.refresh;
+          }),
           getSnapshot: instance.snapshot.getSnapshot.pipe(
             Effect.map((s) => ({
               ...s,
@@ -127,7 +133,9 @@ it.effect(
                   ],
                 },
               })),
-              auth: { ...s.auth, profileId: profiles.get(id) ?? "original-profile" },
+              auth: unchecked.has(id)
+                ? { status: "unknown" as const }
+                : { ...s.auth, profileId: profiles.get(id) ?? "original-profile" },
             })),
           ),
         },
@@ -252,13 +260,22 @@ it.effect(
         const resumed = yield* snapshotAfterRestart;
         assert.notStrictEqual(resumed.consent, snapshot.value.consent);
         assert.strictEqual(resumed.paused, false);
-        profiles.set("private-1", "loading");
-        const hydration = yield* restarted.subscribe(threadId).pipe(
-          Stream.map((s) => s.needsConfirmation),
-          Stream.take(2),
-          Stream.runCollect,
+        unchecked.add("private-1");
+        const seen = yield* Queue.unbounded<boolean | undefined>();
+        yield* restarted.subscribe(threadId).pipe(
+          Stream.runForEach((s) => Queue.offer(seen, s.needsConfirmation)),
+          Effect.forkScoped,
         );
-        assert.deepEqual(Array.from(hydration), [true, false]);
+        assert.strictEqual(yield* Queue.take(seen), false);
+        unchecked.clear();
+        profiles.set("private-1", "replacement-profile");
+        yield* publishProviders;
+        assert.strictEqual(yield* Queue.take(seen), true);
+        profiles.delete("private-1");
+        yield* publishProviders;
+        assert.strictEqual(yield* Queue.take(seen), false);
+        // The next reply finishes before this check does.
+        unchecked.add("private-1");
         profiles.set("private-3", "other-profile");
         assert.strictEqual((yield* snapshotAfterRestart).paused, false);
         assert.strictEqual(used.length, 3);
