@@ -203,6 +203,7 @@ import {
 } from "./RestartBackgroundNote.ts";
 import {
   isBufferedProviderNotification,
+  isGroupCheckIn,
   isLaunchCompletion,
   isUnreadSteer,
   isUndeliveredMailboxSteer,
@@ -8762,9 +8763,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     options?: { readonly preserveQueueHold: boolean },
   ) {
+    const groupCheckIn = isGroupCheckIn(command);
     if (
-      command.creationSource === "server" &&
-      command.messageId.startsWith("room-followup:") &&
+      (groupCheckIn ||
+        (command.creationSource === "server" && command.messageId.startsWith("room-followup:"))) &&
       !(yield* yield* followupGuard)
     ) {
       return yield* new OrchestratorCommandRejectedError({
@@ -8811,7 +8813,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ) ||
         projection.thread.archivedAt !== null ||
         projection.thread.deletedAt !== null ||
-        (stoppedFollowUp && !launchNotice)
+        (stoppedFollowUp && !launchNotice) ||
+        // The reply it questioned is over. It never starts one of its own.
+        groupCheckIn
       ) {
         yield* emit(
           events,
@@ -9499,7 +9503,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (id) =>
               projection.subagents.find((task) => task.id === id)?.completionWake === "always",
           )
-        : noticeKind === "delegated_task" || launchNotice || goalNotice)
+        : noticeKind === "delegated_task" || launchNotice || goalNotice || groupCheckIn)
     ) {
       const active = projection.runs.find((run) => run.status === "running");
       const providerThread = projection.providerThreads.find(
@@ -9516,7 +9520,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         activeTurn !== undefined &&
         providerThread?.providerSessionId != null &&
         (!goalNotice || providerThread.goal?.status === "active") &&
-        (!launchNotice ||
+        (!(launchNotice || groupCheckIn) ||
           unattendedSteerAllowed(
             projection,
             active.id,
@@ -9539,6 +9543,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           dispatchMode = { type: "steer_active", targetRunId: active.id };
         }
       }
+    }
+    if (groupCheckIn && dispatchMode.type !== "steer_active") {
+      return yield* new OrchestratorCommandRejectedError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "The reply cannot take a group remark now.",
+      });
     }
     const notification =
       command.manualContinuationOfRunId === undefined

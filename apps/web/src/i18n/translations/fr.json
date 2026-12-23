@@ -5192,7 +5192,7 @@
   "6aed82523fc3a72f": ["Retirer ", ["model"], " des favoris"],
   "3900e9b39e1f0d40": " (Indisponible)",
   "50f0f4864a97ecf6": "Inviter",
-  "cf330b8c75376012": "Les invités participent dès votre prochain message et reçoivent le texte de tout appareil, même si le fil est fermé. Ils voient le résumé et peuvent demander des extraits des fichiers sélectionnés. Six appels, jusqu’à douze si nécessaire, recherches et tours passés compris. L’agent principal peut vérifier les résultats, poursuivre le travail autorisé ou vous demander de trancher.",
+  "d4536c305121e977": "Les invités participent dès votre prochain message et reçoivent le texte de tout appareil, même si le fil est fermé. Ils voient le résumé et peuvent demander des extraits des fichiers sélectionnés. Si une réponse dure plus de 20 minutes, le premier invité peut remettre en question des décisions, quatre fois au plus. Six appels, jusqu’à douze si nécessaire, recherches et tours passés compris. L’agent principal peut vérifier les résultats, poursuivre le travail autorisé ou vous demander de trancher.",
   "f87fc3cda2866230": ["Reprendre la discussion et ajouter ", ["model"], " ?"],
   "80d9069201556e72": "Confirmez les comptes invités. Partager le résumé, les extraits choisis et les futurs messages de tous les appareils même si le fil est fermé ?",
   "9aa417e7b5a08d20": "Reprendre et ajouter un invité",

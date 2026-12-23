@@ -5664,7 +5664,7 @@
   "6aed82523fc3a72f": ["Usuń ", ["model"], " z ulubionych"],
   "3900e9b39e1f0d40": " (Niedostępny)",
   "50f0f4864a97ecf6": "Zaproś",
-  "cf330b8c75376012": "Goście dołączą od następnej wiadomości. Otrzymają tekst z każdego urządzenia nawet po zamknięciu wątku. Widzą podsumowanie i mogą prosić o fragmenty wybranych plików. Sześć wywołań, do dwunastu przy otwartych kwestiach, z pominięciami i wyszukiwaniem. Główny agent może sprawdzić wyniki, kontynuować dozwoloną pracę lub poprosić Cię o decyzję.",
+  "d4536c305121e977": "Goście dołączą od następnej wiadomości. Otrzymają tekst z każdego urządzenia nawet po zamknięciu wątku. Widzą podsumowanie i mogą prosić o fragmenty wybranych plików. Gdy odpowiedź trwa ponad 20 minut, pierwszy gość może zakwestionować decyzje, najwyżej cztery razy. Sześć wywołań, do dwunastu przy otwartych kwestiach, z pominięciami i wyszukiwaniem. Główny agent może sprawdzić wyniki, kontynuować dozwoloną pracę lub poprosić Cię o decyzję.",
   "f87fc3cda2866230": ["Wznowić rozmowę i dodać ", ["model"], "?"],
   "80d9069201556e72": "Potwierdź konta gości. Udostępnić podsumowanie, wybrane fragmenty plików i przyszłe wiadomości ze wszystkich urządzeń nawet po zamknięciu wątku?",
   "9aa417e7b5a08d20": "Wznów i dodaj gościa",

@@ -142,6 +142,8 @@ export type TimelineEntry = (
       readonly createdAt: string;
       readonly runId: RunId | null;
       readonly text: string;
+      /** The group participant who wrote it, when the thread's own agent did not. */
+      readonly participant?: string;
     }
   | {
       readonly id: string;
@@ -614,6 +616,23 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
     const createdAt = projectedItemCreatedAt(row);
     const attempt = resolveAttempt(item);
     const attemptMetadata = attempt === undefined ? {} : { attempt };
+    const remark =
+      item.type === "notification" && item.source.kind === "background_task"
+        ? item.source.participant
+        : undefined;
+    if (remark !== undefined) {
+      entries.push({
+        id: item.id,
+        kind: "sent-message",
+        createdAt,
+        historyOrdinal: item.ordinal,
+        runId: item.runId,
+        text: remark.text,
+        participant: remark.alias,
+        ...attemptMetadata,
+      });
+      continue;
+    }
     if (item.type === "notification") {
       entries.push({
         id: item.id,

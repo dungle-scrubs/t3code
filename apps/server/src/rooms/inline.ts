@@ -4,6 +4,7 @@ import {
   ThreadContextRecord,
   type ConversationRoom,
   type RoomRoute,
+  type RunId,
   type ThreadId,
   RoomError,
 } from "@t3tools/contracts";
@@ -128,6 +129,65 @@ export const latestExchange = Effect.fn("Rooms.latestExchange")(function* (
     question: question === null ? null : guestText(question),
     answer: guestText(answer),
   };
+});
+
+/**
+ * The conversation of a reply that is still being written, or null when its request is not one the
+ * group may read. The same rules as `latestExchange` decide what participants receive.
+ */
+export const replySoFar = Effect.fn("Rooms.replySoFar")(function* (
+  sql: SqlClient.SqlClient,
+  id: ThreadId,
+  runId: RunId,
+) {
+  const rows = yield* sql<{
+    ordinal: number;
+    request: number;
+    wake: number;
+    role: string;
+    text: string;
+    context: string | null;
+  }>`SELECT r.ordinal, m.message_id=json_extract(r.payload_json,'$.userMessageId') AS request,
+        json_extract(m.payload_json,'$.notification.source.kind') IS 'background_task' AS wake,
+        m.role, json_extract(m.payload_json,'$.text') AS text, json_extract(m.payload_json,'$.context') AS context
+      FROM orchestration_v2_projection_runs r
+      JOIN orchestration_v2_projection_messages m ON m.thread_id=r.thread_id AND m.run_id=r.run_id
+      LEFT JOIN orchestration_v2_projection_turn_items t ON t.thread_id=r.thread_id AND t.run_id=r.run_id
+        AND t.type='assistant_message' AND json_extract(t.payload_json,'$.messageId')=m.message_id
+      WHERE r.thread_id=${id} AND r.run_id=${runId} AND r.status='running'
+        AND json_type(r.payload_json,'$.freshContext') IS NULL
+        AND m.streaming=0 AND json_array_length(m.payload_json,'$.attachments')=0
+        AND ((m.role='assistant' AND t.turn_item_id IS NOT NULL AND t.parent_item_id IS NULL)
+          OR (m.role='user'
+            AND ((json_extract(m.payload_json,'$.createdBy')='user'
+                AND json_extract(m.payload_json,'$.creationSource') IN ('web','mobile'))
+              OR (m.message_id=json_extract(r.payload_json,'$.userMessageId')
+                AND json_extract(m.payload_json,'$.createdBy')='agent'
+                AND (json_extract(m.payload_json,'$.creationSource')='provider'
+                  OR (json_extract(m.payload_json,'$.creationSource')='server' AND m.message_id LIKE 'room-followup:%'))
+                AND json_extract(m.payload_json,'$.notification.source.kind')='background_task'))
+            AND json_type(m.payload_json,'$.scheduledTaskId') IS NULL
+            AND json_type(m.payload_json,'$.context.guest') IS NULL
+            AND (json_type(m.payload_json,'$.context') IS NULL OR json_type(m.payload_json,'$.context')='object')
+            AND json_type(m.payload_json,'$.workflowScript') IS NULL))
+      ORDER BY m.created_at, m.rowid`.pipe(
+    Effect.tapError(() => Effect.logWarning("Could not read a running reply")),
+    Effect.mapError(() => new RoomError({ message: "Could not read the reply so far." })),
+  );
+  const shareable = rows.filter(
+    ({ wake, text, context }) =>
+      !!wake ||
+      (!!text.trim() &&
+        threadReferencesOnly(readableQuotes(text)) &&
+        (context === null || validContext(context)._tag === "Some")),
+  );
+  const request = shareable.find((row) => row.request === 1);
+  if (!request || (!request.wake && request.text.trimStart().startsWith("/"))) return null;
+  const messages = shareable.flatMap(({ role, wake, text }) =>
+    // A wake is T3's or the provider's own note. Participants see only the work it led to.
+    wake ? [] : [{ user: role === "user", text: guestText(readableQuotes(text)) }],
+  );
+  return { ordinal: request.ordinal, messages };
 });
 
 const decode = Schema.decodeUnknownOption(

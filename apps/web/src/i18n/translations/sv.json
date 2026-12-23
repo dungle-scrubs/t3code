@@ -4919,7 +4919,7 @@
   "6aed82523fc3a72f": ["Ta bort ", ["model"], " från favoriter"],
   "3900e9b39e1f0d40": " (Ej tillgänglig)",
   "50f0f4864a97ecf6": "Bjud in",
-  "cf330b8c75376012": "Gäster deltar från nästa meddelande. De får text från alla enheter även när tråden är stängd. De ser sammanfattningen och kan be om utdrag ur valda filer. Sex anrop, upp till tolv vid öppna frågor, inklusive sökningar och pass. Huvudagenten kan kontrollera resultat, fortsätta godkänt arbete eller be dig fatta ett beslut.",
+  "d4536c305121e977": "Gäster deltar från nästa meddelande. De får text från alla enheter även när tråden är stängd. De ser sammanfattningen och kan be om utdrag ur valda filer. Vid svar som tar över 20 minuter kan den första gästen ifrågasätta beslut, högst fyra gånger. Sex anrop, upp till tolv vid öppna frågor, inklusive sökningar och pass. Huvudagenten kan kontrollera resultat, fortsätta godkänt arbete eller be dig fatta ett beslut.",
   "f87fc3cda2866230": ["Återuppta gruppen och lägg till ", ["model"], "?"],
   "80d9069201556e72": "Bekräfta gästkontona. Dela sammanfattning, valda filutdrag och framtida meddelanden från alla enheter även när tråden är stängd?",
   "9aa417e7b5a08d20": "Återuppta och lägg till gäst",

@@ -149,6 +149,7 @@ import * as RoomGenerators from "./textGeneration/TextGenerators.ts";
 import * as ConversationRooms from "./ConversationRooms.ts";
 import { ThreadManagementService } from "./orchestration-v2/ThreadManagementService.ts";
 import { followupGuard } from "./rooms/followup.ts";
+import { unattendedSteerAllowed } from "./orchestration-v2/CommandPolicy.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
@@ -819,6 +820,39 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
         ),
         Effect.forkScoped,
       );
+      yield* rooms
+        .watchReplies(orchestrator.streamReactorEvents("withTurnItems"), (threadId, runId) =>
+          orchestrator
+            .getThreadRecords(
+              threadId,
+              [
+                "runs",
+                "messages",
+                "providerTurns",
+                "providerThreads",
+                "providerSessions",
+                "runtimeRequests",
+              ],
+              {
+                runIds: [runId],
+                messageRunIds: [runId],
+                messageRoles: ["user"],
+                runningProviderTurnsOnly: true,
+                runtimeRequestStatuses: ["pending"],
+              },
+            )
+            .pipe(
+              Effect.map((records) => {
+                const run = records.runs.find((candidate) => candidate.id === runId);
+                return (
+                  run !== undefined &&
+                  unattendedSteerAllowed(records, runId, run.modelSelection, false)
+                );
+              }),
+              Effect.orElseSucceed(() => false),
+            ),
+        )
+        .pipe(Effect.forkScoped);
       const threads = yield* ThreadManagementService;
       yield* Effect.forever(
         Effect.gen(function* () {

@@ -2,6 +2,7 @@ import {
   DiscussionAuthor,
   DiscussionReactions,
   DiscussionReplies,
+  RemarkSpeaker,
   useCitationRequest,
 } from "./ThreadDiscussion";
 import { ReadAloudButton, toastReadAloudError } from "./ReadAloudButton";
@@ -13,6 +14,7 @@ import {
 } from "../../speech/readAloudHighlight";
 import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/assistantInsights";
 import { MessageId, type TurnItemId } from "@t3tools/contracts";
+import { participantReplyMessageId } from "@t3tools/shared/assistantCitations";
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
 import {
   agentDelegateWorktrees,
@@ -174,7 +176,7 @@ export function HomeWidgetTimelineRow() {
   );
 }
 
-/** Text an agent sent with `send_to_user`, shown as its own words. */
+/** Text an agent sent with `send_to_user`, or a participant wrote mid-reply, as their own words. */
 export function SentMessageTimelineRow({
   row,
 }: {
@@ -183,11 +185,16 @@ export function SentMessageTimelineRow({
   const ctx = use(TimelineRowCtx);
 
   return (
-    <div className="min-w-0 px-1 py-0.5">
+    <div className="relative min-w-0 px-1 py-0.5 has-[[data-discussion-author]]:ps-12">
       <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
+      {row.participant ? <RemarkSpeaker alias={row.participant} /> : null}
       {/* Sent messages have no message id; citations name their turn item instead. */}
       <AssistantCitationSource
-        messageId={MessageId.make(row.id)}
+        messageId={
+          row.participant
+            ? participantReplyMessageId(row.id, { id: 0, alias: row.participant })
+            : MessageId.make(row.id)
+        }
         {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
         itemKey={row.id}
         request={ctx.citationRequest}

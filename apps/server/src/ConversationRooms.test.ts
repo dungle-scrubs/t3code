@@ -4,7 +4,12 @@ import { ServerSettingsService } from "./serverSettings.ts";
 import { previousDiscussion, readContribution } from "./rooms/inline.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { EnvironmentId, ThreadId, type ConversationRoom } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ThreadId,
+  type ConversationRoom,
+  type OrchestrationV2DomainEvent,
+} from "@t3tools/contracts";
 import {
   participantReplyMessageId,
   serializeAssistantCitation,
@@ -13,7 +18,12 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as DateTime from "effect/DateTime";
+import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { makeRooms, ParticipantUnavailable, type RoomProviderInput } from "./ConversationRooms.ts";
 import type { LocalParticipants, PrivateTask } from "./rooms/localParticipants.ts";
 import { sanitizeGuestText } from "./rooms/coordinator.ts";
@@ -2251,3 +2261,185 @@ it.layer(layer)("A quoted participant reply", (test) => {
     }),
   );
 });
+
+/** A group whose thread model is part way through answering "Plan the move". */
+const runningReply = Effect.fn("runningReply")(function* (
+  answer: () => string,
+  localParticipants?: LocalParticipants,
+) {
+  yield* seed;
+  yield* beforeInvite;
+  const sql = yield* SqlClient.SqlClient;
+  const calls: RoomProviderInput[] = [];
+  const asked = yield* Queue.unbounded<RoomProviderInput>();
+  const rooms = yield* fixture(
+    (input) => {
+      calls.push(input);
+      return Queue.offer(asked, input).pipe(Effect.map(answer));
+    },
+    "ok",
+    labelledAccess,
+    localParticipants,
+  );
+  yield* rooms.command({
+    threadId,
+    version: 0,
+    consent: "ok",
+    action: { type: "joinThread", primary: primarySeat, guest: guestSeat, anchor: "old-a" },
+  });
+  yield* seedExchange({ question: "Plan the move", answer: "Booking the van for Friday." });
+  yield* sql`UPDATE orchestration_v2_projection_runs SET status='running' WHERE run_id='run'`;
+  const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+  yield* rooms
+    .watchReplies(Stream.fromQueue(events), () => Effect.succeed(true))
+    .pipe(Effect.forkScoped);
+  const send = (type: string, payload: unknown) =>
+    Queue.offer(events, { type, threadId, payload } as OrchestrationV2DomainEvent).pipe(
+      Effect.andThen(TestClock.adjust(0)),
+    );
+  const item = (id: string, fields: object) =>
+    send("turn-item.updated", { id, runId: "run", parentItemId: null, ...fields });
+  const status = (value: string) =>
+    send("run.updated", { id: "run", status: value, startedAt: DateTime.makeUnsafe(0) });
+  yield* status("running");
+  return { sql, rooms, calls, asked, item, send, status };
+});
+const remarkOf = (command: { notification: { source: object } }) => command.notification.source;
+
+it.layer(layer)("Check-ins during a long reply", (test) => {
+  test.effect(
+    "asks the first guest once a change is 20 minutes old and hands over the remark",
+    () =>
+      Effect.gen(function* () {
+        const reply = yield* runningReply(
+          () => '{"action":"SPEAK","text":"Did Neon check the van fits?"}',
+        );
+        const steps = (...texts: string[]) => ({
+          type: "todo_list",
+          steps: texts.map((text) => ({ id: text, text, status: "pending" })),
+        });
+        yield* reply.item("todo", steps("Book van"));
+        yield* TestClock.adjust("19 minutes");
+        assert.lengthOf(reply.calls, 0);
+        yield* TestClock.adjust("2 minutes");
+        const asked = yield* Queue.take(reply.asked);
+        assert.strictEqual(asked.model, guestSeat.model);
+        assert.include(asked.prompt, "the plan changed");
+        assert.include(asked.prompt, "[open] Book van");
+        assert.include(
+          asked.prompt,
+          '["Human","Plan the move"],["Alex","Booking the van for Friday."]',
+        );
+        const followup = yield* reply.rooms.takeFollowup;
+        assert.isTrue(yield* followup.current);
+        assert.deepEqual(remarkOf(followup.command), {
+          kind: "background_task",
+          participant: { alias: "B", text: "Did the assistant check the van fits?" },
+        });
+
+        // Ticking a step off is progress, not a new plan.
+        yield* reply.item("todo", {
+          type: "todo_list",
+          steps: [{ id: "Book van", text: "Book van", status: "completed" }],
+        });
+        yield* TestClock.adjust("30 minutes");
+        assert.lengthOf(reply.calls, 1);
+        yield* TestClock.adjust("16 minutes");
+        assert.include((yield* Queue.take(reply.asked)).prompt, "without a check");
+        const late = yield* reply.rooms.takeFollowup;
+        yield* reply.sql`UPDATE orchestration_v2_projection_runs SET status='completed' WHERE run_id='run'`;
+        assert.isFalse(yield* late.current);
+        yield* reply.status("completed");
+        yield* TestClock.adjust("3 hours");
+        assert.lengthOf(reply.calls, 2);
+      }),
+  );
+});
+
+it.layer(layer)("Check-in limits", (test) => {
+  test.effect(
+    "reacts to repeated failures and new pull requests, passes silently, stops at four",
+    () =>
+      Effect.gen(function* () {
+        const reply = yield* runningReply(() => '{"action":"PASS","text":""}');
+        const fail = (id: string, exitCode = 1) =>
+          reply.item(id, {
+            type: "command_execution",
+            status: "completed",
+            input: "pnpm  test",
+            exitCode,
+          });
+        // The same item reported twice, or a success in between, is not three failures.
+        yield* fail("1");
+        yield* fail("1");
+        yield* fail("2");
+        yield* fail("3", 0);
+        yield* fail("4");
+        yield* TestClock.adjust("21 minutes");
+        assert.lengthOf(reply.calls, 0);
+        yield* fail("5");
+        yield* fail("6");
+        yield* TestClock.adjust("1 minute");
+        assert.include((yield* Queue.take(reply.asked)).prompt, "failed three times");
+        const link = (url: string, linkedAt: string) => ({ url, linkedAt });
+        yield* reply.send("thread.metadata-updated", {
+          pullRequests: [link("https://example.com/1", "1969-12-31T00:00:00.000Z")],
+        });
+        yield* TestClock.adjust("25 minutes");
+        assert.lengthOf(reply.calls, 1);
+        yield* reply.send("thread.metadata-updated", {
+          pullRequests: [link("https://example.com/2", "1970-01-01T00:30:00.000Z")],
+        });
+        yield* TestClock.adjust("1 minute");
+        assert.include((yield* Queue.take(reply.asked)).prompt, "pull request");
+        // New input can restart the turn. It is still the same reply.
+        yield* reply.status("starting");
+        yield* reply.status("running");
+        yield* TestClock.adjust("5 hours");
+        assert.lengthOf(reply.calls, 4);
+        const waiting = yield* reply.rooms.takeFollowup.pipe(
+          Effect.timeoutOption("1 second"),
+          Effect.forkScoped,
+        );
+        yield* TestClock.adjust("1 second");
+        assert.isTrue(Option.isNone(yield* Fiber.join(waiting)));
+      }),
+  );
+});
+
+for (const [name, change] of [
+  ["the group has ended", "UPDATE conversation_rooms SET state=json_set(state,'$.phase','ended')"],
+  [
+    "the request came from a schedule",
+    "UPDATE orchestration_v2_projection_messages SET payload_json=json_set(payload_json,'$.scheduledTaskId','task') WHERE message_id='question'",
+  ],
+  [
+    "the guest was invited during the reply",
+    "UPDATE conversation_rooms SET state=json_set(state,'$.waiting.B',1)",
+  ],
+  ["the thread model is local", ""],
+] as const) {
+  it.layer(layer)("No check-in when " + name, (test) => {
+    test.effect("shares nothing", () =>
+      Effect.gen(function* () {
+        const reply = yield* runningReply(
+          () => '{"action":"SPEAK","text":"Why?"}',
+          change
+            ? undefined
+            : {
+                endpoint: () => Effect.succeed("http://127.0.0.1:1"),
+                verified: (route) =>
+                  Effect.succeed(
+                    route.model === primarySeat.model ? "http://127.0.0.1:1" : undefined,
+                  ),
+                setLocal: () => Effect.succeed(true),
+                run: () => Effect.never,
+              },
+        );
+        if (change) yield* reply.sql.unsafe(change);
+        yield* TestClock.adjust("2 hours");
+        assert.lengthOf(reply.calls, 0);
+      }),
+    );
+  });
+}

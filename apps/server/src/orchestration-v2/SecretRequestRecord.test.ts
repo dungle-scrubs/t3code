@@ -28,6 +28,8 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { checkInMessage } from "../rooms/checkIns.ts";
+import { followupGuard } from "../rooms/followup.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
@@ -499,4 +501,66 @@ it.effect(
       );
       yield* orchestrator.awaitActiveSteerDelivery(interrupted.threadId);
     }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a group remark joins the running reply or is dropped, and never starts a reply", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const seeded = yield* seedRunningTurn("group-remark", true);
+    yield* projections.apply({
+      id: EventId.make("group-remark:question"),
+      type: "message.updated",
+      threadId: seeded.threadId,
+      runId: seeded.runId,
+      occurredAt: now,
+      payload: {
+        id: MessageId.make("message:group-remark"),
+        threadId: seeded.threadId,
+        runId: seeded.runId,
+        nodeId: seeded.rootNodeId,
+        role: "user",
+        text: "Plan the move",
+        attachments: [],
+        streaming: false,
+        createdBy: "user",
+        creationSource: "web",
+        createdAt: now,
+        updatedAt: now,
+      },
+    });
+    const remark = (used: number, runId = seeded.runId) =>
+      checkInMessage({ threadId: seeded.threadId, runId, used }, "B", "Did you check the date?");
+    const stale = yield* orchestrator
+      .dispatch(remark(1))
+      .pipe(Effect.provideService(followupGuard, Effect.succeed(false)), Effect.flip);
+    assert.equal(stale._tag, "OrchestratorCommandRejectedError");
+
+    yield* orchestrator.dispatch(remark(2));
+    const joined = yield* orchestrator.getThreadProjection(seeded.threadId);
+    assert.lengthOf(joined.runs, 1);
+    const notice = joined.turnItems.find((item) => item.type === "notification");
+    assert.equal(notice?.runId, seeded.runId);
+    assert.deepEqual(notice?.type === "notification" ? notice.source : undefined, {
+      kind: "background_task",
+      participant: { alias: "B", text: "Did you check the date?" },
+    });
+
+    // The provider declined the steer because the reply was ending.
+    yield* orchestrator.dispatch({
+      ...remark(2),
+      commandId: CommandId.make("group-remark:declined"),
+      steerFollowUpOfRunId: seeded.runId,
+    });
+    yield* orchestrator.dispatch({
+      type: "run.interrupt",
+      commandId: CommandId.make("group-remark:stop"),
+      threadId: seeded.threadId,
+      runId: seeded.runId,
+      reason: "user_stop",
+    });
+    const late = yield* orchestrator.dispatch(remark(3)).pipe(Effect.flip);
+    assert.equal(late._tag, "OrchestratorCommandRejectedError");
+    assert.lengthOf((yield* orchestrator.getThreadProjection(seeded.threadId)).runs, 1);
+  }).pipe(Effect.provide(layerTest)),
 );

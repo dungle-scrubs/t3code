@@ -1287,6 +1287,25 @@ describe("HTML renders in the timeline", () => {
     expect(turn(send("running")).some((entry) => entry.kind === "sent-message")).toBe(false);
   });
 
+  it("shows a group participant's remark as their message, through the turn fold", () => {
+    const entries = turn({
+      ...base("remark", 2),
+      status: "completed",
+      type: "notification",
+      source: {
+        kind: "background_task",
+        participant: { alias: "B", text: "Did anyone check the time zone?" },
+      },
+      outcome: "updated",
+      summary: "Sam: Did anyone check the time zone?",
+    });
+    expect(entries.find((entry) => entry.kind === "sent-message")).toMatchObject({
+      text: "Did anyone check the time zone?",
+      participant: "B",
+    });
+    expect(rowsFor(entries, false)).toEqual(["message", "turn-fold", "sent-message", "message"]);
+  });
+
   it("hosts a captured MCP app after its tool row, from any provider's tool", () => {
     const mcpApp = {
       attachmentId: "render-thread-app-html",

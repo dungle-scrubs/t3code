@@ -70,6 +70,17 @@ export function isLaunchCompletion(
   );
 }
 
+/** A group participant's remark on the running reply. It joins that reply or is dropped. */
+export function isGroupCheckIn(
+  message: Pick<OrchestrationV2ConversationMessage, "creationSource" | "notification">,
+) {
+  return (
+    message.creationSource === "server" &&
+    message.notification?.source.kind === "background_task" &&
+    message.notification.source.participant !== undefined
+  );
+}
+
 export function isLaunchNoticeItem(item: OrchestrationV2TurnItem) {
   return (
     item.type === "notification" &&

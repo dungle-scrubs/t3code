@@ -7,6 +7,7 @@ import {
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import type { checkInMessage } from "./checkIns.ts";
 
 export const followupGuard = Context.Reference<Effect.Effect<boolean>>("room/followupGuard", {
   defaultValue: () => Effect.succeed(true),
@@ -58,7 +59,7 @@ export function roomFollowup(
 }
 
 export interface PendingFollowup {
-  command: ReturnType<typeof roomFollowup>;
+  command: ReturnType<typeof roomFollowup> | ReturnType<typeof checkInMessage>;
   current: Effect.Effect<boolean>;
   failed: Effect.Effect<void>;
 }

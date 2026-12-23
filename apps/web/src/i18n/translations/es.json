@@ -5161,7 +5161,7 @@
   "6aed82523fc3a72f": ["Quitar ", ["model"], " de favoritos"],
   "3900e9b39e1f0d40": " (No disponible)",
   "50f0f4864a97ecf6": "Invitar",
-  "cf330b8c75376012": "Los invitados participan a partir de tu próximo mensaje. Reciben texto de cualquier dispositivo incluso con el hilo cerrado. Ven el resumen y pueden solicitar fragmentos de archivos seleccionados. Seis llamadas, hasta doce si quedan dudas, incluidas búsquedas y turnos cedidos. El agente principal puede verificar resultados, continuar el trabajo autorizado o pedirte una decisión.",
+  "d4536c305121e977": "Los invitados participan a partir de tu próximo mensaje. Reciben texto de cualquier dispositivo incluso con el hilo cerrado. Ven el resumen y pueden solicitar fragmentos de archivos seleccionados. En respuestas de más de 20 minutos, el primer invitado puede cuestionar decisiones hasta cuatro veces. Seis llamadas, hasta doce si quedan dudas, incluidas búsquedas y turnos cedidos. El agente principal puede verificar resultados, continuar el trabajo autorizado o pedirte una decisión.",
   "f87fc3cda2866230": ["¿Reanudar el grupo y añadir a ", ["model"], "?"],
   "80d9069201556e72": "Confirma las cuentas invitadas. ¿Compartir el resumen, fragmentos seleccionados y mensajes futuros de todos los dispositivos incluso con el hilo cerrado?",
   "9aa417e7b5a08d20": "Reanudar y añadir invitado",

@@ -1754,7 +1754,13 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
       /** The other pull requests one wake covers; outdated ones leave it before it starts. */
       otherPullRequests: Schema.optional(Schema.Array(MonitorPullRequestStamp)),
     }),
-    Schema.Struct({ kind: Schema.Literal("background_task") }),
+    Schema.Struct({
+      kind: Schema.Literal("background_task"),
+      /** Set when a group participant wrote the notice. Clients show it as their message. */
+      participant: Schema.optional(
+        Schema.Struct({ alias: TrimmedNonEmptyString, text: TrimmedNonEmptyString }),
+      ),
+    }),
     Schema.Struct({
       kind: Schema.Literal("system"),
       launchedThreadId: Schema.optional(ThreadId),

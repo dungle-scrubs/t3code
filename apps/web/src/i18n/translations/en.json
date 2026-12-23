@@ -4667,7 +4667,7 @@
   "6aed82523fc3a72f": ["Remove ", ["model"], " from favorites"],
   "3900e9b39e1f0d40": " (Unavailable)",
   "50f0f4864a97ecf6": "Invite",
-  "cf330b8c75376012": "Guests start with your next message. They receive text from any device, even when this thread is closed. They see the shared brief and can request passages from selected files. Six discussion calls, up to twelve for open issues, including passes and lookups. The main agent can then verify findings, continue authorized work or ask you to decide.",
+  "d4536c305121e977": "Guests start with your next message. They receive text from any device, even when this thread is closed. They see the shared brief and can request passages from selected files. During replies over 20 minutes, the first guest can question decisions, at most four times. Six discussion calls, up to twelve for open issues, including passes and lookups. The main agent can then verify findings, continue authorized work or ask you to decide.",
   "f87fc3cda2866230": ["Resume the group and add ", ["model"], "?"],
   "80d9069201556e72": "Confirm the guest accounts. Share the brief, selected file passages and future messages from all devices, even when this thread is closed?",
   "9aa417e7b5a08d20": "Resume and add guest",

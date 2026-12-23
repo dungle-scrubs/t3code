@@ -245,6 +245,18 @@ function MessageSpeaker({ route, providers, alias }: SpeakerProps) {
     </div>
   );
 }
+
+/** Names who questioned a running reply, also after they left the group. */
+export function RemarkSpeaker({ alias }: { alias: string }) {
+  const d = use(DiscussionContext);
+  const seat = d?.room?.seats.find((s) => s.alias === alias);
+  return seat && d ? (
+    <MessageSpeaker alias={alias} route={seat} providers={d.providers} />
+  ) : (
+    <div className="mb-1 text-sm leading-6 font-semibold text-foreground">{roomName(alias)}</div>
+  );
+}
+
 /** Marks which participants run on the user's own machines. T3 verifies it, not the model. */
 function LocalLabel({ route }: Pick<SpeakerProps, "route">) {
   const d = use(DiscussionContext);
@@ -676,7 +688,7 @@ function InvitePicker({
             ) : null}
             {savedGroups}
             {d.problem ? <p role="alert">{d.problem}</p> : null}
-            {gt`Guests start with your next message. They receive text from any device, even when this thread is closed. They see the shared brief and can request passages from selected files. Six discussion calls, up to twelve for open issues, including passes and lookups. The main agent can then verify findings, continue authorized work or ask you to decide.`}
+            {gt`Guests start with your next message. They receive text from any device, even when this thread is closed. They see the shared brief and can request passages from selected files. During replies over 20 minutes, the first guest can question decisions, at most four times. Six discussion calls, up to twelve for open issues, including passes and lookups. The main agent can then verify findings, continue authorized work or ask you to decide.`}
           </div>
         }
         onInstanceModelChange={(instanceId, model) => {

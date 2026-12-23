@@ -28,8 +28,10 @@ import {
   RoomError,
   type ServerSettings,
   RoomRoute,
+  type OrchestrationV2DomainEvent,
   type RoomCommand,
   type RoomSnapshot,
+  type RunId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -39,9 +41,17 @@ import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as Generators from "./textGeneration/TextGenerators.ts";
 import * as Queue from "effect/Queue";
+import {
+  checkInMessage,
+  checkInPrompt,
+  makeCheckInWatch,
+  planText,
+  type CheckInRun,
+} from "./rooms/checkIns.ts";
 import { roomFollowupKey, roomFollowup, type PendingFollowup } from "./rooms/followup.ts";
 import * as PubSub from "effect/PubSub";
 import * as Clock from "effect/Clock";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -51,7 +61,7 @@ import { ServerConfig } from "./config.ts";
 import * as Executor from "./orchestration-v2/ThreadCommandExecutor.ts";
 import { ProviderInstanceRegistry } from "./provider/ProviderInstanceRegistry.ts";
 import { ServerSettingsService } from "./serverSettings.ts";
-import { discussionPrompt, latestExchange, readContribution } from "./rooms/inline.ts";
+import { discussionPrompt, latestExchange, readContribution, replySoFar } from "./rooms/inline.ts";
 import {
   makeLocalParticipants,
   type LocalParticipants,
@@ -74,6 +84,14 @@ export class ConversationRooms extends Context.Service<
     readonly syncThreadModel: (id: ThreadId) => Effect.Effect<void>;
     readonly interruptForRun: (id: ThreadId, ordinal: number) => Effect.Effect<void>;
     readonly command: (command: RoomCommand) => Effect.Effect<void, RoomError>;
+    /**
+     * Lets the first guest question a long reply while it is still running. `steerable` says
+     * whether the reply can take a remark right now without being stopped or restarted.
+     */
+    readonly watchReplies: <E>(
+      events: Stream.Stream<OrchestrationV2DomainEvent, E>,
+      steerable: (id: ThreadId, run: RunId) => Effect.Effect<boolean>,
+    ) => Effect.Effect<void, E>;
   }
 >()("t3/ConversationRooms") {}
 function addressedSeats<T extends { alias: string }>(text: string, seats: readonly T[]) {
@@ -1697,7 +1715,107 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
     }),
     Effect.forkScoped,
   );
+  const checkInWatch = makeCheckInWatch();
+  const checkIns = yield* FiberMap.make<ThreadId>();
+  const checkIn = Effect.fn("Rooms.checkIn")(function* (
+    run: CheckInRun,
+    steerable: (id: ThreadId, run: RunId) => Effect.Effect<boolean>,
+  ) {
+    const { threadId: id, runId } = run;
+    if (!(yield* enabled)) return;
+    const room = yield* read(id);
+    const [lead, guest] = room?.seats ?? [];
+    if (!room || room.phase === "ended" || !lead || !guest) return;
+    // Its notes along the way can hold private details its checked answers would not.
+    if ((yield* localSeats([lead], "verified")).length) return;
+    const reply = yield* replySoFar(sql, id, runId);
+    const plan = planText(run);
+    if (!reply || (!plan && !reply.messages.some((message) => !message.user))) return;
+    // A guest invited during this reply starts with the user's next message.
+    if (reply.ordinal <= Math.max(room.inline.ordinal, room.waiting?.[guest.alias] ?? -1)) return;
+    if (!(yield* steerable(id, runId))) return;
+    const allowed = yield* access(id, room, true);
+    const reason = checkInWatch.take(run, yield* Clock.currentTimeMillis);
+    const labels = maskSet(room, allowed.labels);
+    let remaining = 8000;
+    const transcript: [string, string][] = [];
+    const [opening, ...later] = reply.messages;
+    for (const message of [...(opening?.user ? [opening] : []), ...later.toReversed()]) {
+      if (remaining < 100) break;
+      const text = cleanContext(message.text, labels).slice(0, Math.min(3000, remaining));
+      remaining -= text.length;
+      transcript.push([message.user ? "Human" : roomName(lead.alias), text]);
+    }
+    const ordered = opening?.user
+      ? [...transcript.slice(0, 1), ...transcript.slice(1).toReversed()]
+      : transcript.toReversed();
+    const result = yield* (
+      allowed.simulated
+        ? Effect.succeed({
+            text: '{"action":"SPEAK","text":"What happens to existing bookings?"}',
+          })
+        : invoke({
+            ...roomRoute(guest),
+            prompt: checkInPrompt({
+              room: guestCopy(room, labels),
+              speaker: guest.alias,
+              reason,
+              plan: cleanContext(plan, labels).slice(0, 3000),
+              transcript: ordered,
+            }),
+            ...(room.consent ? { consent: room.consent } : {}),
+          })
+    ).pipe(Effect.timeout("60 seconds"));
+    const remark = readContribution(result.text, room, allowed.labels);
+    if (remark?.action !== "SPEAK") return;
+    const current = Effect.gen(function* () {
+      const now = yield* read(id);
+      return (
+        (yield* enabled) &&
+        !!now &&
+        now.phase !== "ended" &&
+        !!now.seats[0] &&
+        sameRoomRoute(now.seats[0], lead) &&
+        now.seats.slice(1).some((s) => s.alias === guest.alias && sameRoomRoute(s, guest)) &&
+        (yield* replySoFar(sql, id, runId)) !== null
+      );
+    }).pipe(Effect.orElseSucceed(() => false));
+    yield* Queue.offer(followups, {
+      command: checkInMessage(run, guest.alias, remark.text),
+      current,
+      // A reply that ended first is discussed as a whole, so a late remark is dropped.
+      failed: Effect.void,
+    });
+  });
+  const watchReplies = Effect.fn("Rooms.watchReplies")(function* <E>(
+    events: Stream.Stream<OrchestrationV2DomainEvent, E>,
+    steerable: (id: ThreadId, run: RunId) => Effect.Effect<boolean>,
+  ) {
+    const sweep = Effect.gen(function* () {
+      for (const run of checkInWatch.due(yield* Clock.currentTimeMillis))
+        yield* FiberMap.run(
+          checkIns,
+          run.threadId,
+          checkIn(run, steerable).pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.void
+                : Effect.logDebug("A group check-in did not run", { threadId: run.threadId }),
+            ),
+          ),
+          { onlyIfMissing: true },
+        );
+    });
+    yield* sweep.pipe(Effect.repeat(Schedule.spaced("1 minute")), Effect.forkScoped);
+    yield* Stream.runForEach(events, (event) =>
+      Effect.gen(function* () {
+        if (checkInWatch.observe(event, yield* Clock.currentTimeMillis))
+          yield* FiberMap.remove(checkIns, event.threadId);
+      }),
+    );
+  }, Effect.scoped);
   return ConversationRooms.of({
+    watchReplies,
     takeFollowup: Queue.take(followups),
     command,
     subscribe,
