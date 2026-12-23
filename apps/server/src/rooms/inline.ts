@@ -51,7 +51,8 @@ export const latestExchange = Effect.fn("Rooms.latestExchange")(function* (
   id: ThreadId,
   followup?: { ordinal: number; key: string },
 ) {
-  const [row] = yield* sql<{
+  const rows = yield* sql<{
+    closing: number;
     anchor: string;
     run: string;
     ordinal: number;
@@ -61,7 +62,10 @@ export const latestExchange = Effect.fn("Rooms.latestExchange")(function* (
     instanceId: string;
     model: string;
     wake: number;
-  }>`SELECT a.message_id AS anchor, r.run_id AS run, r.ordinal, json_extract(q.payload_json,'$.context') AS context,
+  }>`SELECT json_extract(t.payload_json,'$.phase') IS 'final_answer'
+          AND t.ordinal > coalesce((SELECT max(u.ordinal) FROM orchestration_v2_projection_turn_items u
+            WHERE u.thread_id=r.thread_id AND u.run_id=r.run_id AND u.type='user_message'), -1) AS closing,
+        a.message_id AS anchor, r.run_id AS run, r.ordinal, json_extract(q.payload_json,'$.context') AS context,
         json_extract(q.payload_json,'$.text') AS question, json_extract(a.payload_json,'$.text') AS answer,
         r.provider_instance_id AS instanceId, json_extract(r.payload_json,'$.modelSelection.model') AS model,
         CASE WHEN json_extract(q.payload_json,'$.createdBy')='agent'
@@ -99,10 +103,11 @@ export const latestExchange = Effect.fn("Rooms.latestExchange")(function* (
         AND json_array_length(q.payload_json,'$.attachments')=0
         AND json_array_length(a.payload_json,'$.attachments')=0
         AND json_type(t.payload_json,'$.delivery') IS NULL AND t.status='completed' AND t.parent_item_id IS NULL
-      ORDER BY t.ordinal DESC LIMIT 1`.pipe(
+      ORDER BY t.ordinal DESC`.pipe(
     Effect.tapError(() => Effect.logWarning("Could not read the latest exchange")),
     Effect.mapError(() => new RoomError({ message: "Could not read the latest reply." })),
   );
+  const [row, ...before] = rows;
   // A wake the provider sent itself carries no question. The room keeps the answer it produced.
   const wake = !!followup || row?.wake === 1;
   const question = wake ? null : readableQuotes(row?.question ?? "");
@@ -119,6 +124,21 @@ export const latestExchange = Effect.fn("Rooms.latestExchange")(function* (
     return yield* new RoomError({
       message: "Choose a completed, text-only exchange under 12,000 characters.",
     });
+  // A Stop hook can make the model add a short note after its full answer. Share both, but not an
+  // answer the user has since redirected.
+  const withheld = "[An earlier part of this answer could not be shared here.]";
+  const answers = [answer];
+  let remaining = 12000 - (question?.length ?? 0) - answer.length;
+  for (const { closing, answer: earlier } of before) {
+    if (!closing || !earlier.trim()) continue;
+    // Keep room for the notice an even earlier answer may need.
+    if (earlier.length + withheld.length + 4 > remaining || !threadReferencesOnly(earlier)) {
+      if (withheld.length + 2 <= remaining) answers.unshift(withheld);
+      break;
+    }
+    remaining -= earlier.length + 2;
+    answers.unshift(earlier);
+  }
   // Only the guest copy changes. The room masks the rest before dispatch.
   return {
     anchor: row.anchor,
@@ -127,7 +147,7 @@ export const latestExchange = Effect.fn("Rooms.latestExchange")(function* (
     model: row.model,
     instanceId: row.instanceId,
     question: question === null ? null : guestText(question),
-    answer: guestText(answer),
+    answer: guestText(answers.join("\n\n")),
   };
 });
 

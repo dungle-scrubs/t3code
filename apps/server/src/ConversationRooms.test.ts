@@ -1269,6 +1269,95 @@ it.layer(layer)("Anonymous guest input: threads", (test) => {
     }),
   );
 });
+it.layer(layer)("Answer continued by a Stop hook", (test) => {
+  test.effect("shares the full answer with its closing note, not the progress notes", () =>
+    Effect.gen(function* () {
+      yield* seed;
+      yield* beforeInvite;
+      const calls: RoomProviderInput[] = [];
+      const rooms = yield* fixture((input) => {
+        calls.push(input);
+        return Effect.succeed('{"action":"HUMAN","text":"Which first?"}');
+      }, "ok");
+      yield* rooms.command({
+        threadId,
+        version: 0,
+        consent: "ok",
+        action: { type: "joinThread", primary: primarySeat, guest: guestSeat, anchor: "old-a" },
+      });
+      const sql = yield* SqlClient.SqlClient;
+      const before = Effect.fn("before")(function* (
+        run: string,
+        ordinal: number,
+        text: string,
+        phase?: "final_answer",
+      ) {
+        const id = `${run}-${ordinal}`;
+        yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json)
+          VALUES (${id},'room',${run},'assistant',0,'2026','2026',${JSON.stringify({ text, attachments: [] })})`;
+        yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+          VALUES (${`${id}-item`},'room',${run},${ordinal},'assistant_message','completed','2026',${JSON.stringify({ messageId: id, ...(phase ? { phase } : {}) })})`;
+      });
+      yield* seedExchange({ question: "Review it", answer: "The findings above stand." });
+      yield* before("run", -1, "Opening the page now.");
+      yield* before("run", 0, "Finding 4: a failed refresh hides rows.", "final_answer");
+      yield* settled("run");
+      const shared = yield* waitForRoom(rooms, (room) => room?.inline.anchor === "answer");
+      assert.strictEqual(
+        shared.messages[1]?.text,
+        "Finding 4: a failed refresh hides rows.\n\nThe findings above stand.",
+      );
+      yield* waitFor(rooms, "human");
+      assert.include(calls[0]?.prompt, "Finding 4: a failed refresh hides rows.");
+      assert.notInclude(calls[0]?.prompt, "Opening the page now.");
+
+      yield* seedExchange({
+        run: "long",
+        ordinal: 2,
+        questionId: "q2",
+        answerId: "a2",
+        question: "Again",
+        answer: "All of it stands.",
+      });
+      yield* before("long", 1, "X".repeat(12000), "final_answer");
+      yield* settled("long");
+      const long = yield* waitForRoom(rooms, (room) => room?.inline.anchor === "a2");
+      assert.strictEqual(
+        long.messages[1]?.text,
+        "[An earlier part of this answer could not be shared here.]\n\nAll of it stands.",
+      );
+
+      const full = "Y".repeat(11990);
+      yield* seedExchange({
+        run: "full",
+        ordinal: 3,
+        questionId: "q3",
+        answerId: "a3",
+        question: "Again",
+        answer: full,
+      });
+      yield* before("full", 2, "X".repeat(200), "final_answer");
+      yield* settled("full");
+      const whole = yield* waitForRoom(rooms, (room) => room?.inline.anchor === "a3");
+      assert.strictEqual(whole.messages[1]?.text, full);
+
+      yield* seedExchange({
+        run: "steered",
+        ordinal: 4,
+        questionId: "q4",
+        answerId: "a4",
+        question: "Review it",
+        answer: "The tests pass.",
+      });
+      yield* before("steered", 1, "The auth check is missing.", "final_answer");
+      yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+        VALUES ('steer','room','steered',2,'user_message','completed','2026','{"messageId":"steer"}')`;
+      yield* settled("steered");
+      const steered = yield* waitForRoom(rooms, (room) => room?.inline.anchor === "a4");
+      assert.strictEqual(steered.messages[1]?.text, "The tests pass.");
+    }),
+  );
+});
 it.layer(layer)("Anonymous guest input: mixed context", (test) => {
   test.effect("blocks mixed context and oversized exchanges when sharing", () =>
     Effect.gen(function* () {
