@@ -910,9 +910,11 @@ export function useCitationRequest(id: string, request: AssistantCitationTarget 
 
 export function DiscussionReplies({
   id,
+  cwd,
   citationSource,
 }: {
   id: string;
+  cwd?: string | undefined;
   /** Lets the user quote a reply and jump back to it. */
   citationSource?: Omit<ComponentProps<typeof AssistantCitationSource>, "children" | "messageId">;
 }) {
@@ -957,10 +959,15 @@ export function DiscussionReplies({
                   alias: reply.alias ?? "B",
                 })}
               >
-                <ChatMarkdown text={reply.text} cwd={undefined} lineBreaks />
+                <ChatMarkdown
+                  text={reply.text}
+                  cwd={cwd}
+                  {...(citationSource?.threadRef ? { threadRef: citationSource.threadRef } : {})}
+                  lineBreaks
+                />
               </AssistantCitationSource>
             ) : (
-              <ChatMarkdown text={reply.text} cwd={undefined} lineBreaks />
+              <ChatMarkdown text={reply.text} cwd={cwd} lineBreaks />
             )}
           </div>
           {reply.output ? (

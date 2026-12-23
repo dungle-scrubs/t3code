@@ -1,3 +1,4 @@
+import { citedMessage } from "@t3tools/shared/assistantCitations";
 import { ASSISTANT_CITATION_MAX_COMMENT_LENGTH, type AssistantCitation } from "@t3tools/contracts";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useState } from "react";
@@ -112,7 +113,10 @@ export function AssistantCitationSheet(props: {
             onPress={() => {
               if (commentTooLong) return;
               close();
-              requestThreadMessageJump(scopedThreadKey(citation), citation.messageId);
+              requestThreadMessageJump(
+                scopedThreadKey(citation),
+                citedMessage(citation.messageId).messageId,
+              );
               openLinkedThread(citation);
             }}
           />

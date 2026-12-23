@@ -142,6 +142,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
       </div>
       <DiscussionReplies
         id={row.message.id}
+        cwd={ctx.markdownCwd}
         citationSource={{
           ...(ctx.threadRef ? { threadRef: ctx.threadRef } : {}),
           itemKey: row.id,
