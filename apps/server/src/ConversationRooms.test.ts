@@ -11,6 +11,7 @@ import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import { makeRooms, type RoomProviderInput } from "./ConversationRooms.ts";
+import type { LocalParticipants, PrivateTask } from "./rooms/localParticipants.ts";
 import { sanitizeGuestText } from "./rooms/coordinator.ts";
 import * as Executor from "./orchestration-v2/ThreadCommandExecutor.ts";
 import * as Sqlite from "./persistence/Sqlite.ts";
@@ -124,8 +125,10 @@ const fixture = (
   invoke: (input: RoomProviderInput) => Effect.Effect<string>,
   consent?: string | (() => string),
   access?: RoomAccess,
+  localParticipants?: LocalParticipants,
 ) =>
   makeRooms({
+    ...(localParticipants ? { localParticipants } : {}),
     ...(consent
       ? { consent: typeof consent === "string" ? Effect.succeed(consent) : Effect.sync(consent) }
       : {}),
@@ -1805,5 +1808,255 @@ it.layer(layer)("Provider background task", (test) => {
           2,
         );
       }),
+  );
+});
+
+/** The guest answers from this computer. Marking it is remembered, like the server setting. */
+const localGuest = (run: LocalParticipants["run"]) => {
+  let marked = false;
+  let address: string | undefined = "http://127.0.0.1:1/v1";
+  const isGuest = (route: { model: string }) => route.model === guestSeat.model;
+  return {
+    move: () => {
+      address = undefined;
+    },
+    service: {
+      endpoint: (route) => Effect.sync(() => (isGuest(route) ? address : undefined)),
+      verified: (route) => Effect.sync(() => (isGuest(route) && marked ? address : undefined)),
+      setLocal: (route, local) =>
+        Effect.sync(() => {
+          if (!isGuest(route)) return false;
+          marked = local;
+          return true;
+        }),
+      run,
+    } satisfies LocalParticipants,
+  };
+};
+const hosted = { instanceId: "third", model: "other" };
+const runTask = '{"action":"RUN","text":"Run the rehearsal on the statements"}';
+const markLocal = Effect.fn("markLocal")(function* (
+  rooms: Effect.Success<ReturnType<typeof fixture>>,
+) {
+  yield* rooms.command({
+    threadId,
+    version: 0,
+    consent: "ok",
+    action: {
+      type: "joinThread",
+      primary: primarySeat,
+      guest: guestSeat,
+      additionalGuests: [hosted],
+      anchor: "old-a",
+    },
+  });
+  const joined = yield* waitFor(rooms, "human");
+  yield* rooms.command({
+    threadId,
+    version: joined.version,
+    consent: "ok",
+    action: { type: "setLocal", participant: guestSeat, local: true },
+  });
+  return yield* waitForRoom(rooms, (r) => r?.local?.[0] === "B");
+});
+
+it.layer(layer)("Local participants", (test) => {
+  test.effect("runs private work outside the discussion and hands back the checked result", () =>
+    Effect.gen(function* () {
+      yield* seed;
+      yield* beforeInvite;
+      const sql = yield* SqlClient.SqlClient;
+      const calls: RoomProviderInput[] = [];
+      const tasks: PrivateTask[] = [];
+      const finish = yield* Deferred.make<void>();
+      const local = localGuest((task) =>
+        Effect.suspend(() => {
+          tasks.push(task);
+          return Deferred.await(finish).pipe(
+            Effect.as({ text: "Passed.\nrows: 3", output: "/private/output.txt" }),
+          );
+        }),
+      );
+      const rooms = yield* fixture(
+        (input) => {
+          calls.push(input);
+          return Effect.succeed(
+            input.model === guestSeat.model && !tasks.length
+              ? runTask
+              : '{"action":"PASS","text":""}',
+          );
+        },
+        "ok",
+        undefined,
+        local.service,
+      );
+      yield* markLocal(rooms);
+      yield* seedExchange({ question: "@Sam run the rehearsal", answer: "Over to @Sam." });
+      yield* settled("run");
+      const started = yield* waitForRoom(rooms, (r) => !!r?.privateRun);
+      assert.strictEqual(started.phase, "paused");
+      assert.strictEqual(started.privateRun?.alias, "B");
+      assert.include(calls[0]?.prompt ?? "", "You are local");
+      assert.strictEqual(tasks[0]?.task, "Run the rehearsal on the statements");
+
+      // Typing stops discussions. The private run carries on.
+      yield* rooms.command({
+        threadId,
+        version: started.version,
+        action: { type: "interruptDiscussion" },
+      });
+      yield* Deferred.succeed(finish, undefined);
+      const done = yield* waitForRoom(rooms, (r) => !!r && !r.privateRun);
+      const reply = done.inline.replies.at(-1);
+      assert.strictEqual(reply?.text, "Passed.\nrows: 3");
+      assert.strictEqual(reply?.output, "/private/output.txt");
+      const followup = yield* rooms.takeFollowup;
+      assert.include(followup.command.text, "Passed.");
+      assert.include(followup.command.text, "Do not open the private files");
+      assert.notInclude(followup.command.text, "/private/output.txt");
+      const notes = yield* previousDiscussion(sql, threadId, 2, primarySeat);
+      assert.include(notes, "@Sam (local)");
+      assert.notInclude(notes, "/private/output.txt");
+      assert.isTrue(yield* followup.current);
+    }),
+  );
+});
+
+it.layer(layer)("Local participants and a newer message", (test) => {
+  test.effect("holds the result until the newer exchange settles", () =>
+    Effect.gen(function* () {
+      yield* seed;
+      yield* beforeInvite;
+      const sql = yield* SqlClient.SqlClient;
+      const finish = yield* Deferred.make<void>();
+      let started = false;
+      const local = localGuest(() =>
+        Effect.suspend(() => {
+          started = true;
+          return Deferred.await(finish).pipe(Effect.as({ text: "Failed.\nrows: 2" }));
+        }),
+      );
+      const rooms = yield* fixture(
+        (input) =>
+          Effect.succeed(
+            input.model === guestSeat.model && !started ? runTask : '{"action":"PASS","text":""}',
+          ),
+        "ok",
+        undefined,
+        local.service,
+      );
+      yield* markLocal(rooms);
+      yield* seedExchange({ question: "@Sam run the rehearsal", answer: "Over to @Sam." });
+      yield* settled("run");
+      yield* waitForRoom(rooms, (r) => !!r?.privateRun);
+      yield* seedExchange({
+        run: "next",
+        ordinal: 2,
+        questionId: "q2",
+        answerId: "a2",
+        question: "@Riley anything else?",
+        answer: "One more thing.",
+      });
+      yield* sql`UPDATE orchestration_v2_projection_runs SET status='running' WHERE run_id='next'`;
+      yield* rooms.interruptForRun(threadId, 2);
+      yield* Deferred.succeed(finish, undefined);
+      yield* sql`UPDATE orchestration_v2_projection_runs SET status='completed' WHERE run_id='next'`;
+      yield* settled("next");
+      const done = yield* waitForRoom(rooms, (r) => !!r && !r.privateRun);
+      assert.strictEqual(done.inline.replies.at(-1)?.anchor, "a2");
+      assert.strictEqual(done.inline.replies.at(-1)?.text, "Failed.\nrows: 2");
+      assert.include((yield* rooms.takeFollowup).command.text, "rows: 2");
+    }),
+  );
+});
+
+it.layer(layer)("Participants that are not local", (test) => {
+  test.effect("cannot start a private run, whether hosted, unmarked or moved", () =>
+    Effect.gen(function* () {
+      yield* seed;
+      yield* beforeInvite;
+      const calls: RoomProviderInput[] = [];
+      const local = localGuest(() => Effect.die("A participant that is not local ran a task"));
+      const rooms = yield* fixture(
+        (input) => {
+          calls.push(input);
+          return Effect.succeed(runTask);
+        },
+        "ok",
+        undefined,
+        local.service,
+      );
+      const room = yield* markLocal(rooms);
+      const refused = yield* Effect.flip(
+        rooms.command({
+          threadId,
+          version: room.version,
+          consent: "ok",
+          action: { type: "setLocal", participant: hosted, local: true },
+        }),
+      );
+      assert.include(refused.message, "does not answer from this computer");
+      yield* seedExchange({ question: "@Riley run the rehearsal", answer: "Over to @Riley." });
+      yield* settled("run");
+      const hostedTurn = yield* waitForRoom(
+        rooms,
+        (r) => r?.inline.anchor === "answer" && r.phase !== "answer",
+      );
+      assert.isUndefined(hostedTurn.privateRun);
+      assert.notInclude(calls[0]?.prompt ?? "", "You are local");
+      assert.include(calls[0]?.prompt ?? "", "@Sam (local)");
+
+      // The marked model now answers from somewhere else.
+      local.move();
+      yield* seedExchange({
+        run: "later",
+        ordinal: 2,
+        questionId: "q2",
+        answerId: "a2",
+        question: "@Sam run the rehearsal",
+        answer: "Over to @Sam.",
+      });
+      yield* settled("later");
+      const moved = yield* waitForRoom(
+        rooms,
+        (r) => r?.inline.anchor === "a2" && r.phase !== "answer",
+      );
+      assert.isUndefined(moved.privateRun);
+      assert.isUndefined(moved.local);
+      assert.notInclude(calls.at(-1)?.prompt ?? "", "You are local");
+    }),
+  );
+});
+
+it.layer(layer)("Stopping private work", (test) => {
+  test.effect("ends the run on request, on unmarking and after a restart", () =>
+    Effect.gen(function* () {
+      yield* seed;
+      yield* beforeInvite;
+      const stopped = yield* Deferred.make<void>();
+      const local = localGuest(() =>
+        Effect.never.pipe(Effect.onInterrupt(() => Deferred.succeed(stopped, undefined))),
+      );
+      const rooms = yield* fixture(() => Effect.succeed(runTask), "ok", undefined, local.service);
+      yield* markLocal(rooms);
+      yield* seedExchange({ question: "@Sam run the rehearsal", answer: "Over to @Sam." });
+      yield* settled("run");
+      const running = yield* waitForRoom(rooms, (r) => !!r?.privateRun);
+      yield* rooms.command({
+        threadId,
+        version: running.version,
+        consent: "ok",
+        action: { type: "setLocal", participant: guestSeat, local: false },
+      });
+      yield* Deferred.await(stopped);
+      const unmarked = yield* waitForRoom(rooms, (r) => !!r && !r.privateRun);
+      assert.isUndefined(unmarked.local);
+
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE conversation_rooms SET state=json_set(state,'$.privateRun',json('{"id":"x","alias":"B"}')) WHERE thread_id=${threadId}`;
+      const restarted = yield* fixture(() => Effect.die("No replay"), "ok");
+      const recovered = yield* waitForRoom(restarted, (r) => !!r && !r.privateRun);
+      assert.include(recovered.reason, "private run was interrupted");
+    }),
   );
 });

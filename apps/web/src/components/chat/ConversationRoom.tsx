@@ -83,6 +83,7 @@ export function ConversationRoom(
               primary: { instanceId: props.lead.instanceId, model: props.lead.model },
               providers: props.providers,
               accounts: data.accounts,
+              localCandidates: data.localCandidates ?? [],
               replay: data.replay,
               busy: props.busy,
               editing: props.editing,

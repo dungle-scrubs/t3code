@@ -18,7 +18,7 @@ const modelPattern = new RegExp(
 // "cursor" on its own is a mouse pointer, so only the spelled-out product names count.
 const cursorPattern = /\b(?:Cursor|CURSOR)\b(?![ -](?:[Aa]gent|AGENT)\b)/g;
 
-const secretPatterns: readonly (readonly [RegExp, string])[] = [
+export const secretPatterns: readonly (readonly [RegExp, string])[] = [
   [
     /\b(?:api[\s_-]?key|secret[\s_-]?key|access[\s_-]?token|auth[\s_-]?token|password|token)["']?\s*(?:[:=]|\bis\b)\s*(?:"[^"]*"|'[^']*'|[^\s&]+)/gi,
     "credential is [redacted]",

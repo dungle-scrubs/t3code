@@ -693,3 +693,60 @@ it("chooses a guest's thinking level before inviting and keeps it through renewa
     anchor: "answer",
   });
 });
+
+it("shows which guest is local, lets the user change that and keeps a private run visible", async () => {
+  const primary = { instanceId: "claude", model: "lead" };
+  const guest = { instanceId: "pi", model: "omlx/local" };
+  const act = vi.fn(async () => true);
+  const base = inlineRoom(primary, guest, "anchor");
+  const ui = (room: Room, open: boolean) => (
+    <ThreadDiscussion
+      value={{
+        updateFavorites: vi.fn(),
+        room,
+        localCandidates: ["B"],
+        editing: false,
+        busy: false,
+        primary,
+        anchor: "anchor",
+        act,
+        providers: [],
+        accounts: [],
+        replay: false,
+        open,
+        setOpen: vi.fn(),
+        problem: "",
+      }}
+    >
+      <DiscussionPicker environmentId={null} entries={[]} settings={DEFAULT_UNIFIED_SETTINGS} />
+      <DiscussionReplies id="anchor" />
+    </ThreadDiscussion>
+  );
+  await using screen = await render(ui(base, true));
+  await page.getByRole("button", { name: "Allow private work" }).click();
+  expect(act).toHaveBeenLastCalledWith({ type: "setLocal", participant: guest, local: true });
+
+  await screen.rerender(ui({ ...base, local: ["B"], privateRun: { id: "1", alias: "B" } }, true));
+  await page.getByRole("button", { name: "Remove local access" }).click();
+  expect(act).toHaveBeenLastCalledWith({ type: "setLocal", participant: guest, local: false });
+
+  await screen.rerender(ui({ ...base, local: ["B"], privateRun: { id: "1", alias: "B" } }, false));
+  await expect.element(page.getByText(/Sam is working on private files/)).toBeVisible();
+  await expect.element(page.getByText("Local", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Stop" }).click();
+  expect(act).toHaveBeenLastCalledWith({ type: "stopPrivateRun" });
+
+  const [reply] = base.inline.replies;
+  await screen.rerender(
+    ui(
+      {
+        ...base,
+        local: ["B"],
+        inline: { ...base.inline, replies: [{ ...reply!, output: "/runs/ab/output.txt" }] },
+      },
+      false,
+    ),
+  );
+  await expect.element(page.getByText("/runs/ab/output.txt")).toBeVisible();
+  await expect.element(page.getByText(/working on private files/)).not.toBeInTheDocument();
+});

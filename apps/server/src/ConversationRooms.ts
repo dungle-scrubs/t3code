@@ -50,6 +50,11 @@ import * as Executor from "./orchestration-v2/ThreadCommandExecutor.ts";
 import { ProviderInstanceRegistry } from "./provider/ProviderInstanceRegistry.ts";
 import { ServerSettingsService } from "./serverSettings.ts";
 import { discussionPrompt, latestExchange, readContribution } from "./rooms/inline.ts";
+import {
+  makeLocalParticipants,
+  type LocalParticipants,
+  type PrivateResult,
+} from "./rooms/localParticipants.ts";
 import { maskSet, running, sanitizeGuestText, stop } from "./rooms/coordinator.ts";
 const reservedAccount = "claudeAgent_claude_api";
 const encodeDiscussion = Schema.encodeEffect(
@@ -110,6 +115,7 @@ const encode = Schema.encodeEffect(Schema.fromJsonString(StoredRoom));
 const matchesInvitation = (room: StoredRoom, keys: Readonly<Record<string, string>>) =>
   room.seats.every((s) => !!keys[s.alias] && room.invitationAccounts?.[s.alias] === keys[s.alias]);
 const makeRuntime = Effect.gen(function* () {
+  const localParticipants = yield* makeLocalParticipants();
   const config = yield* ServerConfig;
   const dev = config.devUrl !== undefined;
   const generators = yield* Effect.serviceOption(Generators.TextGenerators);
@@ -407,6 +413,7 @@ const makeRuntime = Effect.gen(function* () {
         }
       : {}),
     access,
+    localParticipants,
     prepareInvite,
     invitationAccounts,
     providerChanges,
@@ -428,8 +435,10 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
   invitationAccounts,
   prepareInvite,
   classify,
+  localParticipants,
   providerChanges = Stream.empty,
 }: {
+  localParticipants?: LocalParticipants;
   prepareInvite?: (id: ThreadId, routes: readonly RoomRoute[]) => Effect.Effect<void, RoomError>;
   classify?: (signals: readonly string[]) => Effect.Effect<string | undefined>;
   providerChanges?: Stream.Stream<void>;
@@ -453,8 +462,12 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
   const executor = yield* Executor.ThreadCommandExecutor;
   const followups = yield* Queue.unbounded<PendingFollowup>();
   const workers = yield* FiberMap.make<ThreadId, void, RoomError>();
+  // Kept apart from the discussion workers: typing or sending a message must not stop a private run.
+  const privateRuns = yield* FiberMap.make<ThreadId>();
   const responding = new Map<ThreadId, number>();
   const changes = yield* PubSub.unbounded<ThreadId | null>();
+  const milestones = yield* MilestoneHub;
+  const random = yield* SecureRandom.SecureRandom;
   const settings = yield* ServerSettingsService;
   const settingsChanges = yield* settings.subscribeChanges;
   const enabled = settings.getSettings.pipe(
@@ -467,6 +480,23 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
   yield* sql`UPDATE conversation_rooms SET version=version+1,state=json_set(state,'$.version',version+1,'$.phase','paused','$.reason','Interrupted. Review before resuming.') WHERE json_extract(state,'$.phase') = 'answer'`.pipe(
     Effect.orDie,
   );
+  // A private run cannot resume. Its process ended with the server.
+  yield* sql`UPDATE conversation_rooms SET version=version+1,state=json_remove(json_set(state,'$.version',version+1,'$.reason','The private run was interrupted. Ask again to restart it.'),'$.privateRun') WHERE json_extract(state,'$.privateRun') IS NOT NULL`.pipe(
+    Effect.orDie,
+  );
+  const localSeats = Effect.fn("Rooms.localSeats")(function* (
+    seats: StoredRoom["seats"],
+    check: "endpoint" | "verified",
+  ) {
+    if (!localParticipants) return [];
+    const found = yield* Effect.filter(seats, (seat) =>
+      localParticipants[check](seat).pipe(
+        Effect.map((address) => address !== undefined),
+        Effect.orElseSucceed(() => false),
+      ),
+    );
+    return found.map((seat) => seat.alias);
+  });
   const read = Effect.fn("Rooms.read")(function* (id: ThreadId) {
     const [row] = yield* sql<{
       state: string;
@@ -537,11 +567,14 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             invitationAccounts: _accounts,
             ...room
           } = value;
+          const { local: _local, ...shown } = room;
+          const local = yield* localSeats(room.seats, "verified");
           return {
             ...base,
+            localCandidates: yield* localSeats(room.seats, "endpoint"),
             responding:
               running(value) && responding.get(id) === (value.lastHumanSend ?? value.version),
-            room,
+            room: { ...shown, ...(local.length ? { local } : {}) },
             needsConfirmation:
               room.phase !== "ended" &&
               current !== undefined &&
@@ -561,6 +594,8 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
               a.room?.version === b.room?.version &&
               a.responding === b.responding &&
               a.needsConfirmation === b.needsConfirmation &&
+              NodeUtil.isDeepStrictEqual(a.room?.local, b.room?.local) &&
+              NodeUtil.isDeepStrictEqual(a.localCandidates, b.localCandidates) &&
               NodeUtil.isDeepStrictEqual(a.accounts, b.accounts),
           ),
         );
@@ -665,6 +700,20 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
       )
       .pipe(Effect.catch(() => Effect.logWarning("Could not pause a group conversation")));
   });
+  const stopPrivateRun = Effect.fn("Rooms.stopPrivateRun")(function* (id: ThreadId) {
+    yield* FiberMap.remove(privateRuns, id);
+    yield* executor
+      .withLock(
+        id,
+        Effect.gen(function* () {
+          const room = yield* read(id);
+          if (!room?.privateRun) return;
+          const { privateRun: _ended, ...rest } = room;
+          yield* save(id, rest);
+        }),
+      )
+      .pipe(Effect.catch(() => Effect.logWarning("Could not record a stopped private run")));
+  });
   yield* settingsChanges.pipe(
     Stream.map((s) => s.groupConversationsEnabled),
     Stream.changes,
@@ -675,11 +724,114 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             discard: true,
             concurrency: "unbounded",
           });
+          yield* Effect.forEach(Array.from(privateRuns), ([id]) => stopPrivateRun(id), {
+            discard: true,
+          });
         }
         yield* PubSub.publish(changes, null);
       }),
     ),
     Effect.forkScoped,
+  );
+  const resumeLead = Effect.fn("Rooms.resumeLead")(function* (
+    id: ThreadId,
+    updated: StoredRoom,
+    reason: Parameters<typeof roomFollowup>[2],
+  ) {
+    const current = Effect.gen(function* () {
+      if (!(yield* enabled) || (yield* read(id))?.version !== updated.version) return false;
+      yield* access(id, updated);
+      return (yield* latestExchange(sql, id)).run === updated.inline.run;
+    }).pipe(Effect.orElseSucceed(() => false));
+    yield* Queue.offer(followups, {
+      command: roomFollowup(id, updated, reason),
+      current,
+      failed: executor
+        .withLock(
+          id,
+          Effect.gen(function* () {
+            if (yield* current)
+              yield* save(
+                id,
+                stop(updated, "Could not resume the main agent. Send a message to continue."),
+              );
+          }),
+        )
+        .pipe(Effect.ignore),
+    });
+  });
+  /** Posts a private run's checked result once the thread is quiet, then hands it to the thread model. */
+  const finishPrivateRun = Effect.fn("Rooms.finishPrivateRun")(
+    function* (
+      id: ThreadId,
+      privateRun: NonNullable<StoredRoom["privateRun"]>,
+      result: PrivateResult,
+    ) {
+      const sub = yield* PubSub.subscribe(changes);
+      const runs = yield* milestones.subscribe({ types: ["thread.run_settled"] });
+      const post = executor.withLock(
+        id,
+        Effect.gen(function* () {
+          const room = yield* read(id);
+          const seat = room?.seats.find((s) => s.alias === privateRun.alias);
+          const primary = room?.seats[0];
+          if (!room || room.phase === "ended" || room.privateRun?.id !== privateRun.id) return true;
+          const [busy] =
+            yield* sql`SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=${id} AND status IN ('queued','preparing','running','starting','waiting') LIMIT 1`.pipe(
+              Effect.mapError(failure),
+            );
+          // Another exchange owns the timeline. Posting now would lose the result when it settles.
+          if (busy || running(room)) return false;
+          const { privateRun: _ended, ...rest } = room;
+          if (!seat || !primary) {
+            yield* save(id, rest);
+            return true;
+          }
+          const labels = maskSet(room, room.heldLabels ?? []);
+          const text = sanitizeGuestText(result.text, labels);
+          const updated = yield* save(id, {
+            ...rest,
+            phase: "paused",
+            reason: "",
+            messages: [
+              ...room.messages,
+              { author: seat.alias, text, lead: seat.alias === primary.alias },
+            ],
+            inline: {
+              ...room.inline,
+              replies: [
+                ...room.inline.replies,
+                {
+                  id: room.version,
+                  anchor: room.inline.anchor,
+                  primary: roomRoute(primary),
+                  speaker: roomRoute(seat),
+                  alias: seat.alias,
+                  text,
+                  ...(result.output ? { output: result.output } : {}),
+                },
+              ],
+            },
+          });
+          if ((yield* latestReply(id))?.run === updated.inline.run)
+            yield* resumeLead(id, updated, "private run");
+          return true;
+        }),
+      );
+      yield* Stream.concat(
+        Stream.make(undefined),
+        Stream.merge(
+          Stream.fromSubscription(sub).pipe(Stream.filter((key) => key === null || key === id)),
+          runs.pipe(Stream.filter((event) => event.threadId === id)),
+        ),
+      ).pipe(
+        Stream.mapEffect(() => post),
+        Stream.takeUntil((done) => done),
+        Stream.runDrain,
+      );
+    },
+    Effect.scoped,
+    Effect.ignore({ log: true }),
   );
   const discuss = Effect.fn("Rooms.discuss")(function* (
     id: ThreadId,
@@ -727,12 +879,18 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
         yield* PubSub.publish(changes, id);
         const lookup =
           !!room.snapshots?.length && !searched.has(seat.alias) && turn + 1 < callLimit;
+        const local = yield* localSeats(room.seats, "verified");
+        const canRun =
+          local.includes(seat.alias) &&
+          !(yield* currentDiscussion())?.privateRun &&
+          !allowed.simulated;
         const prompt = discussionPrompt(
-          guestCopy(room, guestLabels),
+          { ...guestCopy(room, guestLabels), local },
           seat.alias,
           evidence,
           lookup,
           prior,
+          canRun,
         );
         evidence = undefined;
         const result = yield* (
@@ -757,7 +915,10 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           Effect.mapError(() => error("No reply. Check the invited model.")),
         );
         const parsed = readContribution(result.text, room, allowed.labels);
-        const reply = parsed?.action === "LOOKUP" && !lookup ? null : parsed;
+        const reply =
+          (parsed?.action === "LOOKUP" && !lookup) || (parsed?.action === "RUN" && !canRun)
+            ? null
+            : parsed;
         usage.push({
           turn,
           alias: seat.alias,
@@ -797,6 +958,8 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
         const following = order[0];
         const agreed = reply?.action === "AGREE" && room.seats.every((s) => support.has(s.alias));
         signals.push(seat.alias + ":" + (reply?.action ?? "INVALID"));
+        const privateRun =
+          reply?.action === "RUN" ? { id: yield* random.uuidV4(), alias: seat.alias } : undefined;
         const human = reply?.action === "HUMAN";
         const open = reply && ["PARTIAL", "DISAGREE", "CLARIFY", "VERIFY"].includes(reply.action);
         const boundary = turn + 1 === callLimit;
@@ -824,7 +987,8 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           (open || verdict === "progress" || verdict === "unresolved")
         )
           callLimit += 2;
-        const again = !repeated && !agreed && !human && turn + 1 < callLimit && !!following;
+        const again =
+          !repeated && !agreed && !human && !privateRun && turn + 1 < callLimit && !!following;
         const updated = yield* executor.withLock(
           id,
           Effect.gen(function* () {
@@ -866,6 +1030,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             const next = following;
             return yield* save(id, {
               ...reacted,
+              ...(privateRun ? { privateRun } : {}),
               next: next?.alias ?? "",
               reason: agreed ? "Agreed" : "",
               phase: again ? "answer" : reply.action === "HUMAN" ? "human" : "paused",
@@ -890,6 +1055,24 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           }),
         );
         if (!updated) return;
+        if (privateRun && reply && localParticipants) {
+          const shared = guestCopy(updated, guestLabels)
+            .messages.map((m) => roomName(m.author) + ": " + m.text)
+            .join("\n");
+          yield* FiberMap.run(
+            privateRuns,
+            id,
+            localParticipants
+              .run({ threadId: id, route: roomRoute(seat), task: reply.text, shared })
+              .pipe(
+                Effect.orElseSucceed((): PrivateResult => ({
+                  text: "The private run stopped before it could report a result.",
+                })),
+                Effect.flatMap((result) => finishPrivateRun(id, privateRun, result)),
+              ),
+          );
+          return;
+        }
         if (!running(updated)) {
           if (!reply || !published || allowed.simulated || latest.question === null) return;
           const reason = human
@@ -902,27 +1085,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
                   ? "limit"
                   : undefined;
           if (!reason) return;
-          const current = Effect.gen(function* () {
-            if (!(yield* enabled) || (yield* read(id))?.version !== updated.version) return false;
-            yield* access(id, updated);
-            return (yield* latestExchange(sql, id)).run === inline.run;
-          }).pipe(Effect.orElseSucceed(() => false));
-          yield* Queue.offer(followups, {
-            command: roomFollowup(id, updated, reason),
-            current,
-            failed: executor
-              .withLock(
-                id,
-                Effect.gen(function* () {
-                  if (yield* current)
-                    yield* save(
-                      id,
-                      stop(updated, "Could not resume the main agent. Send a message to continue."),
-                    );
-                }),
-              )
-              .pipe(Effect.ignore),
-          });
+          yield* resumeLead(id, updated, reason);
           return;
         }
         room = { ...updated, seats: initial.seats };
@@ -1037,6 +1200,33 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
         yield* requireEnabled();
         const current = yield* read(id);
         if (action.type === "respond" && (!current || current.phase === "ended")) return;
+        if (action.type === "stopPrivateRun") {
+          if (!current?.privateRun) return;
+          yield* FiberMap.remove(privateRuns, id);
+          const { privateRun: _stopped, ...rest } = current;
+          yield* save(id, {
+            ...rest,
+            reason: running(current) ? current.reason : "Private run stopped.",
+          });
+          return;
+        }
+        if (action.type === "setLocal") {
+          const seat = current?.seats.find((s) => sameRoomRoute(s, action.participant));
+          if (!current || current.phase === "ended" || !seat || !localParticipants)
+            return yield* error("Choose a participant in this group.");
+          const saved = yield* localParticipants.setLocal(roomRoute(seat), action.local);
+          if (!saved) return yield* error("This model does not answer from this computer.");
+          const stops = !action.local && current.privateRun?.alias === seat.alias;
+          if (stops) yield* FiberMap.remove(privateRuns, id);
+          const { privateRun, ...rest } = current;
+          yield* save(id, {
+            ...rest,
+            ...(privateRun && !stops ? { privateRun } : {}),
+            local: yield* localSeats(current.seats, "verified"),
+          });
+          yield* PubSub.publish(changes, null);
+          return;
+        }
         const version = expectedVersion ?? current?.version ?? 0;
         if (action.type === "leaveThread" || action.type === "interruptDiscussion") {
           if (!current || current.phase === "ended") return;
@@ -1053,11 +1243,15 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             if (seats.length === current.seats.length)
               return yield* error("Guest is no longer here.");
             if (seats.length > 1) {
+              const { privateRun, ...rest } = current;
+              const leaving = !seats.some((seat) => seat.alias === privateRun?.alias);
+              if (leaving) yield* FiberMap.remove(privateRuns, id);
               yield* save(
                 id,
                 stop(
                   {
-                    ...current,
+                    ...rest,
+                    ...(privateRun && !leaving ? { privateRun } : {}),
                     seats,
                     next: seats[1]?.alias ?? "",
                     inline: { ...current.inline, next: "guest" },
@@ -1071,10 +1265,12 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             }
           }
           if (action.type === "interruptDiscussion" && !running(current)) return;
+          const { privateRun: _ended, ...left } = current;
+          if (action.type === "leaveThread") yield* FiberMap.remove(privateRuns, id);
           yield* save(
             id,
             action.type === "leaveThread"
-              ? { ...stop(current, "", "ended"), snapshots: [], sources: [] }
+              ? { ...stop(left, "", "ended"), snapshots: [], sources: [] }
               : stop(current, "Discussion stopped."),
           );
           yield* FiberMap.remove(workers, id);
@@ -1232,6 +1428,8 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             ? { snapshots: existing.snapshots, sources: existing.sources ?? [] }
             : {}),
           usage: [],
+          ...(existing?.privateRun ? { privateRun: existing.privateRun } : {}),
+          local: yield* localSeats(state.seats, "verified"),
           next: order[0]?.alias ?? "",
           version,
           inline,
@@ -1374,7 +1572,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
     );
   });
   // Live milestones only. Reopening a thread or restarting the server must never spend a guest call.
-  const settled = yield* (yield* MilestoneHub).subscribe({ types: ["thread.run_settled"] });
+  const settled = yield* milestones.subscribe({ types: ["thread.run_settled"] });
   yield* settled.pipe(
     Stream.runForEach((event) => {
       if (

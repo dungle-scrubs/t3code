@@ -6,8 +6,7 @@ import { ThreadId } from "@t3tools/contracts";
 import { ConversationRooms, layer as roomsLayer } from "./ConversationRooms.ts";
 import { ServerConfig } from "./config.ts";
 import * as Sqlite from "./persistence/Sqlite.ts";
-import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
-import * as NodePath from "@effect/platform-node/NodePath";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -158,8 +157,7 @@ it.effect(
       makeGuest("off", "codex", "sol"),
     ];
     const layer = Layer.mergeAll(
-      NodeFileSystem.layer,
-      NodePath.layer,
+      NodeServices.layer,
       registryLayer(instances),
       settingsLayer(
         Object.fromEntries(
@@ -344,7 +342,7 @@ it.effect(
               Milestones.layer,
               NodeCrypto.layer,
               providerUpdates,
-              Layer.succeed(ServerConfig)({} as ServerConfig["Service"]),
+              Layer.succeed(ServerConfig)({ stateDir: "/unused" } as ServerConfig["Service"]),
             ),
           ),
         ),

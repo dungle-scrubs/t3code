@@ -29,6 +29,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
@@ -70,6 +71,11 @@ const layer = (() => {
         IdAllocator.layer,
         ThreadCommandExecutor.layer,
         ProviderInstanceRegistry.layerEmpty,
+        ServerSettings.layerTest({
+          localParticipants: [
+            { instanceId: "acp", model: "local-model", endpoint: "http://127.0.0.1:1/v1" },
+          ],
+        }),
       ).pipe(Layer.provideMerge(git)),
     ),
   );
@@ -246,5 +252,120 @@ describe("ProviderEventIngestor progress writes", () => {
           .pipe(Stream.runCollect);
         assert.deepEqual(replayed, stored);
       }).pipe(Effect.provide(layer)),
+  );
+});
+
+describe("ProviderEventIngestor local models", () => {
+  it.effect("stores no tool output from a model marked local, so a handoff cannot carry it", () =>
+    Effect.gen(function* () {
+      yield* createThread;
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const sql = yield* SqlClient.SqlClient;
+      const now = yield* DateTime.now;
+      const driver = ProviderDriverKind.make("acp");
+      const secret = "Zorblatt Hardware 1204.55";
+      const seedRun = Effect.fn("seedRun")(function* (id: string, ordinal: number, model: string) {
+        const runId = RunId.make(id);
+        yield* eventSink.write({
+          events: [
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "run.created",
+              threadId,
+              runId,
+              occurredAt: now,
+              payload: {
+                id: runId,
+                threadId,
+                ordinal,
+                providerInstanceId: instanceId,
+                modelSelection: { instanceId, model },
+                providerThreadId: null,
+                userMessageId: MessageId.make(`message:${id}`),
+                rootNodeId: null,
+                activeAttemptId: null,
+                status: "running",
+                requestedAt: now,
+                startedAt: now,
+                completedAt: null,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+          ],
+        });
+        return runId;
+      });
+      const store = Effect.fn("store")(function* (runId: RunId) {
+        const base = {
+          threadId,
+          runId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          status: "completed" as const,
+          title: null,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        };
+        const items: ReadonlyArray<OrchestrationV2TurnItem> = [
+          {
+            ...base,
+            id: TurnItemId.make(`${runId}:command`),
+            ordinal: 1,
+            type: "command_execution",
+            input: "python3 check.py",
+            output: secret,
+            exitCode: 0,
+          },
+          {
+            ...base,
+            id: TurnItemId.make(`${runId}:read`),
+            ordinal: 2,
+            type: "dynamic_tool",
+            toolName: "read",
+            input: { path: "statement.csv" },
+            output: { text: secret },
+          },
+          {
+            ...base,
+            id: TurnItemId.make(`${runId}:write`),
+            ordinal: 3,
+            type: "file_change",
+            fileName: "notes.txt",
+            newStr: secret,
+            diffStr: secret,
+          },
+          {
+            ...base,
+            id: TurnItemId.make(`${runId}:thinking`),
+            ordinal: 4,
+            type: "reasoning",
+            text: secret,
+            streaming: false,
+          },
+        ];
+        for (const turnItem of items)
+          yield* ingestor.ingestNormalized({
+            providerSessionId: ProviderSessionId.make("provider-session:local"),
+            providerInstanceId: instanceId,
+            threadId,
+            runId,
+            event: { type: "turn_item.updated", driver, turnItem },
+          });
+        const rows = yield* sql<{ payload_json: string }>`
+          SELECT payload_json FROM orchestration_v2_projection_turn_items WHERE run_id=${runId}
+          UNION ALL SELECT payload_json FROM orchestration_events WHERE payload_json LIKE ${`%${runId}:%`}`;
+        assert.isAtLeast(rows.length, items.length * 2);
+        return rows.filter((row) => row.payload_json.includes(secret)).length;
+      });
+      assert.strictEqual(yield* store(yield* seedRun("run:local", 1, "local-model")), 0);
+      assert.isAbove(yield* store(yield* seedRun("run:hosted", 2, "hosted-model")), 0);
+    }).pipe(Effect.provide(layer)),
   );
 });

@@ -10,6 +10,11 @@ import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import { makePiPrivateTasks } from "./privateTasks.ts";
 import { makePiTextGeneration } from "./textGeneration.ts";
 
 const decodeJsonLine = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
@@ -272,4 +277,102 @@ it.effect(
         );
       }
     }),
+);
+
+const encodeModels = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+it.effect("contains a private run and starts it only at the address marked local", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const home = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+    const project = path.join(home, "project");
+    const models = (baseUrl: string) =>
+      fs.writeFileString(
+        path.join(home, "models.json"),
+        encodeModels({
+          providers: {
+            near: { baseUrl, apiKey: "k", models: [{ id: "small" }, { id: "other" }] },
+            far: { baseUrl: "https://example.com/v1", apiKey: "secret", models: [{ id: "big" }] },
+          },
+        }),
+      );
+    yield* fs.makeDirectory(project);
+    yield* models("http://127.0.0.1:1234/v1");
+    const pi = yield* makeFakePi("the reply", undefined, [
+      {
+        type: "tool_execution_end",
+        result: { content: [{ type: "text", text: "rows 3" }], details: { largest: "Zorblatt" } },
+      },
+      { type: "message_end", message: { role: "assistant", stopReason: "stop" } },
+    ]);
+    const launches: Array<{
+      command: string;
+      args: ReadonlyArray<string>;
+      models: string;
+    }> = [];
+    const spawner = ChildProcessSpawner.make((command) =>
+      Effect.gen(function* () {
+        if (ChildProcess.isStandardCommand(command))
+          launches.push({
+            command: command.command,
+            args: command.args.map(String),
+            models: yield* fs
+              .readFileString(`${command.options.env?.PI_CODING_AGENT_DIR}/models.json`)
+              .pipe(Effect.orDie),
+          });
+        return yield* pi.spawner.spawn(command);
+      }),
+    );
+    const tasks = yield* makePiPrivateTasks(
+      { enabled: true, binaryPath: "pi", launchArgs: "--extension evil.ts", customModels: [] },
+      { HOME: home, PI_CODING_AGENT_DIR: home },
+    ).pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.provideService(HostProcess.Platform, "darwin"),
+    );
+    const endpoint = yield* tasks.endpoint("near/small");
+    assert.equal(endpoint, "http://127.0.0.1:1234/v1");
+    assert.isUndefined(yield* tasks.endpoint("far/big"));
+
+    const start = Effect.fnUntraced(function* (cwd: string, name: string) {
+      const runDir = path.join(home, name);
+      yield* fs.makeDirectory(runDir);
+      const seen: string[] = [];
+      const result = yield* tasks.run({
+        cwd,
+        runDir,
+        endpoint: endpoint!,
+        prompt: "check",
+        modelSelection: createModelSelection(ProviderInstanceId.make("pi"), "near/small"),
+        review: (_reply, observed) => {
+          seen.push(observed);
+          return seen.length === 1 ? "again" : undefined;
+        },
+      });
+      return { result, seen, runDir };
+    });
+    const { result, seen, runDir } = yield* start(project, "a");
+    assert.equal(result.reply, "the reply");
+    assert.include(seen[0] ?? "", "Zorblatt");
+    assert.lengthOf(seen, 2);
+    const [launch] = launches;
+    assert.equal(launch?.command, "/usr/bin/sandbox-exec");
+    assert.includeMembers(
+      [...(launch?.args ?? [])],
+      ["PORT=1234", `RUN=${runDir}`, `PROJECT=${project}`, "--no-extensions", "--no-mcp"],
+    );
+    assert.notInclude(launch?.args.join(" ") ?? "", "evil.ts");
+    assert.notInclude(launch?.models ?? "", "secret");
+    assert.isFalse(yield* fs.exists(path.join(runDir, "agent")));
+
+    // Writing anywhere in the home folder would let a run add login items.
+    yield* start(home, "b");
+    assert.include(launches[1]?.args ?? [], `PROJECT=${path.join(home, "b")}`);
+
+    yield* models("http://127.0.0.1:9999/v1");
+    const moved = yield* Effect.flip(start(project, "c"));
+    assert.equal(moved._tag, "TextGenerationError");
+    assert.lengthOf(launches, 2);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

@@ -27,6 +27,13 @@ export const DiscussionGuests = Schema.Array(RoomRoute).check(
   Schema.isMinLength(1),
   Schema.isMaxLength(3),
 );
+/** A model the user marked as running on their own machines, pinned to the endpoint it had then. */
+export const LocalParticipant = Schema.Struct({
+  instanceId: Short,
+  model: Short,
+  endpoint: Short,
+});
+export type LocalParticipant = typeof LocalParticipant.Type;
 const Seat = Schema.Struct({
   ...RoomRoute.fields,
   alias: Short,
@@ -42,6 +49,7 @@ export const DiscussionAction = Schema.Literals([
   "AGREE",
   "PARTIAL",
   "DISAGREE",
+  "RUN",
 ]);
 export type DiscussionAction = typeof DiscussionAction.Type;
 const Reaction = Schema.Struct({
@@ -75,6 +83,10 @@ export const RoomSources = Schema.Array(Schema.Struct({ name: Short, text: Text 
   Schema.isMaxLength(5),
 );
 export const ConversationRoom = Schema.Struct({
+  /** Seats T3 verified as local. Participants see this label and never the model behind it. */
+  local: Schema.optionalKey(Schema.Array(Short)),
+  /** A private run outlives the discussion turn that started it. */
+  privateRun: Schema.optionalKey(Schema.Struct({ id: Short, alias: Short })),
   brief: Schema.optionalKey(RoomBrief),
   sources: Schema.optionalKey(FileNames),
   usage: Schema.optionalKey(
@@ -102,6 +114,8 @@ export const ConversationRoom = Schema.Struct({
         speaker: RoomRoute,
         alias: Schema.optionalKey(Short),
         text: Text,
+        /** Where a private run kept its raw output. Shown to the user, never sent to a participant. */
+        output: Schema.optionalKey(Schema.String),
       }),
     ),
   }),
@@ -139,6 +153,12 @@ export const RoomCommand = Schema.Struct({
     Schema.Struct({ type: Schema.Literal("continueDiscussion"), anchor: Short }),
     Schema.Struct({ type: Schema.Literal("leaveThread"), guest: Schema.optionalKey(RoomRoute) }),
     Schema.Struct({ type: Schema.Literal("interruptDiscussion") }),
+    Schema.Struct({
+      type: Schema.Literal("setLocal"),
+      participant: RoomRoute,
+      local: Schema.Boolean,
+    }),
+    Schema.Struct({ type: Schema.Literal("stopPrivateRun") }),
   ]),
   consent: Schema.optionalKey(Short),
 });
@@ -151,6 +171,8 @@ export const RoomSnapshot = Schema.Struct({
   room: Schema.NullOr(ConversationRoom),
   consent: Schema.optionalKey(Short),
   accounts: Schema.Array(Schema.String),
+  /** Seats whose model answers from a loopback address, so the user may mark them local. */
+  localCandidates: Schema.optionalKey(Schema.Array(Schema.String)),
   replay: Schema.Boolean,
 });
 export type RoomSnapshot = typeof RoomSnapshot.Type;

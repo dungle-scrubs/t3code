@@ -1,4 +1,4 @@
-import { DiscussionGuests } from "./conversationRoom.ts";
+import { DiscussionGuests, LocalParticipant } from "./conversationRoom.ts";
 import { ReadAloudPreference } from "./readAloud.ts";
 import { EasDeviceHostConfigs, SimlockDeviceHostConfigs, SshDeviceHostConfigs } from "./device.ts";
 import {
@@ -1531,6 +1531,9 @@ export const ServerSettings = Schema.Struct({
   favoriteDiscussionGroups: Schema.Array(DiscussionGuests).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
+  localParticipants: Schema.Array(LocalParticipant).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   providerModelPreferences: Schema.NullOr(ProviderModelPreferences).pipe(
@@ -2327,6 +2330,7 @@ const ModelSelectionPatch = Schema.Struct({
 export const ServerSettingsPatch = Schema.Struct({
   groupConversationsEnabled: Schema.optionalKey(Schema.Boolean),
   favoriteDiscussionGroups: Schema.optionalKey(Schema.Array(DiscussionGuests)),
+  localParticipants: Schema.optionalKey(Schema.Array(LocalParticipant)),
   rememberCodexMcpToolApproval: Schema.optionalKey(CodexMcpToolApproval),
   revokeCodexMcpToolApprovals: Schema.optionalKey(Schema.Array(CodexMcpToolApproval)),
   setModelFavorites: Schema.optionalKey(

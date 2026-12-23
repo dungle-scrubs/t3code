@@ -66,6 +66,7 @@ type Discussion = {
   updateFavorites: (groups: UnifiedSettings["favoriteDiscussionGroups"]) => void;
   room: ConversationRoom | null;
   needsConfirmation?: boolean;
+  localCandidates?: readonly string[];
   primary: RoomRoute;
   providers: readonly ServerProvider[];
   accounts: readonly string[];
@@ -228,9 +229,38 @@ function MessageSpeaker({ route, providers, alias }: SpeakerProps) {
       <span className="ms-2 text-xs font-normal text-muted-foreground">
         {speakerName(route, providers)}
       </span>
+      <LocalLabel route={route} />
     </div>
   );
 }
+/** Marks which participants run on the user's own machines. T3 verifies it, not the model. */
+function LocalLabel({ route }: Pick<SpeakerProps, "route">) {
+  const d = use(DiscussionContext);
+  const gt = useGT();
+  const seat = d?.room?.seats.find((s) => sameRoomRoute(s, route));
+  if (!seat || !d?.room?.local?.includes(seat.alias)) return null;
+  return (
+    <span className="ms-1.5 shrink-0 rounded-sm bg-muted px-1 text-xs font-normal text-muted-foreground">
+      {gt({ context: "label for a model that runs on the user's own computer" })`Local`}
+    </span>
+  );
+}
+
+function LocalToggle({ seat }: { seat: ConversationRoom["seats"][number] }) {
+  const d = use(DiscussionContext);
+  const gt = useGT();
+  const local = !!d?.room?.local?.includes(seat.alias);
+  if (!d?.localCandidates?.includes(seat.alias)) return null;
+  return (
+    <InlineButton
+      aria-pressed={local}
+      onClick={() => void d.act({ type: "setLocal", participant: roomRoute(seat), local: !local })}
+    >
+      {local ? gt`Remove local access` : gt`Allow private work`}
+    </InlineButton>
+  );
+}
+
 type PickerProps = {
   environmentId: EnvironmentId | null;
   entries: readonly ProviderInstanceEntry[];
@@ -298,7 +328,10 @@ export function DiscussionPicker(props: PickerProps) {
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 flex-col">
                   <ParticipantName route={lead} />
-                  <Speaker route={lead} providers={d.providers} />
+                  <span className="flex min-w-0 items-center">
+                    <Speaker route={lead} providers={d.providers} />
+                    <LocalLabel route={lead} />
+                  </span>
                 </div>
                 <span className="shrink-0 text-xs text-muted-foreground">{gt`Thread model`}</span>
               </div>
@@ -306,7 +339,10 @@ export function DiscussionPicker(props: PickerProps) {
                 <div key={s.alias} className="flex items-center justify-between gap-2">
                   <div className="flex min-w-0 flex-col">
                     <ParticipantName route={s} />
-                    <Speaker route={s} providers={d.providers} />
+                    <span className="flex min-w-0 items-center">
+                      <Speaker route={s} providers={d.providers} />
+                      <LocalLabel route={s} />
+                    </span>
                   </div>
                   <div className="flex items-center gap-1 text-xs text-muted-foreground">
                     <span>{gt`Guest`}</span>
@@ -330,6 +366,22 @@ export function DiscussionPicker(props: PickerProps) {
                   </div>
                 </div>
               ))}
+              {d.room?.seats
+                .filter((s) => d.localCandidates?.includes(s.alias))
+                .map((s) => (
+                  <div
+                    key={s.alias}
+                    className="flex flex-col gap-1 border-t border-border pt-2 text-xs"
+                  >
+                    <span className="font-medium">
+                      {gt`${{ name: roomName(s.alias) }} runs on your own machine`}
+                    </span>
+                    <span className="text-pretty text-muted-foreground">
+                      {gt`Allow it to read private files and run commands without asking. As a guest, it has no internet access while it does this, and the group sees only a checked summary. A private detail it rewords can still get through. As the thread model, it keeps its normal access and its answers are shared as written.`}
+                    </span>
+                    <LocalToggle seat={s} />
+                  </div>
+                ))}
               {d.room && (
                 <RoomBriefEditor
                   key={JSON.stringify([d.room.inline.anchor, d.room.version])}
@@ -744,6 +796,7 @@ function ReactionStrip({
     VERIFY: ["🔍", gt`Requested verification`],
     HUMAN: ["🙋", gt`Asked you a question`],
     SPEAK: ["💬", gt`Replied`],
+    RUN: ["⚙️", gt`Started a private run`],
   } as const;
   return (
     <div className="mt-1.5 flex flex-wrap gap-1">
@@ -828,7 +881,19 @@ export function DiscussionReplies({ id }: { id: string }) {
   const replies = room.inline.replies.filter((r) => r.anchor === id);
   const unansweredGuest = d.anchor === id && !active && !d.busy ? activeGuest(room) : undefined;
   const reactions = room.inline.reactions?.filter((r) => r.anchor === id) ?? [];
-  if (!confirm && !active && !replies.length && !unansweredGuest && !reactions.length) return null;
+  const privateRunner =
+    d.anchor === id && room.phase !== "ended"
+      ? room.seats.find((s) => s.alias === room.privateRun?.alias)
+      : undefined;
+  if (
+    !confirm &&
+    !privateRunner &&
+    !active &&
+    !replies.length &&
+    !unansweredGuest &&
+    !reactions.length
+  )
+    return null;
   const running = room.phase === "answer";
   const next =
     room.seats.find((s) => s.alias === room.next) ??
@@ -841,6 +906,12 @@ export function DiscussionReplies({ id }: { id: string }) {
           <p data-thread-find-text="true" className="whitespace-pre-wrap wrap-anywhere">
             {reply.text}
           </p>
+          {reply.output ? (
+            <p className="mt-1 text-xs text-muted-foreground">
+              {gt`Full output, kept for 7 days on the machine that runs this thread:`}{" "}
+              <code className="select-all break-all">{reply.output}</code>
+            </p>
+          ) : null}
           <DiscussionReactions id={id} reply={reply} />
         </div>
       ))}
@@ -877,6 +948,22 @@ export function DiscussionReplies({ id }: { id: string }) {
             <span>{d.problem || gt`No reply on this exchange.`}</span>
           </div>
         )
+      )}
+      {privateRunner && (
+        <div className="mt-3 flex min-h-9 items-center justify-between gap-2 text-xs text-muted-foreground">
+          <span className="inline-flex min-w-0 items-center gap-1.5">
+            <SpeakerIcon route={privateRunner} providers={d.providers} />
+            {gt`${{ name: roomName(privateRunner.alias) }} is working on private files. You can keep chatting.`}
+          </span>
+          <Button
+            variant="ghost"
+            size="compact"
+            onClick={() => void d.act({ type: "stopPrivateRun" })}
+          >
+            <SquareIcon />
+            {gt`Stop`}
+          </Button>
+        </div>
       )}
       {active && (
         <div className="mt-3 flex min-h-9 items-center justify-between gap-2 text-xs text-muted-foreground">

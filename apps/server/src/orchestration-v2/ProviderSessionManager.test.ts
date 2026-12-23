@@ -828,6 +828,7 @@ function layerTest(input: {
         IdAllocator.layer,
         layerTestStores,
         ThreadCommandExecutor.layer,
+        ServerSettings.layerTest(),
       ).pipe(Layer.provideMerge(layerRealGit)),
     ),
   );
