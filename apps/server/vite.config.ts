@@ -22,6 +22,7 @@ import {
 export { shouldBundleCliDependency };
 
 const sourceDir = NodePath.join(import.meta.dirname, "src");
+const serverEntryPath = NodePath.join(sourceDir, "server.ts");
 const serverAssets = Object.fromEntries(
   NodeFS.globSync("**/*.raw.{html,js,mjs,cjs}", { cwd: sourceDir })
     .sort()
@@ -152,6 +153,14 @@ export default mergeConfig(
         // One non-ASCII character makes V8 store a chunk's whole source as UTF-16.
         charset: "ascii",
         keepNames: true,
+        // Packaging finds the server entry as the only `server-*.mjs`; a shared chunk ending in
+        // contracts' server.ts would otherwise take the same name.
+        chunkFileNames: (chunk) =>
+          chunk.name === "server" &&
+          (chunk.facadeModuleId === null ||
+            NodePath.resolve(chunk.facadeModuleId) !== serverEntryPath)
+            ? "shared-[name]-[hash].mjs"
+            : "[name]-[hash].mjs",
         // The SEA main can only resolve built-ins; bin.ts serves the CLI's chunks from SEA assets.
         ...(packBootstrap ? { codeSplitting: false } : {}),
       },
