@@ -73,7 +73,12 @@ export function MarkdownTable({ children, ...props }: ComponentProps<"table">) {
   return (
     <div ref={containerRef} className="chat-markdown-table-container">
       <div className="chat-markdown-table-frame">
-        <ScrollArea radius="none" chainVerticalScroll scrollFade className="w-full max-w-full">
+        <ScrollArea
+          radius="none"
+          chainVerticalScroll
+          scrollFade="horizontal"
+          className="w-full max-w-full"
+        >
           <table {...props}>{children}</table>
         </ScrollArea>
         {/* Stays within the row's px-1: the timeline row clips sideways overflow. */}
