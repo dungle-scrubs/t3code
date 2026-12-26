@@ -52,6 +52,8 @@ interface TurnMessage {
   readonly id: string;
   readonly user: boolean;
   readonly text: string;
+  /** Sent with `send_to_user`: a local model may have quoted private files in it. */
+  readonly sent?: true;
 }
 interface Turn {
   readonly ordinal: number;
@@ -67,6 +69,10 @@ interface MessageRow {
   readonly note: number;
   readonly aside: number;
   readonly allowed: number;
+  /** Text the thread model showed the user with `send_to_user`, part of its answer. */
+  readonly sent: number;
+  /** A message of the user's that carries a file participants cannot see. */
+  readonly filed: number;
 }
 
 /**
@@ -115,6 +121,9 @@ const readableText = (row: MessageRow) => {
     : null;
 };
 
+const WITHHELD_FOR_FILE =
+  "[An exchange here is left out: it involved a file the group cannot see.]";
+
 /**
  * What participants may read of finished turns, in order: the user's words and the answers, without
  * progress notes. A turn whose request they may not read is left out whole.
@@ -133,11 +142,15 @@ const readTurns = Effect.fn("Rooms.readTurns")(function* (
       readonly id: string;
       readonly final: number;
     }
-  >`SELECT r.ordinal, r.provider_instance_id AS instanceId, json_extract(r.payload_json,'$.modelSelection.model') AS model,
-        m.message_id AS id, m.role, json_extract(m.payload_json,'$.text') AS text, json_extract(m.payload_json,'$.context') AS context,
+  >`SELECT r.ordinal AS ordinal, r.provider_instance_id AS instanceId, json_extract(r.payload_json,'$.modelSelection.model') AS model,
+        m.message_id AS id, m.role AS role, json_extract(m.payload_json,'$.text') AS text, json_extract(m.payload_json,'$.context') AS context,
         m.message_id=json_extract(r.payload_json,'$.userMessageId') AS request,
         json_extract(t.payload_json,'$.phase') IS 'final_answer' AS final,
-        ${messageRules(sql)}
+        ${messageRules(sql)}, 0 AS sent,
+        (m.role='user' AND json_array_length(m.payload_json,'$.attachments')>0
+          AND json_extract(m.payload_json,'$.createdBy') IS 'user'
+          AND json_extract(m.payload_json,'$.creationSource') IN ('web','mobile')) AS filed,
+        coalesce(t.ordinal,-1) AS position
       FROM orchestration_v2_projection_runs r
       JOIN orchestration_v2_projection_messages m ON m.thread_id=r.thread_id AND m.run_id=r.run_id
       LEFT JOIN orchestration_v2_projection_turn_items t ON t.thread_id=r.thread_id AND t.run_id=r.run_id
@@ -146,7 +159,19 @@ const readTurns = Effect.fn("Rooms.readTurns")(function* (
         AND json_type(r.payload_json,'$.freshContext') IS NULL AND m.streaming=0
         AND (m.role='user' OR (m.role='assistant' AND t.status='completed' AND t.parent_item_id IS NULL
           AND json_type(t.payload_json,'$.delivery') IS NULL))
-      ORDER BY r.ordinal, coalesce(t.ordinal,-1), request DESC`.pipe(
+      UNION ALL
+      SELECT r.ordinal, r.provider_instance_id, json_extract(r.payload_json,'$.modelSelection.model'),
+        s.turn_item_id, 'assistant', json_extract(s.payload_json,'$.input.message'), NULL,
+        0, 1, 0, 0, 1, 1, 0, s.ordinal
+      FROM orchestration_v2_projection_runs r
+      JOIN orchestration_v2_projection_turn_items s ON s.thread_id=r.thread_id AND s.run_id=r.run_id
+      WHERE r.thread_id=${id} AND r.ordinal BETWEEN ${from} AND ${to} AND r.status='completed'
+        AND json_type(r.payload_json,'$.freshContext') IS NULL
+        AND s.type='dynamic_tool' AND s.status='completed' AND s.parent_item_id IS NULL
+        AND json_extract(s.payload_json,'$.toolName') IN ('mcp__t3-code__send_to_user','t3-code.send_to_user')
+        AND json_type(s.payload_json,'$.input.message')='text'
+        AND json_type(s.payload_json,'$.output.isError') IS NOT 'true'
+      ORDER BY ordinal, position, request DESC`.pipe(
     Effect.tapError(() => Effect.logWarning("Could not read the thread's turns")),
     Effect.mapError(() => new RoomError({ message: "Could not read this conversation." })),
   );
@@ -154,19 +179,33 @@ const readTurns = Effect.fn("Rooms.readTurns")(function* (
     // A redirect can restart the turn and become its request, so the first message is what opened it.
     const turn = all.filter(inTurn);
     const opening = turn.find((row) => row.role === "user");
-    const last = turn.findLast((row) => row.role === "assistant");
+    const last = turn.findLast((row) => row.role === "assistant" && !row.sent);
     const messages: TurnMessage[] = [];
     let shared = false;
+    // Set while the answer to a message with a file is still owed its notice.
+    let unseenFile = false;
     for (const row of turn) {
       const user = row.role === "user";
       const text = readableText(row);
       // T3's and the provider's own notes are not the user's words, but the work they led to counts.
       if (user && row.note) shared ||= row === opening;
       // An answer to something participants may not read could repeat it.
-      else if (user) shared = text !== null;
-      if (row === opening && !shared) return [];
+      else if (user) {
+        shared = text !== null;
+        unseenFile ||= !shared && !!row.filed;
+      }
+      // A turn that opens on something unreadable stays out whole, whatever is said later in it.
+      if (row === opening && !shared) {
+        if (unseenFile)
+          messages.push({ id: `${row.id}:withheld`, user: false, text: WITHHELD_FOR_FILE });
+        break;
+      }
+      if (!user && unseenFile && (row.final || row === last)) {
+        messages.push({ id: `${row.id}:withheld`, user: false, text: WITHHELD_FOR_FILE });
+        unseenFile = false;
+      }
       if (text === null || (user ? !!row.note : !shared || !(row.final || row === last))) continue;
-      messages.push({ id: row.id, user, text });
+      messages.push({ id: row.id, user, text, ...(row.sent ? { sent: true as const } : {}) });
     }
     const [first] = turn;
     return first && messages.length
@@ -184,6 +223,7 @@ const readTurns = Effect.fn("Rooms.readTurns")(function* (
 export const latestExchange = Effect.fn("Rooms.latestExchange")(function* (
   sql: SqlClient.SqlClient,
   id: ThreadId,
+  mayBePrivate?: (route: RoomRoute) => Effect.Effect<boolean>,
 ) {
   const [row] = yield* sql<{
     anchor: string;
@@ -246,7 +286,8 @@ export const latestExchange = Effect.fn("Rooms.latestExchange")(function* (
   )
     return yield* unsuitable;
   const [turn] = yield* readTurns(sql, id, row.ordinal, row.ordinal);
-  const messages = turn?.messages ?? [];
+  const hidesSent = turn && mayBePrivate ? yield* mayBePrivate(turn.route) : false;
+  const messages = (turn?.messages ?? []).filter((message) => !(message.sent && hidesSent));
   // A redirect sent during the reply is what the last answer responds to.
   const asked = messages.findLastIndex((message) => message.user);
   const question = request === null ? null : (messages[asked]?.text ?? guestText(request));
@@ -304,14 +345,14 @@ export const threadHistory = Effect.fn("Rooms.threadHistory")(function* (
       turn.messages.some((message) => message.id === reply.anchor),
     );
     // A model on the user's own computer may have quoted private files before anyone was invited.
-    if (!replies.length) {
-      const key = `${turn.route.instanceId}\0${turn.route.model}`;
-      const hidden = withheld.get(key) ?? (yield* mayBePrivate(turn.route));
-      withheld.set(key, hidden);
-      if (hidden) continue;
-    }
+    const key = `${turn.route.instanceId}\0${turn.route.model}`;
+    const hidden = withheld.get(key) ?? (yield* mayBePrivate(turn.route));
+    withheld.set(key, hidden);
+    if (!replies.length && hidden) continue;
     const seat = room.seats.find((s) => sameRoomRoute(s, turn.route));
     for (const message of turn.messages) {
+      // The group discussed the answer, not what the model sent the user along the way.
+      if (message.sent && hidden) continue;
       history.push([
         message.user ? "Human" : seat ? roomName(seat.alias) : "Earlier thread model",
         message.text,

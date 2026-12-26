@@ -2,7 +2,7 @@ import * as Milestones from "./milestones/MilestoneHub.ts";
 import { MilestoneId } from "@t3tools/contracts/milestones";
 import { RunId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ServerSettingsService } from "./serverSettings.ts";
-import { groupNote, previousDiscussion, readContribution } from "./rooms/inline.ts";
+import { groupNote, previousDiscussion, readContribution, threadHistory } from "./rooms/inline.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import type { ConversationRoom } from "@t3tools/contracts/conversationRoom";
@@ -1044,6 +1044,76 @@ it.layer(layer)("Inline discussion", (test) => {
       yield* Deferred.await(interrupted);
       assert.deepEqual((yield* waitFor(rooms, "paused")).inline.replies, automatic.inline.replies);
     }),
+  );
+});
+it.layer(layer)("Thread history for participants", (test) => {
+  test.effect(
+    "includes text sent to the user mid-turn and marks an answer left out for a file",
+    () =>
+      Effect.gen(function* () {
+        yield* seed;
+        const sql = yield* SqlClient.SqlClient;
+        yield* seedExchange({ question: "What changed?", answer: "Summary of the change." });
+        yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+        VALUES ('sent','room','run',0,'dynamic_tool','completed','2026',${JSON.stringify({
+          toolName: "mcp__t3-code__send_to_user",
+          input: { message: "Eleven findings, shown mid-turn." },
+          output: { content: [{ type: "text", text: '{"sentMessage":"Eleven findings"}' }] },
+        })}),
+        ('other','room','run',0,'dynamic_tool','completed','2026',${JSON.stringify({
+          toolName: "mcp__other__send_to_user",
+          input: { message: "Not ours." },
+          output: { content: [{ type: "text", text: '{"sentMessage":"x"}' }] },
+        })})`;
+        yield* seedExchange({
+          run: "run-2",
+          ordinal: 2,
+          questionId: "question-2",
+          answerId: "answer-2",
+          question: "See this screenshot",
+          answer: "The screenshot shows the Group menu.",
+        });
+        yield* sql`UPDATE orchestration_v2_projection_messages SET payload_json=json_set(payload_json,'$.attachments',json('[{"id":"image"}]')) WHERE message_id='question-2'`;
+        const primary = { instanceId: "private-primary", model: "openai-codex/gpt-6.3-astra" };
+        const history = yield* threadHistory(
+          sql,
+          threadId,
+          3,
+          { seats: [{ ...primary, alias: "A" }], inline: { replies: [] } } as never,
+          () => Effect.succeed(false),
+        );
+        const text = history.map(([, message]) => message);
+        assert.include(text, "Eleven findings, shown mid-turn.");
+        assert.include(text, "Summary of the change.");
+        assert.include(
+          text,
+          "[An exchange here is left out: it involved a file the group cannot see.]",
+        );
+        assert.notInclude(text.join("\n"), "Group menu");
+        assert.notInclude(text, "Not ours.");
+        const local = yield* threadHistory(
+          sql,
+          threadId,
+          3,
+          {
+            seats: [{ ...primary, alias: "A" }],
+            inline: { replies: [{ anchor: "answer", alias: "B", text: "Agreed." }] },
+          } as never,
+          () => Effect.succeed(true),
+        );
+        assert.include(
+          local.map(([, message]) => message),
+          "Summary of the change.",
+        );
+        assert.notInclude(
+          local.map(([, message]) => message),
+          "Eleven findings, shown mid-turn.",
+        );
+        assert.isBelow(
+          text.indexOf("Eleven findings, shown mid-turn."),
+          text.indexOf("Summary of the change."),
+        );
+      }),
   );
 });
 it.layer(layer)("Single guest", (test) => {

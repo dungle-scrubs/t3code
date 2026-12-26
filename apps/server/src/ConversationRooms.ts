@@ -1543,7 +1543,9 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
           (renewing || !!invitationAccounts) &&
           requested.length <= present.length + 1 &&
           present.every((s, i) => requested[i] && sameRoomRoute(s, requested[i]));
-        const exchange = joining ? null : yield* latestExchange(sql, id);
+        const exchange = joining
+          ? null
+          : yield* latestExchange(sql, id, localParticipants?.mayBePrivate);
         const latest =
           joining && action.anchor === null
             ? yield* invitationRun(id, action.primary)
