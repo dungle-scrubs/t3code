@@ -1076,6 +1076,10 @@ it.layer(layer)("Thread history for participants", (test) => {
           toolName: "execute",
           output: '{"sentMessage":"Sent from code mode."}',
         })}),
+        ('widget','room','run',4,'dynamic_tool','completed','2026',${JSON.stringify({
+          toolName: "execute",
+          output: '{"sentMessage":"Hidden behind a widget.","homeWidgetId":"widget-1"}',
+        })}),
         ('oversized','room','run',3,'dynamic_tool','completed','2026',${JSON.stringify({
           toolName: "execute",
           output: JSON.stringify({ sentMessage: "Past the size limit.", rest: "x".repeat(17_000) }),
@@ -1114,6 +1118,7 @@ it.layer(layer)("Thread history for participants", (test) => {
         assert.notInclude(text, "Not ours.");
         assert.notInclude(text, "Never shown.");
         assert.notInclude(text, "Past the size limit.");
+        assert.notInclude(text, "Hidden behind a widget.");
         const local = yield* threadHistory(
           sql,
           threadId,

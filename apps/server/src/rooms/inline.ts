@@ -19,7 +19,11 @@ import { citedMessage, collectAssistantCitations } from "@t3tools/shared/assista
 import { SKILL_TRAILING_BOUNDARY } from "@t3tools/shared/composerInlineTokens";
 import { SCRIPT_PUNCTUATION } from "@t3tools/shared/markdownLinks";
 import { replaceThreadLinks } from "@t3tools/shared/threadLinks";
-import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
+import {
+  homeWidgetIdFromToolItem,
+  htmlRenderFromToolItem,
+  sentMessageFromToolItem,
+} from "@t3tools/shared/toolOutput";
 import { maskSet, sanitizeGuestText } from "./coordinator.ts";
 
 const neutralReference = "an earlier thread";
@@ -189,7 +193,13 @@ const readTurns = Effect.fn("Rooms.readTurns")(function* (
   const shown = rows.flatMap((row) => {
     if (!row.sent) return [row];
     const item = decodeToolItem(row.item ?? "");
-    const text = item._tag === "Some" ? sentMessageFromToolItem(item.value) : undefined;
+    // A result that also carries a page or a widget shows as that, without the text.
+    const text =
+      item._tag === "Some" &&
+      htmlRenderFromToolItem(item.value) === undefined &&
+      homeWidgetIdFromToolItem(item.value) === undefined
+        ? sentMessageFromToolItem(item.value)
+        : undefined;
     return text === undefined ? [] : [{ ...row, text }];
   });
   return [...Map.groupBy(shown, (row) => row.ordinal).values()].flatMap((all): Turn[] => {
