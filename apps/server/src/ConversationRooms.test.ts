@@ -1058,6 +1058,12 @@ it.layer(layer)("Thread history for participants", (test) => {
         VALUES ('sent','room','run',0,'dynamic_tool','completed','2026',${JSON.stringify({
           toolName: "mcp__t3-code__send_to_user",
           input: { message: "Eleven findings, shown mid-turn." },
+          output: { content: [{ type: "text", text: '{"sentMessage":"Eleven findings"}' }] },
+        })}),
+        ('other','room','run',0,'dynamic_tool','completed','2026',${JSON.stringify({
+          toolName: "other.send_to_user",
+          input: { message: "Not ours." },
+          output: { content: [{ type: "text", text: '{"sentMessage":"x"}' }] },
         })})`;
         yield* seedExchange({
           run: "run-2",
@@ -1084,6 +1090,25 @@ it.layer(layer)("Thread history for participants", (test) => {
           "[An exchange here is left out: it involved a file the group cannot see.]",
         );
         assert.notInclude(text.join("\n"), "Group menu");
+        assert.notInclude(text, "Not ours.");
+        const local = yield* threadHistory(
+          sql,
+          threadId,
+          3,
+          {
+            seats: [{ ...primary, alias: "A" }],
+            inline: { replies: [{ anchor: "answer", alias: "B", text: "Agreed." }] },
+          } as never,
+          () => Effect.succeed(true),
+        );
+        assert.include(
+          local.map(([, message]) => message),
+          "Summary of the change.",
+        );
+        assert.notInclude(
+          local.map(([, message]) => message),
+          "Eleven findings, shown mid-turn.",
+        );
         assert.isBelow(
           text.indexOf("Eleven findings, shown mid-turn."),
           text.indexOf("Summary of the change."),

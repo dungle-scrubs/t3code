@@ -50,6 +50,8 @@ interface TurnMessage {
   readonly id: string;
   readonly user: boolean;
   readonly text: string;
+  /** Sent with `send_to_user`: a local model may have quoted private files in it. */
+  readonly sent?: true;
 }
 interface Turn {
   readonly ordinal: number;
@@ -164,8 +166,10 @@ const readTurns = Effect.fn("Rooms.readTurns")(function* (
       WHERE r.thread_id=${id} AND r.ordinal BETWEEN ${from} AND ${to} AND r.status='completed'
         AND json_type(r.payload_json,'$.freshContext') IS NULL
         AND s.type='dynamic_tool' AND s.status='completed' AND s.parent_item_id IS NULL
-        AND json_extract(s.payload_json,'$.toolName') LIKE '%send_to_user'
+        AND (json_extract(s.payload_json,'$.toolName')='send_to_user'
+          OR json_extract(s.payload_json,'$.toolName') LIKE '%\\_\\_send\\_to\\_user' ESCAPE '\\')
         AND json_type(s.payload_json,'$.input.message')='text'
+        AND json_extract(s.payload_json,'$.output') LIKE '%sentMessage%'
       ORDER BY ordinal, position, request DESC`.pipe(
     Effect.tapError(() => Effect.logWarning("Could not read the thread's turns")),
     Effect.mapError(() => new RoomError({ message: "Could not read this conversation." })),
@@ -187,15 +191,20 @@ const readTurns = Effect.fn("Rooms.readTurns")(function* (
       // An answer to something participants may not read could repeat it.
       else if (user) {
         shared = text !== null;
-        unseenFile = !shared && !!row.filed;
+        unseenFile ||= !shared && !!row.filed;
       }
-      if (row === opening && !shared && !unseenFile) return [];
-      if (!user && !shared && unseenFile && (row.final || row === last)) {
+      // A turn that opens on something unreadable stays out whole, whatever is said later in it.
+      if (row === opening && !shared) {
+        if (unseenFile)
+          messages.push({ id: `${row.id}:withheld`, user: false, text: WITHHELD_FOR_FILE });
+        break;
+      }
+      if (!user && unseenFile && (row.final || row === last)) {
         messages.push({ id: `${row.id}:withheld`, user: false, text: WITHHELD_FOR_FILE });
         unseenFile = false;
       }
       if (text === null || (user ? !!row.note : !shared || !(row.final || row === last))) continue;
-      messages.push({ id: row.id, user, text });
+      messages.push({ id: row.id, user, text, ...(row.sent ? { sent: true as const } : {}) });
     }
     const [first] = turn;
     return first && messages.length
@@ -213,6 +222,7 @@ const readTurns = Effect.fn("Rooms.readTurns")(function* (
 export const latestExchange = Effect.fn("Rooms.latestExchange")(function* (
   sql: SqlClient.SqlClient,
   id: ThreadId,
+  mayBePrivate?: (route: RoomRoute) => Effect.Effect<boolean>,
 ) {
   const [row] = yield* sql<{
     anchor: string;
@@ -275,7 +285,8 @@ export const latestExchange = Effect.fn("Rooms.latestExchange")(function* (
   )
     return yield* unsuitable;
   const [turn] = yield* readTurns(sql, id, row.ordinal, row.ordinal);
-  const messages = turn?.messages ?? [];
+  const hidesSent = turn && mayBePrivate ? yield* mayBePrivate(turn.route) : false;
+  const messages = (turn?.messages ?? []).filter((message) => !(message.sent && hidesSent));
   // A redirect sent during the reply is what the last answer responds to.
   const asked = messages.findLastIndex((message) => message.user);
   const question = request === null ? null : (messages[asked]?.text ?? guestText(request));
@@ -333,14 +344,14 @@ export const threadHistory = Effect.fn("Rooms.threadHistory")(function* (
       turn.messages.some((message) => message.id === reply.anchor),
     );
     // A model on the user's own computer may have quoted private files before anyone was invited.
-    if (!replies.length) {
-      const key = `${turn.route.instanceId}\0${turn.route.model}`;
-      const hidden = withheld.get(key) ?? (yield* mayBePrivate(turn.route));
-      withheld.set(key, hidden);
-      if (hidden) continue;
-    }
+    const key = `${turn.route.instanceId}\0${turn.route.model}`;
+    const hidden = withheld.get(key) ?? (yield* mayBePrivate(turn.route));
+    withheld.set(key, hidden);
+    if (!replies.length && hidden) continue;
     const seat = room.seats.find((s) => sameRoomRoute(s, turn.route));
     for (const message of turn.messages) {
+      // The group discussed the answer, not what the model sent the user along the way.
+      if (message.sent && hidden) continue;
       history.push([
         message.user ? "Human" : seat ? roomName(seat.alias) : "Earlier thread model",
         message.text,
