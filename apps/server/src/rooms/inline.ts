@@ -122,7 +122,14 @@ const readableText = (row: MessageRow) => {
     : null;
 };
 
-const decodeToolOutput = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+const decodeToolItem = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      toolName: Schema.NullOr(Schema.String),
+      output: Schema.optional(Schema.Unknown),
+    }),
+  ),
+);
 
 const WITHHELD_FOR_FILE =
   "[An exchange here is left out: it involved a file the group cannot see.]";
@@ -144,8 +151,7 @@ const readTurns = Effect.fn("Rooms.readTurns")(function* (
       readonly model: string;
       readonly id: string;
       readonly final: number;
-      readonly tool: string | null;
-      readonly output: string | null;
+      readonly item: string | null;
     }
   >`SELECT r.ordinal AS ordinal, r.provider_instance_id AS instanceId, json_extract(r.payload_json,'$.modelSelection.model') AS model,
         m.message_id AS id, m.role AS role, json_extract(m.payload_json,'$.text') AS text, json_extract(m.payload_json,'$.context') AS context,
@@ -155,7 +161,7 @@ const readTurns = Effect.fn("Rooms.readTurns")(function* (
         (m.role='user' AND json_array_length(m.payload_json,'$.attachments')>0
           AND json_extract(m.payload_json,'$.createdBy') IS 'user'
           AND json_extract(m.payload_json,'$.creationSource') IN ('web','mobile')) AS filed,
-        coalesce(t.ordinal,-1) AS position, NULL AS tool, NULL AS output
+        coalesce(t.ordinal,-1) AS position, NULL AS item
       FROM orchestration_v2_projection_runs r
       JOIN orchestration_v2_projection_messages m ON m.thread_id=r.thread_id AND m.run_id=r.run_id
       LEFT JOIN orchestration_v2_projection_turn_items t ON t.thread_id=r.thread_id AND t.run_id=r.run_id
@@ -168,7 +174,7 @@ const readTurns = Effect.fn("Rooms.readTurns")(function* (
       SELECT r.ordinal, r.provider_instance_id, json_extract(r.payload_json,'$.modelSelection.model'),
         s.turn_item_id, 'assistant', NULL, NULL,
         0, 1, 0, 0, 1, 1, 0, s.ordinal,
-        json_extract(s.payload_json,'$.toolName'), json_extract(s.payload_json,'$.output')
+        json_object('toolName', json_extract(s.payload_json,'$.toolName'), 'output', json_extract(s.payload_json,'$.output'))
       FROM orchestration_v2_projection_runs r
       JOIN orchestration_v2_projection_turn_items s ON s.thread_id=r.thread_id AND s.run_id=r.run_id
       WHERE r.thread_id=${id} AND r.ordinal BETWEEN ${from} AND ${to} AND r.status='completed'
@@ -179,14 +185,11 @@ const readTurns = Effect.fn("Rooms.readTurns")(function* (
     Effect.tapError(() => Effect.logWarning("Could not read the thread's turns")),
     Effect.mapError(() => new RoomError({ message: "Could not read this conversation." })),
   );
-  // What the user was shown is what clients render from the same tool item.
+  // Clients decide what the user was shown from the same tool item, so guests see exactly that.
   const shown = rows.flatMap((row) => {
     if (!row.sent) return [row];
-    const output = decodeToolOutput(row.output ?? "");
-    const text =
-      output._tag === "Some"
-        ? sentMessageFromToolItem({ toolName: row.tool, output: output.value })
-        : undefined;
+    const item = decodeToolItem(row.item ?? "");
+    const text = item._tag === "Some" ? sentMessageFromToolItem(item.value) : undefined;
     return text === undefined ? [] : [{ ...row, text }];
   });
   return [...Map.groupBy(shown, (row) => row.ordinal).values()].flatMap((all): Turn[] => {

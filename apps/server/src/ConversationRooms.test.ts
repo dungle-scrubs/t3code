@@ -1074,7 +1074,11 @@ it.layer(layer)("Thread history for participants", (test) => {
         })}),
         ('code-mode','room','run',1,'dynamic_tool','completed','2026',${JSON.stringify({
           toolName: "execute",
-          output: { content: [{ type: "text", text: '{"sentMessage":"Sent from code mode."}' }] },
+          output: '{"sentMessage":"Sent from code mode."}',
+        })}),
+        ('oversized','room','run',3,'dynamic_tool','completed','2026',${JSON.stringify({
+          toolName: "execute",
+          output: JSON.stringify({ sentMessage: "Past the size limit.", rest: "x".repeat(17_000) }),
         })}),
         ('failed','room','run',2,'dynamic_tool','completed','2026',${JSON.stringify({
           toolName: "mcp__t3-code__send_to_user",
@@ -1109,6 +1113,7 @@ it.layer(layer)("Thread history for participants", (test) => {
         assert.include(text, "Sent from code mode.");
         assert.notInclude(text, "Not ours.");
         assert.notInclude(text, "Never shown.");
+        assert.notInclude(text, "Past the size limit.");
         const local = yield* threadHistory(
           sql,
           threadId,
