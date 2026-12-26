@@ -13,8 +13,9 @@ import {
   type RefObject,
 } from "react";
 import { flushSync } from "react-dom";
+
 import { useFormattingLocale } from "~/i18n/I18nProvider";
-import { isMacPlatform, randomUUID } from "~/lib/utils";
+import { isMacPlatform } from "~/lib/utils";
 import type { VoiceInputPersistentDraft } from "~/speech/useEnvironmentSpeechInput";
 import {
   TextFieldDictationCover,
@@ -22,19 +23,13 @@ import {
   useTextFieldSpeech,
 } from "~/speech/useTextFieldSpeech";
 import { textDirection } from "~/textDirection";
+
 import { ComposerContextActionsContext } from "../composerContextActions";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { assistantCitationCommentChanged } from "./assistantCitationCommentDismissal";
+import { ComposerAttachButton, ComposerAttachInput } from "./ComposerAttachmentStrip";
 import { ComposerDictationLevel } from "./ComposerSpeechButton";
-import { ImageIcon, XIcon } from "lucide-react";
-import { ComposerImageThumbnail } from "./ComposerImageThumbnail";
-import {
-  classifyComposerAttachmentFile,
-  clipboardHtmlImageContent,
-  shouldHandleComposerAttachmentPaste,
-} from "./composerAttachmentFiles";
-import { splitTransferredFiles } from "./workspaceFileDrop";
 
 /** Lets the popover settle the editor's draft when the popover itself is dismissed. */
 export type AssistantCitationCommentEditorHandle = {
@@ -44,7 +39,6 @@ export type AssistantCitationCommentEditorHandle = {
   cancelDictation: () => void;
   /** True when the comment has unsaved changes, after asking whether to discard them. */
   confirmDiscard: () => boolean;
-  images: File[];
 };
 
 export type AssistantCitationSpeechTarget = {
@@ -53,10 +47,17 @@ export type AssistantCitationSpeechTarget = {
   readonly persistentDraft?: VoiceInputPersistentDraft | undefined;
 };
 
+/** The composer's attach actions; what they add lands right after the citation. */
+export type AssistantCitationAttachments = {
+  readonly attachFiles: (files: File[]) => void;
+  readonly addSecret?: (() => void) | undefined;
+};
+
 export function AssistantCitationCommentEditor({
   citation,
   inputRef,
   speechTarget,
+  attachments,
   onSubmit,
   onSubmitAndSend,
   onCancel,
@@ -67,6 +68,7 @@ export function AssistantCitationCommentEditor({
   citation: AssistantCitation;
   inputRef?: RefObject<HTMLTextAreaElement | null>;
   speechTarget?: AssistantCitationSpeechTarget | undefined;
+  attachments?: AssistantCitationAttachments | undefined;
   onSubmit: (comment: string) => boolean;
   onSubmitAndSend?: (comment: string) => boolean;
   onCancel: () => void;
@@ -79,6 +81,7 @@ export function AssistantCitationCommentEditor({
   const [comment, setComment] = useState(citation.comment ?? "");
   const [confirmingDiscard, setConfirmingDiscard] = useState(false);
   const keepEditingRef = useRef<HTMLButtonElement>(null);
+  const attachInputRef = useRef<HTMLInputElement>(null);
   const localInputRef = useRef<HTMLTextAreaElement | null>(null);
   const textareaRef = inputRef ?? localInputRef;
   const mountedRef = useRef(true);
@@ -89,8 +92,7 @@ export function AssistantCitationCommentEditor({
       mountedRef.current = false;
     };
   }, []);
-  const [images, setImages] = useState<{ id: string; file: File }[]>([]);
-  const { environmentId, projectId, attachCitationImages } = use(ComposerContextActionsContext);
+  const { environmentId, projectId } = use(ComposerContextActionsContext);
   const updateComment = (text: string) => {
     setComment(text);
     onDraftChange?.(text);
@@ -121,8 +123,7 @@ export function AssistantCitationCommentEditor({
     return () => onVoiceSetupOpenChange?.(false);
   }, [onVoiceSetupOpenChange, setupOpen]);
   const confirmDiscard = () => {
-    if (images.length === 0 && !assistantCitationCommentChanged(comment, citation.comment))
-      return false;
+    if (!assistantCitationCommentChanged(comment, citation.comment)) return false;
     flushSync(() => setConfirmingDiscard(true));
     keepEditingRef.current?.focus();
     return true;
@@ -149,7 +150,6 @@ export function AssistantCitationCommentEditor({
     },
     cancelDictation: () => speech.cancel(),
     confirmDiscard,
-    images: images.map((image) => image.file),
   }));
   const commentTooLong = comment.length > ASSISTANT_CITATION_MAX_COMMENT_LENGTH;
   const submitDisabled = speech.preparing || (commentTooLong && !speech.blocksSubmission);
@@ -197,35 +197,18 @@ export function AssistantCitationCommentEditor({
           dir={textDirection(comment)}
           className="field-sizing-content block max-h-40 min-h-16 w-full resize-none bg-transparent px-1 py-1.5 text-base outline-none placeholder:text-muted-foreground sm:text-sm"
           value={comment}
-          onPaste={(event) => {
-            if (!attachCitationImages || speech.freezesEditor) return;
-            const data = event.clipboardData;
-            const files = splitTransferredFiles(data).files.filter(
-              (file) => classifyComposerAttachmentFile(file) === "image",
-            );
-            if (!files.length) return;
-            const plainText = data.getData("text/plain");
-            const html = clipboardHtmlImageContent(data.getData("text/html"));
-            if (
-              shouldHandleComposerAttachmentPaste({
-                files,
-                plainText,
-                htmlIsOnlyImage: html === "only-image",
-              })
-            ) {
-              event.preventDefault();
-            } else if (html !== "image-and-text") return;
-            event.stopPropagation();
-            setConfirmingDiscard(false);
-            const added = files.map((file) => ({ file, id: randomUUID() }));
-            setImages((current) => [...current, ...added]);
-          }}
           // Only user input ends the question; dictation focuses the field programmatically when it lands.
           onChange={(event) => {
             setConfirmingDiscard(false);
             updateComment(event.currentTarget.value);
           }}
           onPointerDown={() => flushSync(() => setConfirmingDiscard(false))}
+          onPaste={(event) => {
+            const files = Array.from(event.clipboardData.files);
+            if (!attachments || speech.freezesEditor || files.length === 0) return;
+            event.preventDefault();
+            attachments.attachFiles(files);
+          }}
           // Late dictation refocuses the field; keep the question in control so Enter cannot save it.
           onFocus={() => {
             if (confirmingDiscard) keepEditingRef.current?.focus();
@@ -248,34 +231,6 @@ export function AssistantCitationCommentEditor({
           }}
         />
       </TextFieldDictationCover>
-      {images.length > 0 && (
-        <ul className="flex gap-2 overflow-x-auto py-1">
-          {images.map(({ file, id }) => (
-            <li key={id} className="flex shrink-0 items-center gap-1">
-              <span className="block size-12 overflow-hidden rounded-md bg-muted">
-                <ComposerImageThumbnail
-                  file={file}
-                  alt={file.name}
-                  className="size-full object-contain"
-                  fallback={<ImageIcon />}
-                />
-              </span>
-              <Button
-                size="icon-xs"
-                variant="ghost-muted"
-                aria-label={gt`Remove ${{ name: file.name }}`}
-                onClick={() => {
-                  setImages((current) => current.filter((image) => image.id !== id));
-                  setConfirmingDiscard(false);
-                  textareaRef.current?.focus();
-                }}
-              >
-                <XIcon />
-              </Button>
-            </li>
-          ))}
-        </ul>
-      )}
       {commentTooLong ? (
         <p role="status" className="pt-1 text-xs text-destructive">
           <T>
@@ -284,11 +239,21 @@ export function AssistantCitationCommentEditor({
           </T>
         </p>
       ) : null}
+      {attachments ? (
+        <ComposerAttachInput ref={attachInputRef} onPickFiles={attachments.attachFiles} />
+      ) : null}
       <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
         {confirmingDiscard ? (
           <p role="status" className="me-auto text-xs text-muted-foreground">
             <T>Discard your comment?</T>
           </p>
+        ) : attachments && !speech.freezesEditor ? (
+          <div className="me-auto">
+            <ComposerAttachButton
+              onOpenPicker={() => attachInputRef.current?.click()}
+              onAddSecret={attachments.addSecret}
+            />
+          </div>
         ) : null}
         {speech.draftHadText &&
         (speech.state.phase === "recording" || speech.state.phase === "transcribing") ? (

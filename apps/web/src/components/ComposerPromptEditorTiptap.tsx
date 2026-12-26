@@ -265,6 +265,8 @@ export interface ComposerPromptEditorProps {
   onCitationDraftSave?: (replacedValue: string, savedValue: string, draftKey: string) => void;
   /** Stored draft accessors so citation-comment dictation survives switching threads. */
   citationVoiceDraft?: ComposerCitationVoiceDraft | undefined;
+  /** Composer attach actions that add at the caret; a citation's comment moves the caret behind it first. */
+  citationAttachActions?: ComposerCitationAttachActions | undefined;
   onPaste: (
     event: React.ClipboardEvent<HTMLElement>,
     readClipboard: (plainTextOnly: boolean) => PastedComposerClipboard,
@@ -288,6 +290,11 @@ type ComposerCitationVoiceDraft = {
   readonly open: () => void;
 };
 
+export type ComposerCitationAttachActions = {
+  readonly attachFiles: (files: File[]) => void;
+  readonly addSecret?: (() => void) | undefined;
+};
+
 type CitationInsertedSpaces = { before: boolean; after: boolean };
 
 type OpenCitationComment = {
@@ -300,6 +307,7 @@ type OpenCitationComment = {
 const ComposerCitationCommentContext = createContext<{
   draftKey: string;
   citationVoiceDraft?: ComposerCitationVoiceDraft | undefined;
+  attachActions?: ComposerCitationAttachActions | undefined;
   openComment: OpenCitationComment | null;
   onOpenChange: (
     citeKey: string,
@@ -669,14 +677,12 @@ function ComposerCitationNodeView({ node, editor, getPos }: NodeViewProps) {
     return typeof pos === "number" ? pos : null;
   };
 
-  const { attachCitationImages } = use(ComposerContextActionsContext);
-  const onSaveComment = (comment: string, images?: File[]): boolean => {
+  const onSaveComment = (comment: string): boolean => {
     if (!editor.isEditable) return false;
     const pos = nodePos();
     if (pos === null) return false;
     const current = editor.state.doc.nodeAt(pos);
     if (!current || current.type.name !== "composer-citation") return false;
-    if (images?.length && !attachCitationImages?.(images)) return false;
     const currentCitation = current.attrs.citation as AssistantCitation;
     const next = withAssistantCitationComment(currentCitation, comment);
     // An unchanged comment would still record an undo step that does nothing.
@@ -704,6 +710,36 @@ function ComposerCitationNodeView({ node, editor, getPos }: NodeViewProps) {
     // A read-only composer (dictation) can still receive a new citation, so Cancel must undo it.
     const chain = editor.chain();
     (editor.isEditable ? chain.focus() : chain).deleteRange({ from, to }).run();
+  };
+
+  // Chips added from the comment go after the citation and any chips already attached to it.
+  const moveCaretBehindAttachments = (): boolean => {
+    const pos = nodePos();
+    const current = pos === null ? null : editor.state.doc.nodeAt(pos);
+    if (pos === null || current?.type.name !== "composer-citation") return false;
+    const { doc } = editor.state;
+    const blockEnd = doc.resolve(pos).end();
+    let caret = pos + current.nodeSize;
+    for (let next = caret; next < blockEnd;) {
+      const node = doc.nodeAt(next);
+      if (node?.type.name === "composer-context-reference") {
+        next += node.nodeSize;
+        caret = doc.textBetween(next, next + 1) === " " ? next + 1 : next;
+      } else if (doc.textBetween(next, next + 1) === " ") {
+        next += 1;
+        if (caret === pos + current.nodeSize) caret = next;
+      } else {
+        break;
+      }
+    }
+    editor.view.dispatch(
+      editor.state.tr.setSelection(TextSelection.create(editor.state.doc, caret)),
+    );
+    return true;
+  };
+  const attachActions = commentContext.attachActions;
+  const attachHere = (action: () => void) => {
+    if (editor.isEditable && moveCaretBehindAttachments()) action();
   };
 
   const sentRef = useRef(false);
@@ -769,10 +805,23 @@ function ComposerCitationNodeView({ node, editor, getPos }: NodeViewProps) {
           ...(removeOnCancel ? { onCancel: onRemove } : {}),
           onSave: onSaveComment,
           onDraftChange: (comment) => commentContext.onDraftChange(citeKey, comment),
-          onSend: () => {
+          onSaveAndSend: (comment) => {
+            if (!onSaveComment(comment)) return false;
             sentRef.current = commentContext.onSubmitAndSend();
+            return true;
           },
           onRestoreFocus,
+          ...(attachActions
+            ? {
+                attachments: {
+                  attachFiles: (files: File[]) =>
+                    attachHere(() => attachActions.attachFiles(files)),
+                  addSecret: attachActions.addSecret
+                    ? () => attachHere(() => attachActions.addSecret?.())
+                    : undefined,
+                },
+              }
+            : {}),
         }}
       />
     </NodeViewWrapper>
@@ -1393,6 +1442,7 @@ function ComposerPromptEditorTiptapInner(
     onCitationSubmitAndSend,
     onCitationDraftSave,
     citationVoiceDraft,
+    citationAttachActions,
     onPaste,
     editorRef,
     restoreFocusRef,
@@ -1457,6 +1507,7 @@ function ComposerPromptEditorTiptapInner(
   const citationCommentActions = {
     draftKey,
     citationVoiceDraft,
+    attachActions: citationAttachActions,
     openComment: openCitation,
     onOpenChange: (
       nodeKey: string,
@@ -2152,8 +2203,6 @@ function ComposerPromptEditorTiptapInner(
   );
 
   const onClipboardPasteCapture = (event: React.ClipboardEvent<HTMLElement>) => {
-    if (event.target instanceof Element && event.target.closest("[data-citation-comment-editor]"))
-      return;
     onPaste(event, (plainTextOnly) => {
       const paste = readPastedComposerClipboard(
         event.clipboardData,

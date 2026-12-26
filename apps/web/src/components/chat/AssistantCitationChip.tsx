@@ -31,6 +31,7 @@ import { ContextChip, ContextChipAction, ContextChipLabel } from "../ContextChip
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import {
   AssistantCitationCommentEditor,
+  type AssistantCitationAttachments,
   type AssistantCitationCommentEditorHandle,
   type AssistantCitationSpeechTarget,
 } from "./AssistantCitationCommentEditor";
@@ -231,10 +232,11 @@ export function AssistantCitationChip({
     speechTarget?: AssistantCitationSpeechTarget | undefined;
     onOpenChange: (open: boolean) => void;
     onCancel?: () => void;
-    onSave: (comment: string, images?: File[]) => boolean;
-    onSend?: () => void;
+    onSave: (comment: string) => boolean;
+    onSaveAndSend?: (comment: string) => boolean;
     onDraftChange?: (comment: string) => void;
     onRestoreFocus?: () => void;
+    attachments?: AssistantCitationAttachments | undefined;
   };
 }) {
   const gt = useGT();
@@ -254,21 +256,13 @@ export function AssistantCitationChip({
   useEffect(() => {
     if (!commentOpen) draftCommentRef.current = null;
   }, [commentOpen]);
-  const save = (comment: string) => {
-    if (!commentEditor) return false;
-    const images = editorRef.current?.images;
-    return images?.length ? commentEditor.onSave(comment, images) : commentEditor.onSave(comment);
-  };
   const settleDraft = (reason: string): boolean => {
     const dismissal = resolveAssistantCitationCommentDismissal({
       reason,
       draft: draftCommentRef.current,
       savedComment: citation.comment,
     });
-    if (dismissal.kind === "commit") return save(dismissal.comment);
-    if (dismissal.kind === "close" && reason !== "escape-key" && editorRef.current?.images.length) {
-      return save(citation.comment ?? "");
-    }
+    if (dismissal.kind === "commit") return commentEditor?.onSave(dismissal.comment) ?? true;
     return dismissal.kind !== "keep-open";
   };
   // Closing unmounts the editor, which would discard its dictation, so it stays open until that lands.
@@ -424,21 +418,21 @@ export function AssistantCitationChip({
                 inputRef={commentInputRef}
                 editorRef={editorRef}
                 speechTarget={commentEditor.speechTarget}
+                attachments={commentEditor.attachments}
                 onVoiceSetupOpenChange={setVoiceSetupOpen}
                 onDraftChange={(comment) => {
                   draftCommentRef.current = comment;
                   commentEditor.onDraftChange?.(comment);
                 }}
                 onSubmit={(comment) => {
-                  if (!save(comment)) return false;
+                  if (!commentEditor.onSave(comment)) return false;
                   commentEditor.onOpenChange(false);
                   return true;
                 }}
-                {...(commentEditor.onSend
+                {...(commentEditor.onSaveAndSend
                   ? {
                       onSubmitAndSend: (comment: string) => {
-                        if (!save(comment)) return false;
-                        commentEditor.onSend?.();
+                        if (!commentEditor.onSaveAndSend?.(comment)) return false;
                         commentEditor.onOpenChange(false);
                         return true;
                       },

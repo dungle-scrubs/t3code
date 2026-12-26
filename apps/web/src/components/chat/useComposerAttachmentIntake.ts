@@ -116,7 +116,12 @@ export function useComposerAttachmentIntake(input: {
   /** Added ids get inline chips; committed ids also count files that replaced reattach markers. */
   readonly addComposerFilesToDraft: (
     files: ComposerFileAttachment[],
-    options?: { readonly allowDuplicates?: boolean; readonly addition?: AttachmentAddition },
+    options?: {
+      readonly allowDuplicates?: boolean;
+      readonly addition?: AttachmentAddition;
+      /** False leaves the chip to the caller, which inserts it as an editor edit. */
+      readonly appendReference?: boolean;
+    },
   ) => {
     readonly addedIds: ReadonlyArray<string>;
     readonly committedIds: ReadonlyArray<string>;
@@ -185,9 +190,9 @@ export function useComposerAttachmentIntake(input: {
       readonly source?: ChatFileAttachment["source"];
       readonly selection?: { start: number; end: number };
       readonly skipImageInlineChip?: boolean;
-      /** Citation Save needs the whole batch reserved before it closes or sends. */
-      readonly onImageBatchReserved?: () => void;
       readonly focus?: boolean;
+      /** Inserts file chips as an editor edit at the caret, so open chip popovers stay mounted. */
+      readonly fileChipsAtCaret?: boolean;
       /** Opened by a caller whose own preparation (a recording, a file read) came first. */
       readonly addition?: AttachmentAddition;
     },
@@ -349,10 +354,6 @@ export function useComposerAttachmentIntake(input: {
         reservedCount += 1;
       }
     }
-    if (options?.onImageBatchReserved && acceptedImages.length !== files.length) {
-      setThreadError(threadId, error ?? localPathFallbacks[0]?.fallbackError ?? null);
-      return notStaged;
-    }
     setThreadError(threadId, error);
     let insertedAny = false;
     let stagedCount = 0;
@@ -360,8 +361,12 @@ export function useComposerAttachmentIntake(input: {
       files: ComposerFileAttachment[],
       selection: { start: number; end: number } | undefined,
       addOptions?: { readonly allowDuplicates?: boolean; readonly addition?: AttachmentAddition },
+      atCaret?: ComposerAttachmentInsertion,
     ) => {
-      const { addedIds, committedIds } = addComposerFilesToDraft(files, addOptions);
+      const { addedIds, committedIds } = addComposerFilesToDraft(files, {
+        ...addOptions,
+        ...(atCaret ? { appendReference: false } : {}),
+      });
       const storedIds = new Set(addedIds);
       const storedFiles = files.filter((file) => storedIds.has(file.id));
       stagedCount += committedIds.length;
@@ -370,14 +375,24 @@ export function useComposerAttachmentIntake(input: {
           insertAttachmentReferences(
             storedFiles.map(fileContextReference),
             selection,
-            undefined,
+            atCaret,
             options?.focus,
           ) || insertedAny;
       }
+      // A question answer or another draft takes no chip here, so the capture may be unused.
+      atCaret?.dispose();
       return storedFiles;
     };
     if (acceptedFiles.length > 0) {
-      const storedFiles = addFilesToDraft(acceptedFiles, options?.selection, { addition });
+      // Only this synchronous pass keeps the caret; files read for repeats later append as usual.
+      const storedFiles = addFilesToDraft(
+        acceptedFiles,
+        options?.selection,
+        { addition },
+        options?.fileChipsAtCaret
+          ? composerEditorRef.current?.captureAttachmentInsertion()
+          : undefined,
+      );
       if (options?.source?._tag === "pasted-text" && storedFiles.length > 0) {
         const attached = storedFiles[0]!;
         toastManager.add({
@@ -514,7 +529,6 @@ export function useComposerAttachmentIntake(input: {
       };
     });
     addPreparingComposerImages(attachmentTargetKey, preparingImages);
-    options?.onImageBatchReserved?.();
     if (questionAttachmentTarget)
       changeQuestionAttachmentPreparation(questionAttachmentTarget, acceptedImages.length);
     // Capture before awaiting WSL path conversion so a failed conversion keeps the paste-time range,
