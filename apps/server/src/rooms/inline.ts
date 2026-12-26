@@ -65,6 +65,10 @@ interface MessageRow {
   readonly note: number;
   readonly aside: number;
   readonly allowed: number;
+  /** Text the thread model showed the user with `send_to_user`, part of its answer. */
+  readonly sent: number;
+  /** A message of the user's that carries a file participants cannot see. */
+  readonly filed: number;
 }
 
 /**
@@ -113,6 +117,9 @@ const readableText = (row: MessageRow) => {
     : null;
 };
 
+const WITHHELD_FOR_FILE =
+  "[An exchange here is left out: it involved a file the group cannot see.]";
+
 /**
  * What participants may read of finished turns, in order: the user's words and the answers, without
  * progress notes. A turn whose request they may not read is left out whole.
@@ -131,11 +138,15 @@ const readTurns = Effect.fn("Rooms.readTurns")(function* (
       readonly id: string;
       readonly final: number;
     }
-  >`SELECT r.ordinal, r.provider_instance_id AS instanceId, json_extract(r.payload_json,'$.modelSelection.model') AS model,
-        m.message_id AS id, m.role, json_extract(m.payload_json,'$.text') AS text, json_extract(m.payload_json,'$.context') AS context,
+  >`SELECT r.ordinal AS ordinal, r.provider_instance_id AS instanceId, json_extract(r.payload_json,'$.modelSelection.model') AS model,
+        m.message_id AS id, m.role AS role, json_extract(m.payload_json,'$.text') AS text, json_extract(m.payload_json,'$.context') AS context,
         m.message_id=json_extract(r.payload_json,'$.userMessageId') AS request,
         json_extract(t.payload_json,'$.phase') IS 'final_answer' AS final,
-        ${messageRules(sql)}
+        ${messageRules(sql)}, 0 AS sent,
+        (m.role='user' AND json_array_length(m.payload_json,'$.attachments')>0
+          AND json_extract(m.payload_json,'$.createdBy') IS 'user'
+          AND json_extract(m.payload_json,'$.creationSource') IN ('web','mobile')) AS filed,
+        coalesce(t.ordinal,-1) AS position
       FROM orchestration_v2_projection_runs r
       JOIN orchestration_v2_projection_messages m ON m.thread_id=r.thread_id AND m.run_id=r.run_id
       LEFT JOIN orchestration_v2_projection_turn_items t ON t.thread_id=r.thread_id AND t.run_id=r.run_id
@@ -144,7 +155,18 @@ const readTurns = Effect.fn("Rooms.readTurns")(function* (
         AND json_type(r.payload_json,'$.freshContext') IS NULL AND m.streaming=0
         AND (m.role='user' OR (m.role='assistant' AND t.status='completed' AND t.parent_item_id IS NULL
           AND json_type(t.payload_json,'$.delivery') IS NULL))
-      ORDER BY r.ordinal, coalesce(t.ordinal,-1), request DESC`.pipe(
+      UNION ALL
+      SELECT r.ordinal, r.provider_instance_id, json_extract(r.payload_json,'$.modelSelection.model'),
+        s.turn_item_id, 'assistant', json_extract(s.payload_json,'$.input.message'), NULL,
+        0, 1, 0, 0, 1, 1, 0, s.ordinal
+      FROM orchestration_v2_projection_runs r
+      JOIN orchestration_v2_projection_turn_items s ON s.thread_id=r.thread_id AND s.run_id=r.run_id
+      WHERE r.thread_id=${id} AND r.ordinal BETWEEN ${from} AND ${to} AND r.status='completed'
+        AND json_type(r.payload_json,'$.freshContext') IS NULL
+        AND s.type='dynamic_tool' AND s.status='completed' AND s.parent_item_id IS NULL
+        AND json_extract(s.payload_json,'$.toolName') LIKE '%send_to_user'
+        AND json_type(s.payload_json,'$.input.message')='text'
+      ORDER BY ordinal, position, request DESC`.pipe(
     Effect.tapError(() => Effect.logWarning("Could not read the thread's turns")),
     Effect.mapError(() => new RoomError({ message: "Could not read this conversation." })),
   );
@@ -152,17 +174,26 @@ const readTurns = Effect.fn("Rooms.readTurns")(function* (
     // A redirect can restart the turn and become its request, so the first message is what opened it.
     const turn = all.filter(inTurn);
     const opening = turn.find((row) => row.role === "user");
-    const last = turn.findLast((row) => row.role === "assistant");
+    const last = turn.findLast((row) => row.role === "assistant" && !row.sent);
     const messages: TurnMessage[] = [];
     let shared = false;
+    // Set while the answer to a message with a file is still owed its notice.
+    let unseenFile = false;
     for (const row of turn) {
       const user = row.role === "user";
       const text = readableText(row);
       // T3's and the provider's own notes are not the user's words, but the work they led to counts.
       if (user && row.note) shared ||= row === opening;
       // An answer to something participants may not read could repeat it.
-      else if (user) shared = text !== null;
-      if (row === opening && !shared) return [];
+      else if (user) {
+        shared = text !== null;
+        unseenFile = !shared && !!row.filed;
+      }
+      if (row === opening && !shared && !unseenFile) return [];
+      if (!user && !shared && unseenFile && (row.final || row === last)) {
+        messages.push({ id: `${row.id}:withheld`, user: false, text: WITHHELD_FOR_FILE });
+        unseenFile = false;
+      }
       if (text === null || (user ? !!row.note : !shared || !(row.final || row === last))) continue;
       messages.push({ id: row.id, user, text });
     }
