@@ -1047,7 +1047,15 @@ marker="$root/installed-commit"
 # Pro ran the app from the production worktree before installs moved to /Applications.
 legacy="$HOME/.local/share/worktrees/t3code/production/release/mac-arm64/T3 Code (Beta).app"
 # Processes whose executable lies inside the bundle, matched from the start of the path.
-bundle_pids() { ps -axo pid=,comm= | awk -v p="$1/Contents/" '{ pid = $1; sub(/^ *[0-9]+ /, ""); if (index($0, p) == 1) print pid }'; }
+# Device tools (agent-device, expo-device-hub) run their scripts on the app's executable and
+# outlive the app; they hold no app state, and counting them left the app closed after a quit.
+bundle_pids() { ps -axo pid=,args= | awk -v p="$1/Contents/" -v t="$profile/tools/" '{ pid = $1; sub(/^ *[0-9]+ /, ""); if (index($0, p) == 1 && index($0, t) == 0) print pid }'; }
+# A failed ps counts as running, so the app is never reopened over one still shutting down.
+main_running_at() {
+  local processes
+  processes=$(ps -axo args=) || return 0
+  awk -v e="$1/Contents/MacOS/T3 Code (Beta)" -v t="$profile/tools/" '($0 == e || index($0, e " ") == 1) && index($0, t) == 0 { found = 1 } END { exit !found }' <<< "$processes"
+}
 running_at() { [ -n "$(bundle_pids "$1")" ]; }
 running() { running_at "$app" || running_at "$legacy"; }
 # The app's window process runs the executable bare; helpers and servers run it with a script or flags.
@@ -1126,9 +1134,7 @@ before_swap_failed() {
       if healthy; then fail "$1"; fi
     fi
     # Both the window and its server run the main executable. Helpers have their own.
-    local processes
-    if processes=$(ps -axo comm=) &&
-       ! grep -Fx -e "$app/Contents/MacOS/T3 Code (Beta)" -e "$legacy/Contents/MacOS/T3 Code (Beta)" <<< "$processes" >/dev/null &&
+    if ! main_running_at "$app" && ! main_running_at "$legacy" &&
        ! lsof -t "$db" >/dev/null 2>&1; then
       reopen || fail restore-failed
       fail "$1"

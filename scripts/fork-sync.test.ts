@@ -867,6 +867,8 @@ describe("signed fork rollout", () => {
     "busy",
     "busy-db",
     "busy-server",
+    "tool-daemon",
+    "tool-daemon-backup-failed",
   ];
   it.each(installCases)("runs the installer against disposable files: %s", (mode) => {
     const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-rollback-"));
@@ -903,11 +905,16 @@ mv() {
 stat() { echo 1; }
 ps() {
   if [ "$mode" = busy ]; then
-    if [ "$2" = pid=,comm= ]; then printf '123 '; fi
+    if [ "$2" = pid=,args= ]; then printf '123 '; fi
     echo "$app/Contents/Frameworks/Helper"
   elif [ "$mode" = busy-server ]; then
-    if [ "$2" = pid=,comm= ]; then printf '123 '; fi
+    if [ "$2" = pid=,args= ]; then printf '123 '; fi
     echo "$app/Contents/MacOS/T3 Code (Beta)"
+  elif [[ "$mode" = tool-daemon* ]]; then
+    if [ "$2" = pid=,args= ]; then printf '123 '; fi
+    # comm shows the executable alone, as ps does for a script run on the app's binary.
+    if [ "$2" = comm= ]; then echo "$app/Contents/MacOS/T3 Code (Beta)"; return; fi
+    echo "$app/Contents/MacOS/T3 Code (Beta) $HOME/.t3/tools/agent-device/daemon.js"
   fi
 }
 lsof() {
@@ -917,9 +924,10 @@ lsof() {
 }
 osascript() { touch "$HOME/quit"; }
 
-cp() { if [ "$mode" = backup-failed ]; then return 1; fi; if [ "$1" = -cp ]; then shift; fi; command cp "$@"; }
+cp() { if [[ "$mode" = *backup-failed ]]; then return 1; fi; if [ "$1" = -cp ]; then shift; fi; command cp "$@"; }
 open() {
   if [[ "$mode" = busy-* ]]; then echo unexpected > "$HOME/opened"; return 1; fi
+  if [ "$mode" = tool-daemon-backup-failed ]; then echo opened >> "$HOME/opened"; fi
   if [ "$mode" = busy ]; then
     [ -f "$HOME/released" ] || return 1
     echo opened >> "$HOME/opened"
@@ -932,11 +940,11 @@ gui_running_at() { [ ! -f "$HOME/quit" ]; }
 sleep() { SECONDS=$((SECONDS + $1)); }
 healthy() {
   if [[ "$mode" = busy-* ]]; then return 1; fi
-  if [ "$mode" = busy ]; then
+  if [ "$mode" = busy ] || [ "$mode" = tool-daemon-backup-failed ]; then
     [ -f "$HOME/opened" ] || return 1
     touch "$HOME/verified"
   fi
-  [ "$mode" = ready ] || grep -q old "$app/version"
+  [ "$mode" = ready ] || [ "$mode" = tool-daemon ] || grep -q old "$app/version"
 }
 fail() {`,
         )
@@ -955,7 +963,8 @@ fail() {`,
       );
       expect(result.error).toBeUndefined();
       expect(NodeFS.existsSync(NodePath.join(home, "quit"))).toBe(mode !== "database-incompatible");
-      const ok = mode === "ready";
+      // A device tool on the app's executable outlives the app and must not block the install.
+      const ok = mode === "ready" || mode === "tool-daemon";
       expect(result.stdout.trim()).toBe(
         "INSTALL_RESULT " +
           (ok
@@ -964,13 +973,15 @@ fail() {`,
               ? "rolled-back"
               : mode.startsWith("busy-")
                 ? "busy"
-                : mode),
+                : mode === "tool-daemon-backup-failed"
+                  ? "backup-failed"
+                  : mode),
       );
       if (mode.startsWith("busy-")) {
         expect(NodeFS.existsSync(NodePath.join(home, "opened"))).toBe(false);
       }
       const read = (file: string) => NodeFS.readFileSync(file, "utf8").trim();
-      if (mode === "busy") {
+      if (mode === "busy" || mode === "tool-daemon-backup-failed") {
         expect(read(NodePath.join(home, "opened"))).toBe("opened");
         expect(NodeFS.existsSync(NodePath.join(home, "verified"))).toBe(true);
       }
