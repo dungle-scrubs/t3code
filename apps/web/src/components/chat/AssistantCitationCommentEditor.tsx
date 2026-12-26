@@ -29,7 +29,7 @@ import { ComposerContextActionsContext } from "../composerContextActions";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { assistantCitationCommentChanged } from "./assistantCitationCommentDismissal";
-import { ComposerAttachButton, ComposerAttachInput } from "./ComposerAttachmentStrip";
+import { ComposerAttachButton, ComposerAttachInput } from "./ComposerAttachButton";
 import { ComposerImageThumbnail } from "./ComposerImageThumbnail";
 import { ComposerDictationLevel } from "./ComposerSpeechButton";
 

@@ -278,9 +278,8 @@ import {
   ComposerCommandMenu,
   composerSuggestionOptionId,
 } from "./ComposerCommandMenu";
+import { ComposerAttachButton, ComposerAttachInput } from "./ComposerAttachButton";
 import {
-  ComposerAttachButton,
-  ComposerAttachInput,
   ComposerAttachmentFileList,
   ComposerAttachmentMediaRow,
   ComposerFilePreviewDialog,
