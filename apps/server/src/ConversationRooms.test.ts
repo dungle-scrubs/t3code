@@ -1061,7 +1061,7 @@ it.layer(layer)("Thread history for participants", (test) => {
           output: { content: [{ type: "text", text: '{"sentMessage":"Eleven findings"}' }] },
         })}),
         ('other','room','run',0,'dynamic_tool','completed','2026',${JSON.stringify({
-          toolName: "other.send_to_user",
+          toolName: "mcp__other__send_to_user",
           input: { message: "Not ours." },
           output: { content: [{ type: "text", text: '{"sentMessage":"x"}' }] },
         })})`;

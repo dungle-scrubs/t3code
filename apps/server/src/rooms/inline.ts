@@ -166,10 +166,9 @@ const readTurns = Effect.fn("Rooms.readTurns")(function* (
       WHERE r.thread_id=${id} AND r.ordinal BETWEEN ${from} AND ${to} AND r.status='completed'
         AND json_type(r.payload_json,'$.freshContext') IS NULL
         AND s.type='dynamic_tool' AND s.status='completed' AND s.parent_item_id IS NULL
-        AND (json_extract(s.payload_json,'$.toolName')='send_to_user'
-          OR json_extract(s.payload_json,'$.toolName') LIKE '%\\_\\_send\\_to\\_user' ESCAPE '\\')
+        AND json_extract(s.payload_json,'$.toolName') IN ('mcp__t3-code__send_to_user','t3-code.send_to_user')
         AND json_type(s.payload_json,'$.input.message')='text'
-        AND json_extract(s.payload_json,'$.output') LIKE '%sentMessage%'
+        AND json_type(s.payload_json,'$.output.isError') IS NOT 'true'
       ORDER BY ordinal, position, request DESC`.pipe(
     Effect.tapError(() => Effect.logWarning("Could not read the thread's turns")),
     Effect.mapError(() => new RoomError({ message: "Could not read this conversation." })),
