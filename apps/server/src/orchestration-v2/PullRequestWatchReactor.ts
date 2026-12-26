@@ -1090,7 +1090,9 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       return;
     }
     held = [];
-    const threads = yield* projections.getThreadsWithPullRequests();
+    const threads = yield* projections.getThreadsWithPullRequests(undefined, {
+      watchCandidatesOnly: true,
+    });
     const targets = threads.flatMap((thread) =>
       visibleThreadPullRequests(thread.pullRequests ?? []).flatMap((link) =>
         link.watch === undefined ||

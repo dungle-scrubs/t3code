@@ -243,7 +243,7 @@ function ProjectFaviconFallback({
         role="img"
         aria-hidden="true"
         className={cn(
-          "inline-flex size-3.5 shrink-0 items-center justify-center leading-none [container-type:size]",
+          "inline-flex size-3.5 shrink-0 items-center justify-center leading-none [container-type:size] container-unskipped",
           className,
         )}
       >
