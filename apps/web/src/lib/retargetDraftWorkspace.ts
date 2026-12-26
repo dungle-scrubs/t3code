@@ -1,3 +1,4 @@
+import { managedProjectsRoot } from "@t3tools/shared/path";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import type { T3ProjectFile } from "@t3tools/contracts/t3ProjectFile";
@@ -43,7 +44,7 @@ async function newThreadWorkspace(projectRef: ScopedProjectRef, signal: AbortSig
   const envMode = resolveNewThreadEnvMode({
     projectSettings,
     workspaceRoot: project?.workspaceRoot ?? null,
-    newProjectsRoot: serverConfig?.newProjectsRoot,
+    newProjectsRoot: managedProjectsRoot(serverConfig),
     projectHasThreads:
       readThreadShells().some(
         (thread) =>

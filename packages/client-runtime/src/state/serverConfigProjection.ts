@@ -309,7 +309,9 @@ export function applyServerConfigProjection(
       return Option.flatMap(current, (projection) => {
         // The same projection, so screens do not re-render, but still Some so the
         // session records this `none` and replays it to subscribers holding a warning.
-        const calm = worstHostPressureLevel(event.payload) === "none";
+        const calm =
+          event.payload.projectCapacity === undefined &&
+          worstHostPressureLevel(event.payload) === "none";
         if (calm && projection.config.hostPressure === undefined) return current;
         const { hostPressure: _previous, ...config } = projection.config;
         return Option.some({

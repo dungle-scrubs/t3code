@@ -24,7 +24,11 @@ import {
   type T3ProjectFile,
 } from "@t3tools/contracts/t3ProjectFile";
 import { readCustomModelEntries } from "./model.ts";
-import { isWindowsAbsolutePath, normalizeProjectPathForComparison } from "./path.ts";
+import {
+  WORKTREE_PROJECTS_ROOT,
+  isWindowsAbsolutePath,
+  normalizeProjectPathForComparison,
+} from "./path.ts";
 import { fallbackTextGenerationModelSelection } from "./serverSettings.ts";
 
 export type ProjectSettingSource = "environment" | "project" | "t3.json";
@@ -266,6 +270,9 @@ export function resolveNewThreadEnvMode(input: {
   }
   const root = normalizeProjectPathForComparison(input.newProjectsRoot);
   const folder = normalizeProjectPathForComparison(input.workspaceRoot);
+  if (root === WORKTREE_PROJECTS_ROOT) {
+    return /\/\.local\/share\/worktrees\/[^/]+\/main$/.test(folder) ? "local" : configured;
+  }
   const separator = isWindowsAbsolutePath(root) ? "\\" : "/";
   const prefix = root.endsWith(separator) ? root : `${root}${separator}`;
   const isNewProjectFolder =

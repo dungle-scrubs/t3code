@@ -20,6 +20,9 @@ import {
   isExplicitRelativePath,
   isHostPath,
   newProjectFolderName,
+  isWorktreeProjectsRoot,
+  WORKTREE_PROJECTS_ROOT,
+  managedProjectsRoot,
 } from "@t3tools/shared/path";
 import { parseUrl } from "@t3tools/shared/url";
 import { parseGitRemoteHost } from "@t3tools/source-control-core/shared/definition";
@@ -51,6 +54,36 @@ export function canCreateProjectInEnvironment(
   connectionPhase: EnvironmentConnectionPhase | null | undefined,
 ): boolean {
   return connectionPhase === "connected";
+}
+
+export function placementCapacity(
+  config: Pick<ServerConfig, "hostname" | "newProjectsRoot" | "settings"> | null | undefined,
+  pressure: ServerConfig["hostPressure"],
+) {
+  if (
+    managedProjectsRoot(config) !== WORKTREE_PROJECTS_ROOT ||
+    !/^(?:kevin-)?(?:mini|pro)(?:\.local)?$/i.test(config?.hostname ?? "") ||
+    pressure?.projectCapacity === undefined ||
+    [pressure.cpu, pressure.disk, pressure.io, pressure.memory].includes("severe")
+  )
+    return -1;
+  return pressure.projectCapacity;
+}
+
+export function githubCheckout(projects: ReadonlyArray<EnvironmentProject>, remoteUrl: string) {
+  const key = cloneUrlRepositoryPath(remoteUrl)?.toLowerCase();
+  if (!key || !/^github\.com\/[^/]+\/[^/]+$/.test(key)) return undefined;
+  return projects.find((project) => {
+    const identity = project.repositoryIdentity;
+    if (!identity || project.archivedAt != null) return false;
+    const origin = identity.origin?.canonicalKey ?? identity.canonicalKey;
+    return (
+      origin.toLowerCase() === key &&
+      (identity.rootPath === project.workspaceRoot ||
+        (!identity.rootPath &&
+          project.workspaceRoot.endsWith(`/.local/share/worktrees/${key.split("/").at(-1)}/main`)))
+    );
+  });
 }
 
 /**
@@ -110,6 +143,7 @@ export type AddProjectCloneFlow =
       readonly step: "repository";
       readonly environmentId: EnvironmentId;
       readonly source: AddProjectRemoteSource;
+      readonly automatic?: boolean;
     }
   | {
       readonly step: "confirm";
@@ -382,6 +416,8 @@ export function getCloneDestinationPath(
     return directoryPath;
   }
   const base = ensureBrowseDirectoryPath(directoryPath);
+  if (isWorktreeProjectsRoot(base) && !/[\\/]/.test(name) && name !== "." && name !== "..")
+    return `${base}${name}/main`;
   return `${base}${base.endsWith("\\") ? name.replaceAll("/", "\\") : name}`;
 }
 

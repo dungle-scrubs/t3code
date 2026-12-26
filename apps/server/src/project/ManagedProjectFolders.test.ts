@@ -55,6 +55,7 @@ const layerEnrichment = ProjectEnrichmentService.layer.pipe(
 const layerRealGit = GitVcsDriver.layer.pipe(Layer.provide(VcsProcess.layer));
 
 interface HarnessOptions {
+  readonly worktreeLayout?: boolean;
   readonly vcsProcess?: Layer.Layer<VcsProcess.VcsProcess>;
   readonly projects?: (
     real: ProjectService.ProjectService["Service"],
@@ -77,7 +78,14 @@ const layer = (baseDir: string, options?: HarnessOptions) =>
     Layer.provideMerge(layerGitWorkflow(options?.vcsProcess)),
     Layer.provideMerge(layerRealGit),
     Layer.provideMerge(SqlitePersistence.layerMemory),
-    Layer.provideMerge(ServerSettings.layerTest()),
+    Layer.provideMerge(
+      ServerSettings.layerTest(
+        options?.worktreeLayout
+          ? { worktreesDirectory: "~/.local/share/worktrees", addProjectBaseDirectory: "~/browse" }
+          : {},
+      ),
+    ),
+    Layer.provide(Layer.succeed(HostProcess.HomeDirectory, baseDir)),
     Layer.provideMerge(ServerConfig.layerTest(baseDir, baseDir)),
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
@@ -89,6 +97,7 @@ const withScratch = <A, E>(
     A,
     E,
     | ManagedProjectFolders.ManagedProjectFolders
+    | ServerSettings.ServerSettingsService
     | ProjectService.ProjectService
     | GitWorkflow.GitWorkflowService
     | NodeServices.NodeServices
@@ -368,6 +377,24 @@ const TEST_IDENTITY = {
 
 const gitOutput = (cwd: string, args: ReadonlyArray<string>) =>
   git(cwd, args).pipe(Effect.map((result) => result.stdout.trim()));
+
+it.effect("claims separate repo folders with main checkouts under the worktrees root", () =>
+  withScratch(
+    ({ baseDir }) =>
+      withGitEnv(
+        TEST_IDENTITY,
+        Effect.gen(function* () {
+          const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
+          const first = yield* folders.createNamedProject({ name: "Email" });
+          const second = yield* folders.createNamedProject({ name: "Email" });
+          assert.equal(first.workspaceRoot, `${baseDir}/.local/share/worktrees/email/main`);
+          assert.equal(second.workspaceRoot, `${baseDir}/.local/share/worktrees/email-2/main`);
+          assert.equal(yield* gitOutput(first.workspaceRoot, ["status", "--porcelain"]), "");
+        }),
+      ),
+    { worktreeLayout: true },
+  ),
+);
 
 it.effect("starts a named project as a committed repository, and suffixes a taken name", () =>
   withScratch(({ baseDir }) =>

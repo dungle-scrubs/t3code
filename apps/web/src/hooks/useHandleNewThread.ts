@@ -1,3 +1,4 @@
+import { managedProjectsRoot } from "@t3tools/shared/path";
 import {
   scopedProjectKey,
   scopeProjectRef,
@@ -223,7 +224,9 @@ export function createNewThreadHandler(router: AnyRouter) {
           projectFile,
         ),
         workspaceRoot: project?.workspaceRoot ?? null,
-        newProjectsRoot: environmentServerConfigs.get(projectRef.environmentId)?.newProjectsRoot,
+        newProjectsRoot: managedProjectsRoot(
+          environmentServerConfigs.get(projectRef.environmentId),
+        ),
         projectHasThreads:
           readThreadShells().some(
             (thread) =>

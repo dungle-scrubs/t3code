@@ -217,6 +217,19 @@ describe("resolveNewThreadEnvMode", () => {
     projectHasThreads: false,
   };
 
+  it("uses the primary checkout only for the first thread in a managed project", () => {
+    const project = {
+      ...newProject,
+      workspaceRoot: "/Users/me/.local/share/worktrees/email/main",
+      newProjectsRoot: "~/.local/share/worktrees",
+    };
+    expect(resolveNewThreadEnvMode(project)).toBe("local");
+    expect(resolveNewThreadEnvMode({ ...project, projectHasThreads: true })).toBe("worktree");
+    expect(
+      resolveNewThreadEnvMode({ ...project, workspaceRoot: project.workspaceRoot + "/task" }),
+    ).toBe("worktree");
+  });
+
   it("starts a new project's first thread in its checkout", () => {
     expect(resolveNewThreadEnvMode(newProject)).toBe("local");
     expect(

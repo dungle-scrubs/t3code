@@ -1,9 +1,11 @@
+import { WORKTREE_PROJECTS_ROOT } from "@t3tools/shared/path";
 import { useAtomValue } from "@effect/atom-react";
 import {
   addProjectRemoteSourceLabel,
   addProjectRemoteSourcePathHint,
   addProjectRemoteSourceProvider,
   type AddProjectRemoteSource,
+  githubCheckout,
   buildAddProjectRemoteSourceReadiness,
   buildProjectCreateCommand,
   canCreateProjectInEnvironment,
@@ -268,6 +270,7 @@ export function AddProjectScreen() {
                 onPress={() =>
                   navigation.push("AddProjectRepository", {
                     environmentId: selected.environmentId,
+                    ...(chosen === null && selected.capacity >= 0 ? { automatic: true } : {}),
                     source,
                   })
                 }
@@ -302,6 +305,27 @@ export function AddProjectRepositoryScreen() {
   const [error, setError] = useState<string | null>(null);
   const trimmed = input.trim();
 
+  const reuse = (url: string) => {
+    if (!params.automatic) return false;
+    const peers = appAtomRegistry.get(addProjectEnvironmentsAtom);
+    const match = githubCheckout(
+      appAtomRegistry
+        .get(environmentProjects.projectsAtom)
+        .filter(
+          (project) =>
+            peers.some(
+              (peer) =>
+                peer.environmentId === project.environmentId &&
+                peer.newProjectsRoot === WORKTREE_PROJECTS_ROOT &&
+                canCreateProjectInEnvironment(peer.connectionState),
+            ) && readEnvironmentScope(project.environmentId, AuthOrchestrationOperateScope),
+        ),
+      url,
+    );
+    if (!match) return false;
+    openNewChatOnProject(navigation, { environmentId: match.environmentId, projectId: match.id });
+    return true;
+  };
   const lookup = async () => {
     if (environment === null || trimmed.length === 0 || submitting) return;
     dismissKeyboard();
@@ -319,6 +343,7 @@ export function AddProjectRepositoryScreen() {
           ?.settings,
         projects: appAtomRegistry.get(environmentProjects.projectsAtom),
       });
+      if (reuse(remoteUrl)) return;
       navigation.push("AddProjectDestination", {
         environmentId: environment.environmentId,
         remoteUrl,
@@ -341,6 +366,7 @@ export function AddProjectRepositoryScreen() {
       setError(failureMessage(result));
       return;
     }
+    if (reuse(getDefaultCloneUrl(result.value))) return;
     navigation.push("AddProjectDestination", {
       environmentId: environment.environmentId,
       remoteUrl: getDefaultCloneUrl(result.value),
@@ -393,7 +419,11 @@ export function AddProjectRepositoryScreen() {
  * environment keeps the path last typed or browsed for it, seeded from its Add project folder.
  */
 function usePathInput(environment: AddProjectEnvironment | null, cloneDirectoryPath = "") {
-  const initialDirectory = getAddProjectInitialQuery(environment?.baseDirectory ?? null);
+  const initialDirectory = getAddProjectInitialQuery(
+    cloneDirectoryPath && environment?.newProjectsRoot === WORKTREE_PROJECTS_ROOT
+      ? WORKTREE_PROJECTS_ROOT
+      : (environment?.baseDirectory ?? null),
+  );
   const seed = getCloneDestinationPath(
     isExplicitRelativeProjectPath(initialDirectory) ? "~/" : initialDirectory,
     cloneDirectoryPath,

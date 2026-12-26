@@ -1,3 +1,5 @@
+import { WORKTREE_PROJECTS_ROOT } from "@t3tools/shared/path";
+import { managedProjectsRoot } from "@t3tools/shared/path";
 import { errorDisplayMessage, type MarkedText } from "@t3tools/client-runtime/errors";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
@@ -15,6 +17,8 @@ import {
   buildProjectCreateCommand,
   canCreateProjectInEnvironment,
   findExistingAddProject,
+  placementCapacity,
+  githubCheckout,
   getAddProjectInitialQuery,
   getCloneDestinationBrowsePath,
   getCloneDestinationPath,
@@ -121,6 +125,7 @@ import {
 } from "../../state/use-composer-drafts";
 
 interface EnvironmentOption {
+  readonly capacity: number;
   readonly environmentId: EnvironmentId;
   readonly label: string;
   readonly platform: string;
@@ -138,10 +143,12 @@ interface EnvironmentOption {
 
 const environmentBaseOrder = Order.mapInput(
   Order.Struct({
+    capacity: Order.Number,
     label: Order.String,
     environmentId: Order.String,
   }),
   (environment: EnvironmentOption) => ({
+    capacity: -environment.capacity,
     label: environment.label,
     environmentId: String(environment.environmentId),
   }),
@@ -365,7 +372,10 @@ function useBrowsePathInput(
   cloneDirectoryPath = pinnedDirectoryName,
 ) {
   const environmentId = environment?.environmentId ?? null;
-  const environmentBaseDirectory = environment?.baseDirectory ?? null;
+  const environmentBaseDirectory =
+    cloneDirectoryPath && environment?.newProjectsRoot === WORKTREE_PROJECTS_ROOT
+      ? WORKTREE_PROJECTS_ROOT
+      : (environment?.baseDirectory ?? null);
   const clonePathCaseSensitive = !isWindowsPlatform(environment?.platform ?? "");
   const initialDirectory = getAddProjectInitialQuery(environmentBaseDirectory);
   const seedPath = getCloneDestinationPath(
@@ -489,10 +499,15 @@ function useEnvironmentOptions(
       return {
         environmentId: connection.environmentId,
         label: connection.environmentLabel,
+        capacity:
+          readEnvironmentScope(connection.environmentId, AuthOrchestrationOperateScope) &&
+          readEnvironmentScope(connection.environmentId, AuthSourceControlWriteScope)
+            ? placementCapacity(config, config?.hostPressure)
+            : -1,
         platform: platformFromOs(config?.environment.platform.os ?? null),
         machine: resolveEnvironmentMachineKind(config ?? null),
         baseDirectory: config?.settings.addProjectBaseDirectory ?? null,
-        newProjectsRoot: config?.newProjectsRoot ?? null,
+        newProjectsRoot: managedProjectsRoot(config),
         connectionState: runtime?.connectionState ?? "available",
         connectionError: runtime?.connectionError ?? null,
         ...(runtime?.i18nConnectionError === undefined
@@ -518,6 +533,7 @@ function useEnvironmentOptions(
 function useSelectedEnvironment(requestedEnvironmentId: EnvironmentId | null): {
   readonly environmentOptions: ReadonlyArray<EnvironmentOption>;
   readonly selectedEnvironment: EnvironmentOption | null;
+  readonly automatic: boolean;
   readonly setSelectedEnvironmentId: (environmentId: EnvironmentId) => void;
 } {
   const [selectedEnvironmentId, setSelectedEnvironmentId] = useState(requestedEnvironmentId);
@@ -540,6 +556,7 @@ function useSelectedEnvironment(requestedEnvironmentId: EnvironmentId | null): {
   return {
     environmentOptions,
     selectedEnvironment,
+    automatic: selectedEnvironmentId === null && (selectedEnvironment?.capacity ?? -1) >= 0,
     setSelectedEnvironmentId,
   };
 }
@@ -568,6 +585,7 @@ function EmptyEnvironmentState() {
 function SourceControlRow(props: {
   readonly source: AddProjectRemoteSource;
   readonly selectedEnvironmentId: EnvironmentId;
+  readonly automatic: boolean;
   readonly ready: boolean;
   readonly hint: string;
   readonly isFirst: boolean;
@@ -615,6 +633,7 @@ function SourceControlRow(props: {
         navigation.dispatch(
           StackActions.push("AddProjectRepository", {
             environmentId: props.selectedEnvironmentId,
+            ...(props.automatic ? { automatic: "1" } : {}),
             source: props.source,
           }),
         )
@@ -625,7 +644,7 @@ function SourceControlRow(props: {
 
 export function AddProjectSourceScreen(props: { readonly environmentId?: string | string[] }) {
   const navigation = useNavigation();
-  const { environmentOptions, selectedEnvironment, setSelectedEnvironmentId } =
+  const { environmentOptions, selectedEnvironment, setSelectedEnvironmentId, automatic } =
     useSelectedEnvironment(stringParam(props.environmentId) as EnvironmentId | null);
   const canWriteSourceControl = useEnvironmentScope(
     selectedEnvironment?.environmentId ?? null,
@@ -753,6 +772,7 @@ export function AddProjectSourceScreen(props: { readonly environmentId?: string 
                 key={candidate}
                 source={candidate}
                 selectedEnvironmentId={selectedEnvironment.environmentId}
+                automatic={automatic}
                 ready={canCloneProject && readiness(candidate).ready}
                 hint={
                   !canCloneProject
@@ -984,6 +1004,7 @@ function useEnvironmentFromParam(
 }
 
 export function AddProjectRepositoryScreen(props: {
+  readonly automatic?: string;
   readonly environmentId?: string | string[];
   readonly source?: string | string[];
 }) {
@@ -996,6 +1017,28 @@ export function AddProjectRepositoryScreen(props: {
   const source = sourceFromParam(props.source);
   const projects = useProjects();
   const serverConfigs = useServerConfigs();
+  const openDraft = useOpenNewTaskDraft();
+  const peers = useEnvironmentOptions();
+  const reuse = (url: string) => {
+    if (props.automatic !== "1") return false;
+    const match = githubCheckout(
+      projects.filter(
+        (project) =>
+          peers.some(
+            (peer) =>
+              peer.environmentId === project.environmentId &&
+              peer.newProjectsRoot === WORKTREE_PROJECTS_ROOT,
+          ) && readEnvironmentScope(project.environmentId, AuthOrchestrationOperateScope),
+      ),
+      url,
+    );
+    if (!match) return false;
+    void openDraft(
+      { environmentId: match.environmentId, projectId: match.id, title: match.title },
+      originRoute,
+    );
+    return true;
+  };
   const discoveryState = useEnvironmentQuery(
     environment === null || source !== "url"
       ? null
@@ -1044,6 +1087,10 @@ export function AddProjectRepositoryScreen(props: {
         settings: serverConfigs.get(environment.environmentId)?.settings,
         projects,
       });
+      if (reuse(remoteUrl)) {
+        setIsSubmitting(false);
+        return;
+      }
       navigation.dispatch(
         StackActions.push("AddProjectDestination", {
           environmentId: environment.environmentId,
@@ -1077,6 +1124,7 @@ export function AddProjectRepositoryScreen(props: {
       setError(errorMessage(Cause.squash(result.cause), m));
     } else {
       const repository = result.value;
+      if (reuse(getDefaultCloneUrl(repository))) return;
       navigation.dispatch(
         StackActions.push("AddProjectDestination", {
           environmentId: environment.environmentId,
@@ -1254,7 +1302,10 @@ export function AddProjectNewScreen(props: { readonly environmentId?: string | s
   const [selectedEnvironmentId, setSelectedEnvironmentId] = useState(
     () => stringParam(props.environmentId) as EnvironmentId | null,
   );
-  const environment = resolveAddProjectEnvironment(environmentOptions, selectedEnvironmentId);
+  const environment = resolveAddProjectEnvironment(
+    [...environmentOptions].sort((a, b) => b.capacity - a.capacity),
+    selectedEnvironmentId,
+  );
   const createNew = useAtomCommand(projectEnvironment.createNew, { reportFailure: false });
   const checkPublishedAppAccess = useAtomCommand(sourceControlEnvironment.checkAppAccess, {
     reportFailure: false,

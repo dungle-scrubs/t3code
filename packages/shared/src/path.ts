@@ -273,3 +273,34 @@ export function resolveWorkspaceFilePath(path: string, workspaceRoot: string): s
   const base = workspaceRoot.replace(isWindows ? /[/\\]+$/ : /\/+$/, "");
   return isWindows ? `${base}\\${path.replaceAll("/", "\\")}` : `${base}/${path}`;
 }
+
+export const WORKTREE_PROJECTS_ROOT = "~/.local/share/worktrees";
+
+type ProjectLayoutSettings = {
+  readonly worktreesDirectory: string;
+  readonly ghqCloneLayout?: boolean;
+};
+
+export function usesWorktreeLayout(settings?: ProjectLayoutSettings) {
+  return (
+    settings?.worktreesDirectory?.replace(/\/+$/, "") === WORKTREE_PROJECTS_ROOT &&
+    !settings.ghqCloneLayout
+  );
+}
+
+export function cloneBaseDirectory(
+  settings?: ProjectLayoutSettings & { readonly addProjectBaseDirectory: string },
+) {
+  return usesWorktreeLayout(settings) ? WORKTREE_PROJECTS_ROOT : settings?.addProjectBaseDirectory;
+}
+
+export function managedProjectsRoot(
+  config?: { readonly settings: ProjectLayoutSettings; readonly newProjectsRoot?: string } | null,
+) {
+  if (config?.newProjectsRoot == null) return null;
+  return usesWorktreeLayout(config.settings) ? WORKTREE_PROJECTS_ROOT : config.newProjectsRoot;
+}
+
+export function isWorktreeProjectsRoot(path: string) {
+  return /(?:^|\/)\.local\/share\/worktrees\/?$/.test(path);
+}

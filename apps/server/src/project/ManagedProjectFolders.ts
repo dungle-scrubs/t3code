@@ -2,7 +2,13 @@ import { CommandId, ProjectId, type ThreadId } from "@t3tools/contracts/baseSche
 import { GitCommandError, type GitManagerServiceError } from "@t3tools/contracts/git";
 import type { ProjectScript } from "@t3tools/contracts/project";
 import { VcsProcessSpawnError } from "@t3tools/contracts/vcs";
-import { foldLatinDiacritics, newProjectFolderName } from "@t3tools/shared/path";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import {
+  usesWorktreeLayout,
+  WORKTREE_PROJECTS_ROOT,
+  foldLatinDiacritics,
+  newProjectFolderName,
+} from "@t3tools/shared/path";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -19,6 +25,7 @@ import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
+import { ServerSettingsService } from "../serverSettings.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -129,7 +136,8 @@ export class ManagedProjectFolders extends Context.Service<
         readonly workspaceRoot: string;
         readonly commitError?: string;
       },
-      NamedProjectError
+      NamedProjectError,
+      ServerSettingsService
     >;
   }
 >()("t3/project/ManagedProjectFolders") {}
@@ -410,43 +418,60 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const home = yield* HostProcess.HomeDirectory;
   const namedProjectsRoot = path.resolve(config.baseDir, "projects");
 
   const claimNamedFolder = Effect.fn("ManagedProjectFolders.claimNamedFolder")(function* (
     name: string,
   ) {
+    const settings = yield* ServerSettingsService;
+    const current = yield* settings.getSettings.pipe(
+      Effect.mapError((cause) => new NamedProjectFolderError({ folder: namedProjectsRoot, cause })),
+    );
+    const nested = usesWorktreeLayout(current);
+    const root = nested ? path.join(home, WORKTREE_PROJECTS_ROOT.slice(2)) : namedProjectsRoot;
+    const checkout = (folder: string) => (nested ? path.join(folder, "main") : folder);
     yield* fileSystem
-      .makeDirectory(namedProjectsRoot, { recursive: true })
-      .pipe(
-        Effect.mapError(
-          (cause) => new NamedProjectFolderError({ folder: namedProjectsRoot, cause }),
-        ),
-      );
+      .makeDirectory(root, { recursive: true })
+      .pipe(Effect.mapError((cause) => new NamedProjectFolderError({ folder: root, cause })));
     const folderName = newProjectFolderName(name);
     const claimed = yield* claimFreeFolder(
       (attempt) =>
         Effect.succeed(
           attempt > MAX_NAMED_FOLDER_ATTEMPTS
             ? Option.none()
-            : Option.some(
-                path.join(
-                  namedProjectsRoot,
-                  attempt === 1 ? folderName : `${folderName}-${attempt}`,
-                ),
-              ),
+            : Option.some(path.join(root, attempt === 1 ? folderName : `${folderName}-${attempt}`)),
         ),
       (folder, cause) => new NamedProjectFolderError({ folder, cause }),
       // A project whose folder was removed from disk still owns its path. Checked after the claim
       // because getByWorkspaceRoot fails on a missing folder.
       (folder) =>
-        projects.getByWorkspaceRoot(folder).pipe(
-          Effect.map(Option.isSome),
-          Effect.mapError((cause) => new NamedProjectFolderError({ folder, cause })),
-        ),
+        Effect.gen(function* () {
+          const workspaceRoot = checkout(folder);
+          const release = nested
+            ? fileSystem.remove(workspaceRoot).pipe(Effect.ignoreCause)
+            : Effect.void;
+          if (nested)
+            yield* fileSystem
+              .makeDirectory(workspaceRoot)
+              .pipe(
+                Effect.mapError(
+                  (cause) => new NamedProjectFolderError({ folder: workspaceRoot, cause }),
+                ),
+              );
+          const owner = yield* projects.getByWorkspaceRoot(workspaceRoot).pipe(
+            Effect.mapError(
+              (cause) => new NamedProjectFolderError({ folder: workspaceRoot, cause }),
+            ),
+            Effect.onError(() => release),
+          );
+          if (Option.isSome(owner)) yield* release;
+          return Option.isSome(owner);
+        }),
     );
-    if (Option.isSome(claimed)) return claimed.value;
+    if (Option.isSome(claimed)) return { workspaceRoot: checkout(claimed.value), nested };
     return yield* new NamedProjectFolderError({
-      folder: path.join(namedProjectsRoot, folderName),
+      folder: path.join(root, folderName),
       cause: `Every folder name for "${folderName}" is taken.`,
     });
   });
@@ -498,10 +523,13 @@ const make = Effect.gen(function* () {
   const createNamedProject: ManagedProjectFolders["Service"]["createNamedProject"] = Effect.fn(
     "ManagedProjectFolders.createNamedProject",
   )(function* (input) {
-    const workspaceRoot = yield* claimNamedFolder(input.name);
+    const { workspaceRoot, nested } = yield* claimNamedFolder(input.name);
     const removeFolder = fileSystem
       .remove(workspaceRoot, { recursive: true })
-      .pipe(Effect.ignoreCause);
+      .pipe(
+        Effect.andThen(nested ? fileSystem.remove(path.dirname(workspaceRoot)) : Effect.void),
+        Effect.ignoreCause,
+      );
     const prepared = yield* Effect.all([
       scaffoldRepository(workspaceRoot, input.name).pipe(
         Effect.mapError((cause) => new NamedProjectFolderError({ folder: workspaceRoot, cause })),

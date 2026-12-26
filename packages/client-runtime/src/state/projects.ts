@@ -178,6 +178,8 @@ export function isScratchProject(
 
 export function inferProjectTitleFromPath(value: string): string {
   const normalized = normalizeProjectPathForDispatch(value);
+  const checkout = /\/\.local\/share\/worktrees\/([^/]+)\/main\/?$/.exec(normalized);
+  if (checkout) return checkout[1]!;
   const absolutePath = splitAbsolutePath(normalized);
   if (absolutePath) {
     // A `//server/share` or `\\server\share` root has no segments of its own but is still named after its share.

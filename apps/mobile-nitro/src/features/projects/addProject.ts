@@ -1,8 +1,10 @@
+import { managedProjectsRoot } from "@t3tools/shared/path";
 import { connectionStatusText } from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   canCreateProjectInEnvironment,
   findExistingAddProject,
+  placementCapacity,
   type OfferedSourceControlProviders,
 } from "@t3tools/client-runtime/operations/projects";
 import { appSignInTargetForRemote } from "@t3tools/client-runtime/source-control-clients";
@@ -37,6 +39,7 @@ export type AnyStack = StackNavigationProp<Record<string, object | undefined>>;
 
 /** A machine a project can be added on, with the server settings Add project reads. */
 export interface AddProjectEnvironment {
+  readonly capacity: number;
   readonly environmentId: EnvironmentId;
   readonly label: string;
   /** `navigator.platform`-style, as the shared path helpers take it. */
@@ -73,9 +76,10 @@ export const addProjectEnvironmentsAtom = Atom.make((get) => {
         return {
           environmentId: environment.environmentId,
           label: environment.environmentLabel,
+          capacity: placementCapacity(config, config?.hostPressure),
           platform: platformFromOs(config?.environment.platform.os),
           baseDirectory: config?.settings.addProjectBaseDirectory ?? null,
-          newProjectsRoot: config?.newProjectsRoot ?? null,
+          newProjectsRoot: managedProjectsRoot(config),
           connectionState: environment.connectionState,
           status: canCreateProjectInEnvironment(environment.connectionState)
             ? null
@@ -101,6 +105,7 @@ export function sortAddProjectEnvironmentsByLabel(
 ): ReadonlyArray<AddProjectEnvironment> {
   return environments.toSorted(
     (left, right) =>
+      right.capacity - left.capacity ||
       left.label.localeCompare(right.label) ||
       String(left.environmentId).localeCompare(String(right.environmentId)),
   );

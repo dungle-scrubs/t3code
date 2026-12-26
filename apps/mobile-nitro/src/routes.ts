@@ -38,7 +38,11 @@ export type RootRoutes = {
 export type AddProjectRoutes = {
   AddProject: { readonly environmentId?: EnvironmentId } | undefined;
   /** `source` is a forge kind or "url". */
-  AddProjectRepository: { readonly environmentId: EnvironmentId; readonly source: string };
+  AddProjectRepository: {
+    readonly automatic?: boolean;
+    readonly environmentId: EnvironmentId;
+    readonly source: string;
+  };
   AddProjectDestination: {
     readonly environmentId: EnvironmentId;
     readonly remoteUrl: string;

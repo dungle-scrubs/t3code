@@ -26,7 +26,7 @@ import {
   addProjectRemoteSourceLabel,
   addProjectRemoteSourcePathHint,
   buildAddProjectRemoteSourceReadiness,
-  type AddProjectRemoteSource,
+  type AddProjectCloneFlow,
   type AddProjectRemoteSourceReadiness,
 } from "@t3tools/client-runtime/operations/projects";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
@@ -36,10 +36,7 @@ import {
   type KeybindingCommand,
   THREAD_JUMP_KEYBINDING_COMMANDS,
 } from "@t3tools/contracts/keybindings";
-import type {
-  SourceControlDiscoveryResult,
-  SourceControlRepositoryInfo,
-} from "@t3tools/contracts/sourceControl";
+import type { SourceControlDiscoveryResult } from "@t3tools/contracts/sourceControl";
 import { filterFilesystemBrowseEntries } from "@t3tools/client-runtime/state/filesystem";
 import { type ReactNode } from "react";
 import { mSource, msg } from "gt-react";
@@ -949,21 +946,6 @@ export interface AddProjectEnvironmentOption {
   readonly isConnected: boolean;
   readonly status: string;
 }
-
-export type AddProjectCloneFlow =
-  | {
-      readonly step: "repository";
-      readonly environmentId: EnvironmentId;
-      readonly source: AddProjectRemoteSource;
-    }
-  | {
-      readonly step: "confirm";
-      readonly environmentId: EnvironmentId;
-      readonly source: AddProjectRemoteSource;
-      readonly repositoryInput: string;
-      readonly repository: SourceControlRepositoryInfo | null;
-      readonly remoteUrl: string;
-    };
 
 export function remoteProjectInputPlaceholder(
   flow: AddProjectCloneFlow | null,

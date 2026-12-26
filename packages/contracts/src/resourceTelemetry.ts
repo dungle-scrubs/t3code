@@ -44,6 +44,8 @@ export type HostPressureSevereSince = typeof HostPressureSevereSince.Type;
 
 /** Whether work on the machine is stalling, by cause. Busy is not stalling. */
 export const HostPressure = Schema.Struct({
+  /** Coarse interactive placement score from Fleet. Missing when unavailable or unsafe. */
+  projectCapacity: Schema.optionalKey(NonNegativeInt),
   memory: HostPressureLevel,
   /** Runnable work waiting for a CPU. */
   cpu: HostPressureLevel,

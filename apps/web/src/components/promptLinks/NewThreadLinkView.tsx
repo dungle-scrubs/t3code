@@ -1,3 +1,4 @@
+import { managedProjectsRoot } from "@t3tools/shared/path";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -224,7 +225,7 @@ export function NewThreadLinkView({ link }: { readonly link: NewThreadLink }) {
           : undefined;
     const environmentId = environment?.environmentId ?? null;
     const serverConfig = environment?.serverConfig ?? null;
-    const newProjectsRoot = serverConfig?.newProjectsRoot ?? null;
+    const newProjectsRoot = managedProjectsRoot(serverConfig);
     if (environmentId === null || serverConfig === null || newProjectsRoot === null) {
       setState({
         status: "failed",

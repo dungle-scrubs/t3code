@@ -8,6 +8,7 @@ import * as Option from "effect/Option";
 
 import {
   findExistingAddProject,
+  githubCheckout,
   getCloneDestinationForPickedFolder,
   getCloneDestinationPath,
   getCloneDirectoryLeafName,
@@ -309,6 +310,9 @@ describe("add project shared logic", () => {
     expect(pick("C:\\Projects\\Repo", false)).toBe("C:\\Projects\\Repo\\");
     expect(pick("C:\\Projects", false)).toBe("C:\\Projects\\repo");
     expect(pick("/")).toBe("/repo");
+    expect(getCloneDestinationPath("~/.local/share/worktrees/", "email")).toBe(
+      "~/.local/share/worktrees/email/main",
+    );
   });
 
   it("finds existing projects by normalized path in the target environment", () => {
@@ -339,6 +343,20 @@ describe("add project shared logic", () => {
       },
     ];
 
+    const checkout = {
+      ...projects[0]!,
+      workspaceRoot: "/home/me/.local/share/worktrees/repo/main",
+      repositoryIdentity: {
+        canonicalKey: "github.com/owner/repo",
+        locator: {
+          source: "git-remote" as const,
+          remoteName: "origin",
+          remoteUrl: "git@github.com:owner/repo.git",
+        },
+      },
+    };
+    expect(githubCheckout([checkout], "https://github.com/owner/repo")).toBe(checkout);
+    expect(githubCheckout([checkout], "https://github.com/another/repo")).toBeUndefined();
     expect(findExistingAddProject({ projects, environmentId: env, path: "/repo" })?.id).toBe(
       "project",
     );

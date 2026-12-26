@@ -26,6 +26,8 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
@@ -702,10 +704,64 @@ function cgroup2MountPoint(mountInfo: string): string {
   return mounts.includes(CGROUP_ROOT) ? CGROUP_ROOT : (mounts[0] ?? CGROUP_ROOT);
 }
 
+const decodeFleetSample = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      at: Schema.String,
+      pressure: Schema.Struct({
+        memory: Schema.Literals([1, 2]),
+        performance_idle: Schema.Finite,
+        swap_out_bps: Schema.Finite,
+        disk_used_percent: Schema.Finite,
+        thermal: Schema.Literals(["nominal", "fair"]),
+      }),
+    }),
+  ),
+);
+
+export function projectCapacity(line: string, now: number) {
+  const sample = decodeFleetSample(line);
+  if (Option.isNone(sample)) return undefined;
+  const age = now - Date.parse(sample.value.at);
+  const {
+    performance_idle: idle,
+    swap_out_bps: swap,
+    disk_used_percent: disk,
+  } = sample.value.pressure;
+  if (!(
+    age >= 0 &&
+    age <= 15_000 &&
+    idle >= 0.1 &&
+    idle <= 1 &&
+    swap >= 0 &&
+    swap < 1_048_576 &&
+    disk >= 0 &&
+    disk < 85
+  ))
+    return undefined;
+  return Math.floor(idle * 4) + (disk < 75 ? 5 : 0);
+}
+
 const make = Effect.fn("makeHostResources")(function* () {
   const fs = yield* FileSystem.FileSystem;
   const platform = yield* HostProcess.Platform;
   const hostEnv = yield* HostProcess.Environment;
+  const home = yield* HostProcess.HomeDirectory;
+  const readCapacity = Effect.fnUntraced(
+    function* () {
+      const now = yield* Clock.currentTimeMillis;
+      const slot = String(Math.floor(now / 86_400_000) % 15).padStart(2, "0");
+      const file = yield* fs.open(`${home}/.local/state/fleet/signals/samples-${slot}.jsonl`);
+      const size = Number((yield* file.stat).size);
+      const limit = 64 * 1024;
+      const bytes = yield* file.readAlloc(limit, { position: BigInt(Math.max(0, size - limit)) });
+      if (Option.isNone(bytes)) return undefined;
+      const line = new TextDecoder().decode(bytes.value).split("\n").at(-2);
+      return line ? projectCapacity(line, now) : undefined;
+    },
+    Effect.scoped,
+    Effect.orElseSucceed(() => undefined),
+  );
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const agentScope = yield* AgentScope.AgentScope;
   const nativeTelemetry = yield* NativeTelemetryClient.NativeTelemetryClient;
@@ -1287,7 +1343,9 @@ const make = Effect.fn("makeHostResources")(function* () {
               }),
             ),
           );
+    const capacity = platform === "darwin" ? yield* readCapacity() : undefined;
     const pressure = {
+      ...(capacity === undefined ? {} : { projectCapacity: capacity }),
       ...next,
       ...(macMemory
         ? {

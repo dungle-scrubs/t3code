@@ -3891,6 +3891,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     shortcutPanelRef,
     threadByKey,
     visitedThreads,
+    routeThreadRef,
     routeDraftIdForRows,
   ]);
 

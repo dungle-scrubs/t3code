@@ -2114,6 +2114,8 @@ it.effect("matches an ASCII query against accented and differently cased branche
     const cwd = yield* makeTmpDir();
     yield* initRepoWithCommit(cwd);
     yield* git(cwd, ["branch", "Feature/Cafe-menu"]);
+    // Loose refs share one directory spelling on case-insensitive volumes.
+    yield* git(cwd, ["pack-refs", "--all"]);
     yield* git(cwd, ["branch", "feature/café"]);
     yield* git(cwd, ["branch", "other"]);
     const driver = yield* GitVcsDriver.GitVcsDriver;
@@ -9473,6 +9475,128 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           .pipe(Effect.flip);
         assert.match(rootError.detail, /not a drive root/);
       }),
+    );
+
+    it.effect(
+      "places auto worktrees beside a primary checkout at <worktrees directory>/<repo>/main",
+      () =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const pathService = yield* Path.Path;
+          const worktreesDirectory = yield* makeTmpDir("custom-worktrees-");
+          // The adopted model: the primary checkout sits in the configured directory, named main.
+          const primary = pathService.join(worktreesDirectory, "repository", "main");
+          yield* fileSystem.makeDirectory(primary, { recursive: true });
+          const { initialBranch } = yield* initRepoWithCommit(primary);
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+
+          const created = yield* driver.createWorktree(
+            {
+              cwd: primary,
+              path: null,
+              refName: initialBranch,
+              newRefName: "feature/beside-main",
+            },
+            { worktreesDirectory },
+          );
+          const repoDir = pathService.dirname(primary);
+          assert.equal(pathService.dirname(created.worktree.path), repoDir);
+          assert.match(
+            pathService.basename(created.worktree.path),
+            /^feature-beside-main-[0-9a-f]{16}$/,
+          );
+          assert.equal(
+            yield* git(created.worktree.path, ["branch", "--show-current"]),
+            "feature/beside-main",
+          );
+
+          // A linked task shares the primary's common dir without being main itself,
+          // so its own auto worktree still lands beside main instead of nesting under
+          // the task worktree's folder name.
+          const fromTask = yield* driver.createWorktree(
+            {
+              cwd: created.worktree.path,
+              path: null,
+              refName: initialBranch,
+              newRefName: "feature/from-task",
+            },
+            { worktreesDirectory },
+          );
+          assert.equal(pathService.dirname(fromTask.worktree.path), repoDir);
+          assert.match(
+            pathService.basename(fromTask.worktree.path),
+            /^feature-from-task-[0-9a-f]{16}$/,
+          );
+          assert.equal(
+            yield* git(fromTask.worktree.path, ["branch", "--show-current"]),
+            "feature/from-task",
+          );
+
+          // Explicit paths stay as given, also from the primary checkout.
+          const explicitPath = pathService.join(worktreesDirectory, "explicit-target");
+          const explicit = yield* driver.createWorktree(
+            {
+              cwd: primary,
+              path: explicitPath,
+              refName: initialBranch,
+              newRefName: "feature/explicit",
+            },
+            { worktreesDirectory },
+          );
+          assert.equal(explicit.worktree.path, explicitPath);
+        }).pipe(withGitFileProtocol),
+    );
+
+    it.effect("keeps generated worktrees under the checkout basename for unrelated roots", () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const pathService = yield* Path.Path;
+        const worktreesDirectory = yield* makeTmpDir("custom-worktrees-");
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+
+        // A repository outside the configured directory keeps the default placement.
+        const outside = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(outside);
+        const outsideCreated = yield* driver.createWorktree(
+          { cwd: outside, path: null, refName: initialBranch, newRefName: "feature/outside" },
+          { worktreesDirectory },
+        );
+        assert.equal(
+          pathService.dirname(outsideCreated.worktree.path),
+          pathService.join(worktreesDirectory, pathService.basename(outside)),
+        );
+
+        // A checkout named main but not directly under <directory>/<repo> keeps it too.
+        const nestedMain = pathService.join(worktreesDirectory, "repository", "sub", "main");
+        yield* fileSystem.makeDirectory(nestedMain, { recursive: true });
+        const { initialBranch: nestedBranch } = yield* initRepoWithCommit(nestedMain);
+        const nestedCreated = yield* driver.createWorktree(
+          {
+            cwd: nestedMain,
+            path: null,
+            refName: nestedBranch,
+            newRefName: "feature/nested-main",
+          },
+          { worktreesDirectory },
+        );
+        assert.equal(
+          pathService.dirname(nestedCreated.worktree.path),
+          pathService.join(worktreesDirectory, "main"),
+        );
+
+        // So does a checkout directly under the directory whose folder is not main.
+        const trunk = pathService.join(worktreesDirectory, "repository", "trunk");
+        yield* fileSystem.makeDirectory(trunk, { recursive: true });
+        const { initialBranch: trunkBranch } = yield* initRepoWithCommit(trunk);
+        const trunkCreated = yield* driver.createWorktree(
+          { cwd: trunk, path: null, refName: trunkBranch, newRefName: "feature/trunk" },
+          { worktreesDirectory },
+        );
+        assert.equal(
+          pathService.dirname(trunkCreated.worktree.path),
+          pathService.join(worktreesDirectory, "trunk"),
+        );
+      }).pipe(withGitFileProtocol),
     );
 
     it.effect(

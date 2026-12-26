@@ -19,6 +19,8 @@ import {
   getCloneDirectoryLeafName,
   getCloneDirectoryPath,
   getDefaultCloneUrl,
+  githubCheckout,
+  placementCapacity,
   getNewProjectPathPreview,
   getNewProjectPublishTarget,
   getNewProjectPublishTargets,
@@ -30,6 +32,7 @@ import {
   addProjectRemoteSourcePathHint,
   addProjectRemoteSourceProvider,
   sortAddProjectProviderSources,
+  type AddProjectCloneFlow,
   type AddProjectRemoteSource,
   type AddProjectRemoteSourceReadiness,
 } from "@t3tools/client-runtime/operations/projects";
@@ -185,7 +188,13 @@ import {
   isUnsupportedWindowsProjectPath,
   resolveProjectPathForDispatch,
 } from "@t3tools/client-runtime/state/projects";
-import { resolvePastedPath } from "@t3tools/shared/path";
+import { environmentHostPressureAtom } from "../state/presentation";
+import {
+  WORKTREE_PROJECTS_ROOT,
+  cloneBaseDirectory,
+  managedProjectsRoot,
+  resolvePastedPath,
+} from "@t3tools/shared/path";
 import {
   dispatchCommandPalette,
   getCommandPaletteReturnFocus,
@@ -242,7 +251,6 @@ import {
   createCommandPaletteSearchState,
   type CommandPaletteGroup,
   resolveAddProjectEntry,
-  type AddProjectCloneFlow,
   type AddProjectEnvironmentOption,
   buildPaletteRemoteSourceReadiness,
   errorMessage,
@@ -880,10 +888,28 @@ function OpenCommandPaletteDialog(props: {
 
     return options;
   })();
+  const pressures = useAtomValue(environmentHostPressureAtom);
+  const targets = addProjectEnvironmentOptions
+    .flatMap((option) => {
+      const id = option.environmentId;
+      const config = serverConfigs.get(id);
+      const capacity = placementCapacity(config, pressures.get(id));
+      if (
+        capacity < 0 ||
+        !readEnvironmentScope(id, AuthOrchestrationOperateScope) ||
+        !readEnvironmentScope(id, AuthSourceControlWriteScope)
+      )
+        return [];
+      return [{ ...option, capacity }];
+    })
+    .sort((a, b) => b.capacity - a.capacity);
+  const suggested = useOrderWhileOpen(targets, (option) => option.environmentId, true)[0];
   const defaultAddProjectEnvironmentId =
+    suggested?.environmentId ??
     addProjectEnvironmentOptions
       .filter((option) => option.isConnected)
-      .toSorted(compareAddProjectEnvironmentBaseOrder)[0]?.environmentId ?? null;
+      .toSorted(compareAddProjectEnvironmentBaseOrder)[0]?.environmentId ??
+    null;
   const wslAddProjectEnvironmentOption =
     addProjectEnvironmentOptions
       .filter((option) => {
@@ -1318,9 +1344,10 @@ function OpenCommandPaletteDialog(props: {
   const startAddProjectClone = (
     environmentId: EnvironmentId,
     source: AddProjectRemoteSource,
+    automatic: boolean,
   ): void => {
     setAddProjectEnvironmentId(environmentId);
-    setAddProjectCloneFlow({ step: "repository", environmentId, source });
+    setAddProjectCloneFlow({ step: "repository", environmentId, source, automatic });
     pushPaletteView({
       addonIcon: remoteProjectSourceIcon(source, ADDON_ICON_CLASS),
       groups: [],
@@ -1329,8 +1356,9 @@ function OpenCommandPaletteDialog(props: {
   };
 
   const newProjectsRootFor = (environmentId: EnvironmentId | null): string | null =>
-    environments.find((environment) => environment.environmentId === environmentId)?.serverConfig
-      ?.newProjectsRoot ?? null;
+    managedProjectsRoot(
+      environments.find((environment) => environment.environmentId === environmentId)?.serverConfig,
+    );
 
   const offeredProvidersFor = (environmentId: EnvironmentId | null) =>
     environments.find((environment) => environment.environmentId === environmentId)?.serverConfig
@@ -1359,6 +1387,7 @@ function OpenCommandPaletteDialog(props: {
   const buildAddProjectSourceGroups = (
     environmentId: EnvironmentId,
     readinessBySource: AddProjectRemoteSourceReadiness,
+    automatic = false,
   ): CommandPaletteView["groups"] => {
     const localFolderItemValue = `action:add-project:${environmentId}:local`;
     const sourceItems: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [
@@ -1455,7 +1484,7 @@ function OpenCommandPaletteDialog(props: {
         ...(titleTrailingContent ? { titleTrailingContent } : {}),
         keepOpen: true,
         run: async () => {
-          startAddProjectClone(environmentId, source);
+          startAddProjectClone(environmentId, source, automatic);
         },
       });
     }
@@ -1534,6 +1563,16 @@ function OpenCommandPaletteDialog(props: {
   );
 
   const addProjectEnvironmentGroups = [
+    ...(suggested
+      ? buildAddProjectSourceGroups(
+          suggested.environmentId,
+          buildPaletteRemoteSourceReadiness(
+            browseEnvironmentId === suggested.environmentId ? sourceControlDiscovery.data : null,
+            messages,
+          ),
+          true,
+        ).map((group) => ({ ...group, value: ADD_PROJECT_ENTRY_GROUP, label: suggested.label }))
+      : []),
     {
       value: "environments",
       label: gt`Environments`,
@@ -1608,9 +1647,8 @@ function OpenCommandPaletteDialog(props: {
   };
 
   const openNewProjectFlow = () => {
-    const defaultOption = newProjectEnvironmentOptions.toSorted(
-      compareAddProjectEnvironmentBaseOrder,
-    )[0];
+    const defaultOption =
+      suggested ?? newProjectEnvironmentOptions.toSorted(compareAddProjectEnvironmentBaseOrder)[0];
     if (defaultOption) startNewProject(defaultOption.environmentId, null);
   };
 
@@ -2687,6 +2725,39 @@ function OpenCommandPaletteDialog(props: {
     if (created.value) closeProjectView();
   }
 
+  async function openMatchingCheckout(remoteUrl: string) {
+    if (managedProjectsRoot(browseEnvironment?.serverConfig) !== WORKTREE_PROJECTS_ROOT)
+      return false;
+    const automatic = addProjectCloneFlow?.step === "repository" && addProjectCloneFlow.automatic;
+    const existing = githubCheckout(
+      projects
+        .filter(
+          (project) =>
+            (automatic || project.environmentId === browseEnvironmentId) &&
+            connectedEnvironmentIds.has(project.environmentId) &&
+            readEnvironmentScope(project.environmentId, AuthOrchestrationOperateScope) &&
+            managedProjectsRoot(serverConfigs.get(project.environmentId)) ===
+              WORKTREE_PROJECTS_ROOT,
+        )
+        .toSorted(
+          (a, b) =>
+            Number(b.environmentId === browseEnvironmentId) -
+            Number(a.environmentId === browseEnvironmentId),
+        ),
+      remoteUrl,
+    );
+    if (!existing) return false;
+    await handleAddProjectForEnvironment({
+      environmentId: existing.environmentId,
+      rawCwd: existing.workspaceRoot,
+      platform: getEnvironmentBrowsePlatform(
+        serverConfigs.get(existing.environmentId)?.environment.platform.os,
+      ),
+      currentProjectCwd: null,
+    });
+    return true;
+  }
+
   function getDefaultCloneDestination(
     environmentId: EnvironmentId,
     remoteUrl: string,
@@ -2694,7 +2765,7 @@ function OpenCommandPaletteDialog(props: {
   ): string {
     const environment = environments.find((candidate) => candidate.environmentId === environmentId);
     return getCloneDestinationPath(
-      getAddProjectInitialQueryForEnvironment(environmentId),
+      getAddProjectInitialQuery(cloneBaseDirectory(environment?.serverConfig?.settings)),
       getCloneDirectoryPath(
         remoteUrl,
         environment?.serverConfig?.settings.ghqCloneLayout === true,
@@ -2749,6 +2820,7 @@ function OpenCommandPaletteDialog(props: {
           settings: browseEnvironment?.serverConfig?.settings,
           projects,
         });
+        if (await openMatchingCheckout(remoteUrl)) return;
         const destinationPath = getDefaultCloneDestination(
           addProjectCloneFlow.environmentId,
           remoteUrl,
@@ -2792,6 +2864,7 @@ function OpenCommandPaletteDialog(props: {
       }
       const repository = lookupResult.value;
       const remoteUrl = getDefaultCloneUrl(repository);
+      if (await openMatchingCheckout(remoteUrl)) return;
       const destinationPath = getDefaultCloneDestination(
         addProjectCloneFlow.environmentId,
         remoteUrl,

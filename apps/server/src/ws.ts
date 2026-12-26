@@ -4665,14 +4665,12 @@ const layerWsRpc = (
               ),
             ),
           [WS_METHODS.projectsCreateNew]: (input) =>
-            managedFolders
-              .createNamedProject(input)
-              .pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new OrchestrationDispatchCommandError({ message: cause.message, cause }),
-                ),
+            managedFolders.createNamedProject(input).pipe(
+              Effect.provideService(ServerSettings.ServerSettingsService, serverSettings),
+              Effect.mapError(
+                (cause) => new OrchestrationDispatchCommandError({ message: cause.message, cause }),
               ),
+            ),
           [WS_METHODS.threadsMoveWorkspace]: (input) =>
             threadWorkspace
               .moveWorkspace(input)

@@ -1280,3 +1280,23 @@ describe("HostResources pressure on macOS", () => {
     }).pipe(Effect.provide(layerDarwin({ memoryPressureLevel: answersOnce(4) }))),
   );
 });
+
+it("only recommends fresh Fleet samples with usable interactive capacity", () => {
+  const at = "2026-12-26T00:00:00Z";
+  const now = Date.parse(at);
+  const sample = (memory: number) =>
+    JSON.stringify({
+      at,
+      pressure: {
+        memory,
+        performance_idle: 0.8,
+        swap_out_bps: 0,
+        disk_used_percent: 60,
+        thermal: "nominal",
+      },
+    });
+  expect(HostResources.projectCapacity(sample(2), now)).toBeDefined();
+  expect(HostResources.projectCapacity(sample(4), now)).toBeUndefined();
+  expect(HostResources.projectCapacity(sample(1), now + 15001)).toBeUndefined();
+  expect(HostResources.projectCapacity("partial", now)).toBeUndefined();
+});

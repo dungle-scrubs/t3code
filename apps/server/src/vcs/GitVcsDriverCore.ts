@@ -10919,8 +10919,22 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         if (Buffer.byteLength(prefix + character) > 23) break;
         prefix += character;
       }
-      const basePath = path.join(parentDir, repoName, `${prefix}-${Hex.encode(hash).slice(0, 16)}`);
-      return basePath;
+      const leaf = `${prefix}-${Hex.encode(hash).slice(0, 16)}`;
+      // A primary checkout placed directly at <worktreesDirectory>/<repo>/main keeps its
+      // generated worktrees beside it, also when one is created from a linked task worktree,
+      // which shares that common dir without sitting at .../<repo>/main itself. Unrelated
+      // roots keep the folder named after the checkout; explicit paths never reach this.
+      const commonDir = yield* resolveCommonDir;
+      if (commonDir !== null) {
+        const primaryCheckout = path.dirname(commonDir);
+        if (path.basename(primaryCheckout) === "main") {
+          const repoDir = path.dirname(primaryCheckout);
+          if (path.dirname(repoDir) === parentDir) {
+            return path.join(parentDir, path.basename(repoDir), leaf);
+          }
+        }
+      }
+      return path.join(parentDir, repoName, leaf);
     });
     const newRefName = input.newRefName;
     // Read sparse patterns before the branch exists so a missing pattern file leaves nothing behind.
