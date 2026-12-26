@@ -3482,11 +3482,14 @@ export const layer: Layer.Layer<
           // Like pending history, pending images need a prompt; native resume carries none.
           const prompted = context !== "" || missedAttachments.length > 0;
           // A resume that must be prompted still needs a request, or the agent has nothing to do.
-          // The run start may have added to the user's text, such as the group note.
-          const sent = turnInput.message.text;
           const requestText =
-            turnInput.resume && prompted && userText === "" ? RESUME_PROMPT + sent : sent;
-          const text = slashCommand ? sent : withInlineContext(context, requestText);
+            turnInput.resume && prompted && userText === "" ? RESUME_PROMPT : userText;
+          // The run start may have added to the user's text, such as the group note. A resume
+          // carries no text of its own.
+          const added = turnInput.message.text.startsWith(userText)
+            ? turnInput.message.text.slice(userText.length)
+            : "";
+          const text = (slashCommand ? userText : withInlineContext(context, requestText)) + added;
           let offerRecorded = false;
           const onPromptOffer = Effect.suspend(() => {
             // An adapter can send the same prompt again, also after its delivery was recorded.
@@ -3531,7 +3534,9 @@ export const layer: Layer.Layer<
                       ? {}
                       : { attachments: [...missedAttachments, ...turnInput.message.attachments] }),
                   },
-                  ...(text === sent ? {} : { inlineContextLength: text.length - sent.length }),
+                  ...(text === userText + added
+                    ? {}
+                    : { inlineContextLength: text.length - added.length - userText.length }),
                   ...(delivery.inlineHandoffs.length === 0 ? {} : { onPromptOffer }),
                 });
           yield* operation.pipe(
