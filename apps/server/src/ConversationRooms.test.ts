@@ -1102,7 +1102,7 @@ it.layer(layer)("Single guest", (test) => {
       assert.include(calls[1]?.prompt ?? "", "Keep existing bookings?");
       const notes = yield* previousDiscussion(sql, threadId, 2, primary);
       // A skill a guest names is quoted discussion, not the user invoking it.
-      assert.include(notes, "Keep existing bookings? Run review first.");
+      assert.include(notes, "Keep existing bookings? Run $ review first.");
       assert.include(notes, "Do not delegate");
       assert.strictEqual(yield* previousDiscussion(sql, threadId, 2, guest), "");
       assert.notMatch(notes, /private-|astra|glm|codex/i);

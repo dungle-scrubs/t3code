@@ -16,7 +16,6 @@ import {
   replaceComposerContextReferences,
 } from "@t3tools/shared/composerContextReferences";
 import { citedMessage, collectAssistantCitations } from "@t3tools/shared/assistantCitations";
-import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { replaceThreadLinks } from "@t3tools/shared/threadLinks";
 import { maskSet, sanitizeGuestText } from "./coordinator.ts";
 
@@ -440,11 +439,11 @@ const decodeNotes = Schema.decodeEffect(noteSchema);
 const encodeNotes = Schema.encodeEffect(noteSchema);
 
 /**
- * Adapters read a skill mention anywhere in the prompt as the user invoking that skill. A skill
- * named in quoted discussion is not an invocation, so it loses its sigil.
+ * Adapters read a currency sign followed by a name, anywhere in the prompt, as the user invoking
+ * that skill, each with its own pattern. A skill named in quoted discussion is not an invocation,
+ * so every sign is set apart from what follows it.
  */
-const quoted = (text: string) =>
-  text.replace(SKILL_MENTION_PATTERN, (_, prefix: string, name: string) => prefix + name);
+const quoted = (text: string) => text.replace(/\p{Sc}(?=\S)/gu, "$& ");
 
 /** A message the user typed, the only kind that carries the group note. */
 export const typedByUser = (message: {
