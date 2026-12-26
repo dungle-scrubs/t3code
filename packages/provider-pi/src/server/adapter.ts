@@ -3611,7 +3611,12 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           sessionFile: string,
           source: Pick<
             ProviderAdapter.ProviderAdapterTurnInput,
-            "message" | "inlineContextLength" | "appThread" | "threadId" | "runId"
+            | "message"
+            | "inlineContextLength"
+            | "appendedContextLength"
+            | "appThread"
+            | "threadId"
+            | "runId"
           >,
         ) {
           if (!(yield* promptSuggestionsEnabled)) return;
