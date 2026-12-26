@@ -1074,7 +1074,7 @@ it.layer(layer)("Thread history for participants", (test) => {
         })}),
         ('code-mode','room','run',1,'dynamic_tool','completed','2026',${JSON.stringify({
           toolName: "execute",
-          output: '{"sentMessage":"Sent from code mode."}',
+          output: '{"sent\\u004dessage":"Sent from code mode."}',
         })}),
         ('widget','room','run',4,'dynamic_tool','completed','2026',${JSON.stringify({
           toolName: "execute",

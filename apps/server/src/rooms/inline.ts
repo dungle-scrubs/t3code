@@ -184,7 +184,8 @@ const readTurns = Effect.fn("Rooms.readTurns")(function* (
       WHERE r.thread_id=${id} AND r.ordinal BETWEEN ${from} AND ${to} AND r.status='completed'
         AND json_type(r.payload_json,'$.freshContext') IS NULL
         AND s.type='dynamic_tool' AND s.status='completed' AND s.parent_item_id IS NULL
-        AND s.payload_json LIKE '%sentMessage%'
+        AND (json_extract(s.payload_json,'$.toolName')='execute'
+          OR instr(json_extract(s.payload_json,'$.toolName'),'send_to_user')>0)
       ORDER BY ordinal, position, request DESC`.pipe(
     Effect.tapError(() => Effect.logWarning("Could not read the thread's turns")),
     Effect.mapError(() => new RoomError({ message: "Could not read this conversation." })),
