@@ -1058,12 +1058,36 @@ it.layer(layer)("Thread history for participants", (test) => {
         VALUES ('sent','room','run',0,'dynamic_tool','completed','2026',${JSON.stringify({
           toolName: "mcp__t3-code__send_to_user",
           input: { message: "Eleven findings, shown mid-turn." },
-          output: { content: [{ type: "text", text: '{"sentMessage":"Eleven findings"}' }] },
+          output: {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({ sentMessage: "Eleven findings, shown mid-turn." }),
+              },
+            ],
+          },
         })}),
         ('other','room','run',0,'dynamic_tool','completed','2026',${JSON.stringify({
           toolName: "mcp__other__send_to_user",
           input: { message: "Not ours." },
-          output: { content: [{ type: "text", text: '{"sentMessage":"x"}' }] },
+          output: { content: [{ type: "text", text: '{"sentMessage":"Not ours."}' }] },
+        })}),
+        ('code-mode','room','run',1,'dynamic_tool','completed','2026',${JSON.stringify({
+          toolName: "execute",
+          output: '{"sent\\u004dessage":"Sent from code mode."}',
+        })}),
+        ('widget','room','run',4,'dynamic_tool','completed','2026',${JSON.stringify({
+          toolName: "execute",
+          output: '{"sentMessage":"Hidden behind a widget.","homeWidgetId":"widget-1"}',
+        })}),
+        ('oversized','room','run',3,'dynamic_tool','completed','2026',${JSON.stringify({
+          toolName: "execute",
+          output: JSON.stringify({ sentMessage: "Past the size limit.", rest: "x".repeat(17_000) }),
+        })}),
+        ('failed','room','run',2,'dynamic_tool','completed','2026',${JSON.stringify({
+          toolName: "mcp__t3-code__send_to_user",
+          input: { message: "Never shown." },
+          output: { isError: true, content: [{ type: "text", text: "too long" }] },
         })})`;
         yield* seedExchange({
           run: "run-2",
@@ -1090,7 +1114,11 @@ it.layer(layer)("Thread history for participants", (test) => {
           "[An exchange here is left out: it involved a file the group cannot see.]",
         );
         assert.notInclude(text.join("\n"), "Group menu");
+        assert.include(text, "Sent from code mode.");
         assert.notInclude(text, "Not ours.");
+        assert.notInclude(text, "Never shown.");
+        assert.notInclude(text, "Past the size limit.");
+        assert.notInclude(text, "Hidden behind a widget.");
         const local = yield* threadHistory(
           sql,
           threadId,

@@ -19,6 +19,11 @@ import { citedMessage, collectAssistantCitations } from "@t3tools/shared/assista
 import { SKILL_TRAILING_BOUNDARY } from "@t3tools/shared/composerInlineTokens";
 import { SCRIPT_PUNCTUATION } from "@t3tools/shared/markdownLinks";
 import { replaceThreadLinks } from "@t3tools/shared/threadLinks";
+import {
+  homeWidgetIdFromToolItem,
+  htmlRenderFromToolItem,
+  sentMessageFromToolItem,
+} from "@t3tools/shared/toolOutput";
 import { maskSet, sanitizeGuestText } from "./coordinator.ts";
 
 const neutralReference = "an earlier thread";
@@ -121,6 +126,15 @@ const readableText = (row: MessageRow) => {
     : null;
 };
 
+const decodeToolItem = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      toolName: Schema.NullOr(Schema.String),
+      output: Schema.optional(Schema.Unknown),
+    }),
+  ),
+);
+
 const WITHHELD_FOR_FILE =
   "[An exchange here is left out: it involved a file the group cannot see.]";
 
@@ -141,6 +155,7 @@ const readTurns = Effect.fn("Rooms.readTurns")(function* (
       readonly model: string;
       readonly id: string;
       readonly final: number;
+      readonly item: string | null;
     }
   >`SELECT r.ordinal AS ordinal, r.provider_instance_id AS instanceId, json_extract(r.payload_json,'$.modelSelection.model') AS model,
         m.message_id AS id, m.role AS role, json_extract(m.payload_json,'$.text') AS text, json_extract(m.payload_json,'$.context') AS context,
@@ -150,7 +165,7 @@ const readTurns = Effect.fn("Rooms.readTurns")(function* (
         (m.role='user' AND json_array_length(m.payload_json,'$.attachments')>0
           AND json_extract(m.payload_json,'$.createdBy') IS 'user'
           AND json_extract(m.payload_json,'$.creationSource') IN ('web','mobile')) AS filed,
-        coalesce(t.ordinal,-1) AS position
+        coalesce(t.ordinal,-1) AS position, NULL AS item
       FROM orchestration_v2_projection_runs r
       JOIN orchestration_v2_projection_messages m ON m.thread_id=r.thread_id AND m.run_id=r.run_id
       LEFT JOIN orchestration_v2_projection_turn_items t ON t.thread_id=r.thread_id AND t.run_id=r.run_id
@@ -161,21 +176,34 @@ const readTurns = Effect.fn("Rooms.readTurns")(function* (
           AND json_type(t.payload_json,'$.delivery') IS NULL))
       UNION ALL
       SELECT r.ordinal, r.provider_instance_id, json_extract(r.payload_json,'$.modelSelection.model'),
-        s.turn_item_id, 'assistant', json_extract(s.payload_json,'$.input.message'), NULL,
-        0, 1, 0, 0, 1, 1, 0, s.ordinal
+        s.turn_item_id, 'assistant', NULL, NULL,
+        0, 1, 0, 0, 1, 1, 0, s.ordinal,
+        json_object('toolName', json_extract(s.payload_json,'$.toolName'), 'output', json_extract(s.payload_json,'$.output'))
       FROM orchestration_v2_projection_runs r
       JOIN orchestration_v2_projection_turn_items s ON s.thread_id=r.thread_id AND s.run_id=r.run_id
       WHERE r.thread_id=${id} AND r.ordinal BETWEEN ${from} AND ${to} AND r.status='completed'
         AND json_type(r.payload_json,'$.freshContext') IS NULL
         AND s.type='dynamic_tool' AND s.status='completed' AND s.parent_item_id IS NULL
-        AND json_extract(s.payload_json,'$.toolName') IN ('mcp__t3-code__send_to_user','t3-code.send_to_user')
-        AND json_type(s.payload_json,'$.input.message')='text'
-        AND json_type(s.payload_json,'$.output.isError') IS NOT 'true'
+        AND (json_extract(s.payload_json,'$.toolName')='execute'
+          OR instr(json_extract(s.payload_json,'$.toolName'),'send_to_user')>0)
       ORDER BY ordinal, position, request DESC`.pipe(
     Effect.tapError(() => Effect.logWarning("Could not read the thread's turns")),
     Effect.mapError(() => new RoomError({ message: "Could not read this conversation." })),
   );
-  return [...Map.groupBy(rows, (row) => row.ordinal).values()].flatMap((all): Turn[] => {
+  // Clients decide what the user was shown from the same tool item, so guests see exactly that.
+  const shown = rows.flatMap((row) => {
+    if (!row.sent) return [row];
+    const item = decodeToolItem(row.item ?? "");
+    // A result that also carries a page or a widget shows as that, without the text.
+    const text =
+      item._tag === "Some" &&
+      htmlRenderFromToolItem(item.value) === undefined &&
+      homeWidgetIdFromToolItem(item.value) === undefined
+        ? sentMessageFromToolItem(item.value)
+        : undefined;
+    return text === undefined ? [] : [{ ...row, text }];
+  });
+  return [...Map.groupBy(shown, (row) => row.ordinal).values()].flatMap((all): Turn[] => {
     // A redirect can restart the turn and become its request, so the first message is what opened it.
     const turn = all.filter(inTurn);
     const opening = turn.find((row) => row.role === "user");
