@@ -2,7 +2,7 @@ import * as Milestones from "./milestones/MilestoneHub.ts";
 import { MilestoneId } from "@t3tools/contracts/milestones";
 import { RunId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ServerSettingsService } from "./serverSettings.ts";
-import { previousDiscussion, readContribution } from "./rooms/inline.ts";
+import { groupNote, previousDiscussion, readContribution } from "./rooms/inline.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import type { ConversationRoom } from "@t3tools/contracts/conversationRoom";
@@ -877,10 +877,10 @@ it.layer(layer)("Participant mentions", (test) => {
       assert.include(notes, "@Jordan");
       assert.include(notes, "Friday works.");
       assert.notMatch(notes, /Update|bt_42/);
-      assert.strictEqual(
-        yield* previousDiscussion(sql, threadId, 5, seat("openai-codex/gpt-6.3-astra")),
-        "",
-      );
+      // A later turn still says who is in the group, without replies to an older answer.
+      const later = yield* previousDiscussion(sql, threadId, 5, seat("openai-codex/gpt-6.3-astra"));
+      assert.include(later, "Others: @Sam, @Riley, @Jordan");
+      assert.notInclude(later, "[Prior discussion");
     }),
   );
 });
@@ -1105,7 +1105,14 @@ it.layer(layer)("Single guest", (test) => {
       assert.include(notes, "Do not delegate");
       assert.strictEqual(yield* previousDiscussion(sql, threadId, 2, guest), "");
       assert.notMatch(notes, /private-|astra|glm|codex/i);
-      assert.strictEqual(yield* previousDiscussion(sql, threadId, 3, primary), "");
+      const later = yield* previousDiscussion(sql, threadId, 3, primary);
+      assert.include(later, "Your name here is Alex. Others: @Sam.");
+      assert.notInclude(later, "[Prior discussion");
+      assert.strictEqual(
+        yield* groupNote(sql, threadId, primary),
+        later.split("\n[Shared brief")[0],
+      );
+      assert.strictEqual(yield* groupNote(sql, threadId, guest), "");
       yield* rooms.command({
         ...join,
         version: paused.version,
@@ -1140,6 +1147,7 @@ it.layer(layer)("Single guest", (test) => {
       const counts = yield* rooms.subscribe(null).pipe(Stream.runHead);
       assert.deepEqual(counts._tag === "Some" && counts.value.guestCounts, {});
       assert.strictEqual(yield* previousDiscussion(sql, threadId, 2, primary), "");
+      assert.strictEqual(yield* groupNote(sql, threadId, primary), "");
       assert.strictEqual(calls.length, 4);
       yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json) VALUES
       ('followup','room','run','assistant',0,'2026','2026','{"text":"Keep all accepted bookings.","attachments":[]}')`;

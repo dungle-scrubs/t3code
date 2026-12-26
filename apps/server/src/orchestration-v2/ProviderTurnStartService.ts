@@ -3484,7 +3484,12 @@ export const layer: Layer.Layer<
           // A resume that must be prompted still needs a request, or the agent has nothing to do.
           const requestText =
             turnInput.resume && prompted && userText === "" ? RESUME_PROMPT : userText;
-          const text = slashCommand ? userText : withInlineContext(context, requestText);
+          // The run start may have added to the user's text, such as the group note. A resume
+          // carries no text of its own.
+          const added = turnInput.message.text.startsWith(userText)
+            ? turnInput.message.text.slice(userText.length)
+            : "";
+          const text = (slashCommand ? userText : withInlineContext(context, requestText)) + added;
           let offerRecorded = false;
           const onPromptOffer = Effect.suspend(() => {
             // An adapter can send the same prompt again, also after its delivery was recorded.
@@ -3529,9 +3534,9 @@ export const layer: Layer.Layer<
                       ? {}
                       : { attachments: [...missedAttachments, ...turnInput.message.attachments] }),
                   },
-                  ...(text === userText
+                  ...(text === userText + added
                     ? {}
-                    : { inlineContextLength: text.length - userText.length }),
+                    : { inlineContextLength: text.length - added.length - userText.length }),
                   ...(delivery.inlineHandoffs.length === 0 ? {} : { onPromptOffer }),
                 });
           yield* operation.pipe(

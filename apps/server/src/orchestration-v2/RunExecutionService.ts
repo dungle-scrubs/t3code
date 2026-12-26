@@ -1,6 +1,6 @@
 import { ConversationRooms } from "../ConversationRooms.ts";
 import * as DiscussionSql from "effect/sql/SqlClient";
-import { previousDiscussion } from "../rooms/inline.ts";
+import { previousDiscussion, typedByUser } from "../rooms/inline.ts";
 import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
@@ -2730,11 +2730,7 @@ export const layer: Layer.Layer<
               const notes =
                 discussionSql._tag === "Some" &&
                 !input.run.freshContext &&
-                input.message.createdBy === "user" &&
-                input.message.scheduledTaskId === undefined &&
-                (input.message.creationSource === "web" ||
-                  input.message.creationSource === "mobile") &&
-                !input.message.text.trimStart().startsWith("/") &&
+                typedByUser(input.message) &&
                 (yield* groupConversationsEnabled)
                   ? yield* previousDiscussion(
                       discussionSql.value,

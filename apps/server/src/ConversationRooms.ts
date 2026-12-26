@@ -1677,6 +1677,7 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
             yield* save(id, {
               ...existing,
               seats: next.seats,
+              local: next.local ?? [],
               waiting,
               consent: next.consent ?? "",
               heldLabels: allowed.labels,
