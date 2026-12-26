@@ -880,7 +880,7 @@ it.layer(layer)("Participant mentions", (test) => {
       // A later turn still says who is in the group, without replies to an older answer.
       const later = yield* previousDiscussion(sql, threadId, 5, seat("openai-codex/gpt-6.3-astra"));
       assert.include(later, "Others: @Sam, @Riley, @Jordan");
-      assert.notInclude(later, "Friday works.");
+      assert.notInclude(later, "[Prior discussion");
     }),
   );
 });
@@ -1107,7 +1107,7 @@ it.layer(layer)("Single guest", (test) => {
       assert.notMatch(notes, /private-|astra|glm|codex/i);
       const later = yield* previousDiscussion(sql, threadId, 3, primary);
       assert.include(later, "Your name here is Alex. Others: @Sam.");
-      assert.notInclude(later, "Keep existing bookings?");
+      assert.notInclude(later, "[Prior discussion");
       assert.strictEqual(
         yield* groupNote(sql, threadId, primary),
         later.split("\n[Shared brief")[0],

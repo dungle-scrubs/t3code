@@ -453,11 +453,10 @@ export const layer: Layer.Layer<
             mcpAppModelContext,
             input.threadId,
           );
-          const group = yield* groupNoteFor(
-            input.threadId,
-            storedMessage,
-            input.modelSelection ?? run.modelSelection,
-          );
+          // The turn being steered keeps its model and its context, whatever the picker now says.
+          const group = run.freshContext
+            ? ""
+            : yield* groupNoteFor(input.threadId, storedMessage, run.modelSelection);
           yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,

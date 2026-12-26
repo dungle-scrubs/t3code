@@ -508,7 +508,8 @@ export const previousDiscussion = Effect.fn("Rooms.previousDiscussion")(
               AND json_extract(reply.value,'$.primary.model')=json_extract(r.payload_json,'$.modelSelection.model')) AS notes
     FROM conversation_rooms c JOIN orchestration_v2_projection_runs r
       ON r.thread_id=c.thread_id AND r.run_id=json_extract(c.state,'$.inline.run')
-    WHERE c.thread_id=${id} AND r.ordinal<${ordinal} AND r.status='completed'
+    WHERE c.thread_id=${id} AND json_extract(c.state,'$.phase') <> 'ended'
+      AND r.ordinal<${ordinal} AND r.status='completed'
       AND ${ordinal - 1}-r.ordinal=(
         SELECT count(DISTINCT w.ordinal) FROM orchestration_v2_projection_runs w
         JOIN orchestration_v2_projection_messages q ON q.thread_id=w.thread_id AND q.run_id=w.run_id
