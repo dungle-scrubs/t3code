@@ -632,8 +632,18 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
         if (id === null) {
           const counts = Effect.gen(function* () {
             const rows = (yield* enabled)
-              ? yield* sql<{ thread_id: string; guests: number; active: number }>`
-              SELECT thread_id, json_array_length(state,'$.seats')-1 AS guests, json_extract(state,'$.phase')='answer' AS active FROM conversation_rooms
+              ? yield* sql<{
+                  thread_id: string;
+                  aliases: string;
+                  author: string | null;
+                  text: string | null;
+                  active: number;
+                }>`
+              SELECT thread_id,
+                (SELECT group_concat(json_extract(value,'$.alias'), ',') FROM json_each(state,'$.seats')) AS aliases,
+                json_extract(state,'$.messages[#-1].author') AS author,
+                substr(json_extract(state,'$.messages[#-1].text'),1,400) AS text,
+                json_extract(state,'$.phase')='answer' AS active FROM conversation_rooms
               WHERE json_extract(state,'$.phase') <> 'ended'`.pipe(Effect.mapError(failure))
               : [];
             return {
@@ -645,7 +655,19 @@ export const makeRooms = Effect.fn("Rooms.make")(function* ({
                   (row) => row.active && FiberMap.hasUnsafe(workers, ThreadId.make(row.thread_id)),
                 )
                 .map((row) => row.thread_id),
-              guestCounts: Object.fromEntries(rows.map((row) => [row.thread_id, row.guests])),
+              groups: Object.fromEntries(
+                rows.map((row) => {
+                  // One line in a sidebar row: the wire carries no more of a reply than fits there.
+                  const text = row.text?.replace(/\s+/gu, " ").trim().slice(0, 120);
+                  return [
+                    row.thread_id,
+                    {
+                      aliases: row.aliases.split(","),
+                      ...(row.author && text ? { last: { author: row.author, text } } : {}),
+                    },
+                  ];
+                }),
+              ),
             } satisfies RoomSnapshot;
           });
           return Stream.concat(

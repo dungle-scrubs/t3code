@@ -36,6 +36,7 @@ import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environ
 import { secondTick, toServerClock } from "@t3tools/client-runtime/clock";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { roomName, type RoomGroupSummary } from "@t3tools/contracts/conversationRoom";
 import type { EnvironmentMachineKind, ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ContextMenuSource } from "@t3tools/contracts/ipc";
 import type { ProjectIconColor } from "@t3tools/contracts/project";
@@ -60,7 +61,7 @@ import {
   TerminalIcon,
   Undo2Icon,
   UnplugIcon,
-  UsersRoundIcon,
+  MessagesSquareIcon,
   XIcon,
 } from "lucide-react";
 import {
@@ -277,43 +278,15 @@ const LINE_BADGE_ROOM_CLASS_NAME = "-mr-0.75 pr-0.75";
 const DIMMED_PROJECT_ICON_CLASS_NAME =
   "opacity-40 grayscale group-focus-within/sidebar-row:opacity-100 group-focus-within/sidebar-row:grayscale-0 group-hover/sidebar-row:opacity-100 group-hover/sidebar-row:grayscale-0";
 
-function SidebarGroupBadge({ thread }: { thread: SidebarThreadSummary }) {
-  const { environmentId } = thread;
-  const enabled = useEnvironmentSettings(environmentId, (s) => s.groupConversationsEnabled);
-  const allowed = useAtomValue(serverEnvironment.roomCommand.permissionAtom(environmentId));
-  const { data } = useEnvironmentQuery(
-    enabled && allowed
-      ? serverEnvironment.roomLive({ environmentId, input: { threadId: null } })
-      : null,
-  );
-  const count = data?.guestCounts?.[thread.id];
-  const gt = useGT();
-  if (!count) return null;
-  const label = gt`${plural({ count }, { one: part`Group conversation with ${n} guest`, other: part`Group conversation with ${n} guests` })}`;
-  return (
-    <SharedTooltipTrigger
-      render={
-        <span
-          role="img"
-          aria-label={label}
-          className="inline-flex shrink-0 items-center gap-1 rounded-full bg-discussion-sky/10 px-1.5 text-xs font-medium text-discussion-sky tabular-nums"
-        />
-      }
-      side="top"
-      label={label}
-    >
-      <UsersRoundIcon aria-hidden className="size-3.5" />
-      {count}
-    </SharedTooltipTrigger>
-  );
-}
-
 /**
- * The thread's group discussion is still running after its primary run ended. Shares the
- * room snapshot subscription the group badge reads, so it stays off when rooms are disabled
- * or the connection cannot command them.
+ * The thread's group, and whether its discussion is still running after its primary run ended.
+ * Every row shares one room snapshot subscription per environment, which stays off when rooms are
+ * disabled or the connection cannot command them.
  */
-function useThreadRoomWorking(thread: SidebarThreadSummary): boolean {
+function useThreadRoom(thread: SidebarThreadSummary): {
+  group: RoomGroupSummary | undefined;
+  working: boolean;
+} {
   const { environmentId, id } = thread;
   const enabled = useEnvironmentSettings(environmentId, (s) => s.groupConversationsEnabled);
   const allowed = useAtomValue(serverEnvironment.roomCommand.permissionAtom(environmentId));
@@ -322,7 +295,50 @@ function useThreadRoomWorking(thread: SidebarThreadSummary): boolean {
       ? serverEnvironment.roomLive({ environmentId, input: { threadId: null } })
       : null,
   );
-  return workingRoomThreadIds(data).has(id);
+  return { group: data?.groups?.[id], working: workingRoomThreadIds(data).has(id) };
+}
+
+/** One segment per participant down the card's start edge. Square ends, as a one-sided accent. */
+function SidebarGroupRail({ seats }: { seats: number }) {
+  return (
+    <span
+      aria-hidden
+      data-sidebar-group-rail=""
+      className="pointer-events-none absolute inset-y-1.5 start-0 z-10 flex w-0.5 flex-col gap-0.5"
+    >
+      {Array.from({ length: seats }, (_, seat) => (
+        <span key={seat} className="min-h-0 flex-1 bg-discussion-sky/75" />
+      ))}
+    </span>
+  );
+}
+
+/** Who spoke last in the group and what they said, or who is in it before anyone has. */
+function SidebarGroupLine({ group }: { group: RoomGroupSummary }) {
+  const gt = useGT();
+  const speaker =
+    group.last === undefined
+      ? null
+      : group.last.author === "Human"
+        ? gt({ context: "the user, as the author of a group message" })`You`
+        : roomName(group.last.author);
+  return (
+    <div
+      data-sidebar-group-line=""
+      className="mt-0.5 flex h-5 min-w-0 shrink-0 items-center gap-1 text-xs text-secondary-label"
+    >
+      {group.last && speaker ? (
+        <>
+          <span className="shrink-0 font-medium text-discussion-sky">{speaker}:</span>
+          <span className="min-w-0 truncate" dir={textDirection(group.last.text)}>
+            {group.last.text.replace(/[*`]|^[#>\s]+/gu, "")}
+          </span>
+        </>
+      ) : (
+        <span className="min-w-0 truncate">{group.aliases.map(roomName).join(", ")}</span>
+      )}
+    </div>
+  );
 }
 
 export function SidebarProviderStack(props: {
@@ -664,6 +680,7 @@ export function sidebarCardHeightRem(input: {
   titleLine: Exclude<SidebarRowLine, "hidden">;
   reservesWrappedTitle: boolean;
   activity?: boolean;
+  group?: boolean;
 }): number {
   return (
     (16 +
@@ -671,6 +688,7 @@ export function sidebarCardHeightRem(input: {
       (input.middleFolds ? 0 : 24) +
       (input.bottomFolds ? 0 : input.titleLine === "bottom" ? 22 : 18) +
       (input.activity ? 22 : 0) +
+      (input.group ? 22 : 0) +
       (input.reservesWrappedTitle ? 20 : 0)) /
     16
   );
@@ -1245,7 +1263,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     ? resolveThreadCurrentPullRequestLink(thread.pullRequests)
     : null;
 
-  const roomWorking = useThreadRoomWorking(thread);
+  const { group, working: roomWorking } = useThreadRoom(thread);
   const {
     isUnread,
     status,
@@ -1573,6 +1591,24 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     (["top", "middle", "bottom"] as const).some((line) =>
       props.layout[line].some((token) => token.id === "title" && token.form === "wrap"),
     );
+  const guests = group ? group.aliases.length - 1 : 0;
+  const groupLabel = gt`${plural({ count: guests }, { one: part`Group conversation with ${n} guest`, other: part`Group conversation with ${n} guests` })}`;
+  const groupMark = group ? (
+    <SharedTooltipTrigger
+      render={
+        <span
+          role="img"
+          aria-label={groupLabel}
+          data-sidebar-group-mark=""
+          className="me-1.5 inline-flex align-[-0.125em] text-discussion-sky"
+        />
+      }
+      side="top"
+      label={groupLabel}
+    >
+      <MessagesSquareIcon aria-hidden className="size-3.5" />
+    </SharedTooltipTrigger>
+  ) : null;
   const title = isRenaming ? (
     <ThreadRenameInput
       title={renamingTitle}
@@ -1621,6 +1657,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       )}
       dir={textDirection(thread.title)}
     >
+      {groupMark}
       {thread.title}
       {isRegeneratingTitle ? (
         <ActivityShimmerOverlay className="truncate">{thread.title}</ActivityShimmerOverlay>
@@ -1916,11 +1953,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         return issueBadge;
       case "agents":
         return (
-          <span className="inline-flex shrink-0 items-center gap-1">
-            <SidebarGroupBadge thread={thread} />
-            <span aria-hidden className="pointer-events-none inline-flex">
-              {providerIcon}
-            </span>
+          <span aria-hidden className="pointer-events-none inline-flex shrink-0">
+            {providerIcon}
           </span>
         );
       case "spacer":
@@ -2085,6 +2119,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const cardHeight = `${sidebarCardHeightRem({
     middleFolds,
     activity: activity !== null,
+    group: group !== undefined,
     bottomFolds,
     titleLine,
     reservesWrappedTitle: titleWraps && !titleGrows,
@@ -2444,6 +2479,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       >
         {/* Set through a class, not an inline height: without app CSS (browser tests), the
             unstyled contents would overflow a fixed height onto the next card. */}
+        {group ? <SidebarGroupRail seats={group.aliases.length} /> : null}
         <div
           className={cn(
             "relative z-10 px-(--sidebar-row-content-inset) py-(--sidebar-content-inset)",
@@ -2590,6 +2626,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             </div>
           )}
           {metaLine}
+          {group ? <SidebarGroupLine group={group} /> : null}
           {activityLine}
         </div>
       </ThreadHoverCardTrigger>

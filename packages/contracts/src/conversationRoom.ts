@@ -166,10 +166,16 @@ export const RoomCommand = Schema.Struct({
   consent: Schema.optionalKey(Short),
 });
 export type RoomCommand = typeof RoomCommand.Type;
+/** What a sidebar row shows of a group: who is in it, and the newest discussion message. */
+export const RoomGroupSummary = Schema.Struct({
+  aliases: Schema.Array(Short),
+  last: Schema.optionalKey(Schema.Struct({ author: Short, text: Schema.String })),
+});
+export type RoomGroupSummary = typeof RoomGroupSummary.Type;
 export const RoomSnapshot = Schema.Struct({
   responding: Schema.optionalKey(Schema.Boolean),
   workingRooms: Schema.optionalKey(Schema.Array(Schema.String)),
-  guestCounts: Schema.optionalKey(Schema.Record(Schema.String, Schema.Int)),
+  groups: Schema.optionalKey(Schema.Record(Schema.String, RoomGroupSummary)),
   needsConfirmation: Schema.optionalKey(Schema.Boolean),
   room: Schema.NullOr(ConversationRoom),
   consent: Schema.optionalKey(Short),

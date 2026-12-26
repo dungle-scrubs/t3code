@@ -975,7 +975,10 @@ it.layer(layer)("Inline discussion", (test) => {
       });
       const smaller = yield* waitFor(rooms, "paused");
       const counts = yield* rooms.subscribe(null).pipe(Stream.runHead);
-      assert.deepEqual(counts._tag === "Some" && counts.value.guestCounts, { room: 2 });
+      assert.strictEqual(
+        counts._tag === "Some" && counts.value.groups?.["room"]?.aliases.length,
+        3,
+      );
       assert.deepEqual(
         smaller.seats.map((s) => s.model),
         [primary.model, guest.model, third.model],
@@ -1247,7 +1250,7 @@ it.layer(layer)("Single guest", (test) => {
       const ended = yield* waitFor(rooms, "ended");
       assert.deepEqual(ended.inline?.replies, paused.inline?.replies);
       const counts = yield* rooms.subscribe(null).pipe(Stream.runHead);
-      assert.deepEqual(counts._tag === "Some" && counts.value.guestCounts, {});
+      assert.deepEqual(counts._tag === "Some" && counts.value.groups, {});
       assert.strictEqual(yield* previousDiscussion(sql, threadId, 2, primary), "");
       assert.strictEqual(yield* groupNote(sql, threadId, primary), "");
       assert.strictEqual(calls.length, 4);
