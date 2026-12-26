@@ -68,7 +68,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { EditorContent, useEditor } from "@tiptap/react";
+import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 
 import {
   clampCollapsedComposerCursor,
@@ -292,6 +292,7 @@ type ComposerCitationVoiceDraft = {
 
 export type ComposerCitationAttachActions = {
   readonly attachFiles: (files: File[]) => void;
+  readonly removeImage: (imageId: string) => void;
   readonly addSecret?: (() => void) | undefined;
 };
 
@@ -712,19 +713,22 @@ function ComposerCitationNodeView({ node, editor, getPos }: NodeViewProps) {
     (editor.isEditable ? chain.focus() : chain).deleteRange({ from, to }).run();
   };
 
-  // Chips added from the comment go after the citation and any chips already attached to it.
-  const moveCaretBehindAttachments = (): boolean => {
+  // The chips right after the citation are its attachments; new ones go behind them.
+  const readAttachments = () => {
     const pos = nodePos();
     const current = pos === null ? null : editor.state.doc.nodeAt(pos);
-    if (pos === null || current?.type.name !== "composer-citation") return false;
+    if (pos === null || current?.type.name !== "composer-citation") return null;
     const { doc } = editor.state;
     const blockEnd = doc.resolve(pos).end();
+    const chips: { contextId: string; from: number; to: number }[] = [];
     let caret = pos + current.nodeSize;
     for (let next = caret; next < blockEnd;) {
       const node = doc.nodeAt(next);
       if (node?.type.name === "composer-context-reference") {
+        const from = next;
         next += node.nodeSize;
         caret = doc.textBetween(next, next + 1) === " " ? next + 1 : next;
+        chips.push({ contextId: String(node.attrs.contextId), from, to: caret });
       } else if (doc.textBetween(next, next + 1) === " ") {
         next += 1;
         if (caret === pos + current.nodeSize) caret = next;
@@ -732,10 +736,48 @@ function ComposerCitationNodeView({ node, editor, getPos }: NodeViewProps) {
         break;
       }
     }
+    return { caret, chips };
+  };
+  const moveCaretBehindAttachments = (): boolean => {
+    const attached = readAttachments();
+    if (!attached) return false;
     editor.view.dispatch(
-      editor.state.tr.setSelection(TextSelection.create(editor.state.doc, caret)),
+      editor.state.tr.setSelection(TextSelection.create(editor.state.doc, attached.caret)),
     );
     return true;
+  };
+  const contextRecords = use(ComposerContextRecordsContext);
+  // Read on each editor change while the comment is open, so its thumbnails follow the chips.
+  const attachedIds = useEditorState({
+    editor,
+    selector: () =>
+      commentTarget === null
+        ? ""
+        : (readAttachments()
+            ?.chips.map((chip) => chip.contextId)
+            .join("\n") ?? ""),
+  });
+  const attachedImages = attachedIds.split("\n").flatMap((contextId) => {
+    const entry = contextRecords.get(contextId);
+    return entry?.kind === "image" && entry.record.file
+      ? [
+          {
+            id: contextId,
+            imageId: entry.record.id,
+            name: entry.record.name,
+            file: entry.record.file,
+          },
+        ]
+      : [];
+  });
+  const removeAttachment = (contextId: string) => {
+    const chip = readAttachments()?.chips.find((candidate) => candidate.contextId === contextId);
+    if (!chip || !editor.isEditable) return;
+    // The chip goes first as an editor edit, so dropping the image leaves the prompt as it is
+    // and the open comment stays mounted. Kept out of history: undo could not bring the image back.
+    editor.view.dispatch(editor.state.tr.delete(chip.from, chip.to).setMeta("addToHistory", false));
+    const imageId = attachedImages.find((image) => image.id === contextId)?.imageId;
+    if (imageId) commentContext.attachActions?.removeImage(imageId);
   };
   const attachActions = commentContext.attachActions;
   const attachHere = (action: () => void) => {
@@ -814,6 +856,8 @@ function ComposerCitationNodeView({ node, editor, getPos }: NodeViewProps) {
           ...(attachActions
             ? {
                 attachments: {
+                  images: attachedImages,
+                  removeImage: removeAttachment,
                   attachFiles: (files: File[]) =>
                     attachHere(() => attachActions.attachFiles(files)),
                   addSecret: attachActions.addSecret
@@ -2203,6 +2247,14 @@ function ComposerPromptEditorTiptapInner(
   );
 
   const onClipboardPasteCapture = (event: React.ClipboardEvent<HTMLElement>) => {
+    // React sends the popover's paste through here first. The citation comment attaches its own
+    // files; pasted text still gets the composer's secret check.
+    if (
+      event.clipboardData.files.length > 0 &&
+      event.target instanceof Element &&
+      event.target.closest("[data-citation-comment-editor]")
+    )
+      return;
     onPaste(event, (plainTextOnly) => {
       const paste = readPastedComposerClipboard(
         event.clipboardData,

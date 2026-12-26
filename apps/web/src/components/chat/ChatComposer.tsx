@@ -5047,6 +5047,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     showComposerAttachAction && !speechInput.freezesEditor
       ? {
           attachFiles: attachCitationFilesStable,
+          removeImage: removeComposerImage,
           addSecret: canStorePastedSecrets && !requiresSelections ? openAddSecret : undefined,
         }
       : undefined;

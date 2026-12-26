@@ -3,6 +3,7 @@ import {
   type AssistantCitation,
 } from "@t3tools/contracts/assistantCitations";
 import { T, useGT, Var } from "gt-react";
+import { ImageIcon, XIcon } from "lucide-react";
 import {
   use,
   useEffect,
@@ -29,6 +30,7 @@ import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { assistantCitationCommentChanged } from "./assistantCitationCommentDismissal";
 import { ComposerAttachButton, ComposerAttachInput } from "./ComposerAttachmentStrip";
+import { ComposerImageThumbnail } from "./ComposerImageThumbnail";
 import { ComposerDictationLevel } from "./ComposerSpeechButton";
 
 /** Lets the popover settle the editor's draft when the popover itself is dismissed. */
@@ -49,6 +51,13 @@ export type AssistantCitationSpeechTarget = {
 
 /** The composer's attach actions; what they add lands right after the citation. */
 export type AssistantCitationAttachments = {
+  /** The citation's images already in the message. */
+  readonly images: ReadonlyArray<{
+    readonly id: string;
+    readonly name: string;
+    readonly file: File;
+  }>;
+  readonly removeImage: (id: string) => void;
   readonly attachFiles: (files: File[]) => void;
   readonly addSecret?: (() => void) | undefined;
 };
@@ -231,6 +240,31 @@ export function AssistantCitationCommentEditor({
           }}
         />
       </TextFieldDictationCover>
+      {attachments && attachments.images.length > 0 ? (
+        <ul className="flex gap-2 overflow-x-auto py-1">
+          {attachments.images.map(({ id, name, file }) => (
+            <li key={id} className="flex shrink-0 items-center gap-1">
+              <span className="block size-12 overflow-hidden rounded-md bg-muted">
+                <ComposerImageThumbnail
+                  file={file}
+                  alt={name}
+                  className="size-full object-contain"
+                  fallback={<ImageIcon />}
+                />
+              </span>
+              <Button
+                size="icon-xs"
+                variant="ghost-muted"
+                aria-label={gt`Remove ${{ name }}`}
+                onPointerDown={(event) => event.preventDefault()}
+                onClick={() => attachments.removeImage(id)}
+              >
+                <XIcon />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
       {commentTooLong ? (
         <p role="status" className="pt-1 text-xs text-destructive">
           <T>
