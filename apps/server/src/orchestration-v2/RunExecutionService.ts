@@ -2775,6 +2775,7 @@ export const layer: Layer.Layer<
           rootNodeId: input.rootNode.id,
           providerThread,
           message: notes ? { ...input.message, text: input.message.text + notes } : input.message,
+          ...(notes ? { appendedContextLength: notes.length } : {}),
           modelSelection: input.modelSelection,
           runtimePolicy: input.runtimePolicy,
           ...(appContext.length === 0 ? {} : { appContext }),
