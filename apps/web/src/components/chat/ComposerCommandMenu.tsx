@@ -109,6 +109,7 @@ export type ComposerCommandItem =
       acpRegistryIconUrl: string | undefined;
       label: string;
       description: string;
+      modelSearchText: string;
     };
 
 const HIDDEN_BY_MODAL = '[aria-hidden="true"], [inert]';
