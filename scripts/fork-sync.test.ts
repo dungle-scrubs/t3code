@@ -867,6 +867,9 @@ describe("signed fork rollout", () => {
     "busy",
     "busy-db",
     "busy-server",
+    "left-backend",
+    "busy-backend",
+    "busy-reused",
     "tool-daemon",
     "tool-daemon-backup-failed",
   ];
@@ -910,6 +913,32 @@ ps() {
   elif [ "$mode" = busy-server ]; then
     if [ "$2" = pid=,args= ]; then printf '123 '; fi
     echo "$app/Contents/MacOS/T3 Code (Beta)"
+  elif [ "$mode" = left-backend ]; then
+    # Its window is gone and launchd is its parent. It shrugs off SIGTERM, as one stuck in its
+    # own shutdown does, and goes on SIGKILL.
+    if grep -q -- -KILL "$HOME/signals" 2>/dev/null; then return 0; fi
+    case "$2" in
+      pid=,args=) printf '123 ' ;;
+      pid=,ppid=,args=) printf '123 1 ' ;;
+      ppid=,lstart=,args=) printf '1 Sun Dec 27 14:09:14 2026 ' ;;
+    esac
+    echo "$app/Contents/MacOS/T3 Code (Beta) --require $app/Contents/Resources/app.asar/main.js"
+  elif [ "$mode" = busy-reused ]; then
+    # Listed as a leftover, but its pid now belongs to a window's backend: never signalled.
+    case "$2" in
+      pid=,args=) printf '123 ' ;;
+      pid=,ppid=,args=) printf '123 1 ' ;;
+      ppid=,lstart=,args=) printf '456 Sun Dec 27 14:39:22 2026 ' ;;
+    esac
+    echo "$app/Contents/MacOS/T3 Code (Beta) --require $app/Contents/Resources/app.asar/main.js"
+  elif [ "$mode" = busy-backend ]; then
+    # A backend another window owns: never signalled.
+    case "$2" in
+      pid=,args=) printf '123 ' ;;
+      pid=,ppid=,args=) printf '123 456 ' ;;
+      ppid=,lstart=,args=) printf '456 Sun Dec 27 14:09:14 2026 ' ;;
+    esac
+    echo "$app/Contents/MacOS/T3 Code (Beta) --require $app/Contents/Resources/app.asar/main.js"
   elif [[ "$mode" = tool-daemon* ]]; then
     if [ "$2" = pid=,args= ]; then printf '123 '; fi
     # comm shows the executable alone, as ps does for a script run on the app's binary.
@@ -919,14 +948,19 @@ ps() {
 }
 lsof() {
   if [ "$mode" = busy-db ]; then return 0; fi
+  if [ "$mode" = left-backend ]; then grep -q -- -KILL "$HOME/signals" 2>/dev/null && return 1; return 0; fi
   if [ "$mode" = busy ] && [ ! -f "$HOME/released" ]; then touch "$HOME/released"; return 0; fi
   return 1
 }
 osascript() { touch "$HOME/quit"; }
+kill() {
+  if [ "$1" = -HUP ]; then builtin kill "$@"; return; fi
+  echo "$*" >> "$HOME/signals"
+}
 
 cp() { if [[ "$mode" = *backup-failed ]]; then return 1; fi; if [ "$1" = -cp ]; then shift; fi; command cp "$@"; }
 open() {
-  if [[ "$mode" = busy-* ]]; then echo unexpected > "$HOME/opened"; return 1; fi
+  if [[ "$mode" = busy-* ]]; then echo opened >> "$HOME/opened"; return 0; fi
   if [ "$mode" = tool-daemon-backup-failed ]; then echo opened >> "$HOME/opened"; fi
   if [ "$mode" = busy ]; then
     [ -f "$HOME/released" ] || return 1
@@ -939,12 +973,14 @@ open() {
 gui_running_at() { [ ! -f "$HOME/quit" ]; }
 sleep() { SECONDS=$((SECONDS + $1)); }
 healthy() {
-  if [[ "$mode" = busy-* ]]; then return 1; fi
+  if [[ "$mode" = busy-* ]]; then [ -f "$HOME/opened" ] || return 1; fi
   if [ "$mode" = busy ] || [ "$mode" = tool-daemon-backup-failed ]; then
     [ -f "$HOME/opened" ] || return 1
     touch "$HOME/verified"
   fi
-  [ "$mode" = ready ] || [ "$mode" = tool-daemon ] || grep -q old "$app/version"
+  if [ "$mode" = left-backend ]; then grep -q -- -KILL "$HOME/signals" || return 1; fi
+  [ "$mode" = ready ] || [ "$mode" = tool-daemon ] || [ "$mode" = left-backend ] ||
+    grep -q old "$app/version"
 }
 fail() {`,
         )
@@ -964,7 +1000,7 @@ fail() {`,
       expect(result.error).toBeUndefined();
       expect(NodeFS.existsSync(NodePath.join(home, "quit"))).toBe(mode !== "database-incompatible");
       // A device tool on the app's executable outlives the app and must not block the install.
-      const ok = mode === "ready" || mode === "tool-daemon";
+      const ok = mode === "ready" || mode === "tool-daemon" || mode === "left-backend";
       expect(result.stdout.trim()).toBe(
         "INSTALL_RESULT " +
           (ok
@@ -977,10 +1013,17 @@ fail() {`,
                   ? "backup-failed"
                   : mode),
       );
+      // Whatever outlives the quit, the old app opens again rather than staying closed.
       if (mode.startsWith("busy-")) {
-        expect(NodeFS.existsSync(NodePath.join(home, "opened"))).toBe(false);
+        expect(NodeFS.readFileSync(NodePath.join(home, "opened"), "utf8").trim()).toBe("opened");
       }
       const read = (file: string) => NodeFS.readFileSync(file, "utf8").trim();
+      const signals = NodePath.join(home, "signals");
+      // A backend the window left behind gets SIGTERM, then SIGKILL; a device tool is never signalled.
+      if (mode === "left-backend") expect(read(signals)).toBe("-TERM 123\n-KILL 123");
+      if (mode.startsWith("tool-daemon") || mode.startsWith("busy")) {
+        expect(NodeFS.existsSync(signals)).toBe(false);
+      }
       if (mode === "busy" || mode === "tool-daemon-backup-failed") {
         expect(read(NodePath.join(home, "opened"))).toBe("opened");
         expect(NodeFS.existsSync(NodePath.join(home, "verified"))).toBe(true);

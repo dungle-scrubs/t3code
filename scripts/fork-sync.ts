@@ -1112,7 +1112,25 @@ stop_app() {
     fi
   done
   for _ in $(seq 1 45); do running || break; sleep 1; done
+  stop_leftovers
   if running || lsof -t "$db" >/dev/null 2>&1; then return 1; fi
+}
+# The desktop stops its backend on quit, but its window can exit first and leave the backend
+# running on its own, still starting turns and holding the database. Such a backend is no
+# window's child: launchd has taken it over. A live window's backend is never touched, and
+# each signal goes only to the same process, checked by parent, start time and arguments.
+stop_leftovers() {
+  local path pid seen
+  for path in "$app" "$legacy"; do
+    for pid in $(ps -axo pid=,ppid=,args= | awk -v e="$path/Contents/MacOS/T3 Code (Beta) --require " '$2 == 1 { pid = $1; sub(/^ *[0-9]+ +[0-9]+ /, ""); if (index($0, e) == 1) print pid }'); do
+      seen=$(ps -o ppid=,lstart=,args= -p "$pid") || continue
+      # The pid may have been reused since the list was read: the snapshot itself must qualify.
+      awk -v e="$path/Contents/MacOS/T3 Code (Beta) --require " '$1 == 1 { sub(/^ *1 +[A-Za-z]+ +[A-Za-z]+ +[0-9]+ +[0-9:]+ +[0-9]+ +/, ""); if (index($0, e) == 1) found = 1 } END { exit !found }' <<< "$seen" || continue
+      kill -TERM "$pid" 2>/dev/null || continue
+      for _ in $(seq 1 10); do [ "$(ps -o ppid=,lstart=,args= -p "$pid")" = "$seen" ] || break; sleep 1; done
+      if [ "$(ps -o ppid=,lstart=,args= -p "$pid")" = "$seen" ]; then kill -KILL "$pid" 2>/dev/null; sleep 1; fi
+    done
+  done
 }
 # The shell remains in charge even when Electron never starts its backend.
 previous=$(mktemp -d "$root/rollback-$commit.XXXXXXXX") || fail backup-failed
@@ -1141,7 +1159,9 @@ before_swap_failed() {
     fi
     sleep 2
   done
-  # The candidate never ran. A slow shutdown must not quarantine it.
+  # The candidate never ran, so a slow shutdown must not quarantine it. Never leave the app
+  # closed: on launch the desktop stops a backend its last window left behind.
+  if ! gui_running_at "$app"; then reopen || fail restore-failed; fi
   fail "$1"
 }
 # Parse the whole transaction from SSH stdin before taking the old app offline.
