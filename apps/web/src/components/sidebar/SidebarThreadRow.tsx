@@ -37,6 +37,7 @@ import { secondTick, toServerClock } from "@t3tools/client-runtime/clock";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { roomName, type RoomGroupSummary } from "@t3tools/contracts/conversationRoom";
+import { roomSeatFillClassName, roomSeatTextClassName } from "../chat/roomSeatColor";
 import type { EnvironmentMachineKind, ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ContextMenuSource } from "@t3tools/contracts/ipc";
 import type { ProjectIconColor } from "@t3tools/contracts/project";
@@ -299,15 +300,15 @@ function useThreadRoom(thread: SidebarThreadSummary): {
 }
 
 /** One segment per participant down the card's start edge. Square ends, as a one-sided accent. */
-function SidebarGroupRail({ seats }: { seats: number }) {
+function SidebarGroupRail({ aliases }: { aliases: ReadonlyArray<string> }) {
   return (
     <span
       aria-hidden
       data-sidebar-group-rail=""
       className="pointer-events-none absolute inset-y-1.5 start-0 z-10 flex w-0.5 flex-col gap-0.5"
     >
-      {Array.from({ length: seats }, (_, seat) => (
-        <span key={seat} className="min-h-0 flex-1 bg-discussion-sky/75" />
+      {aliases.map((alias) => (
+        <span key={alias} className={cn("min-h-0 flex-1", roomSeatFillClassName(alias))} />
       ))}
     </span>
   );
@@ -329,13 +330,22 @@ function SidebarGroupLine({ group }: { group: RoomGroupSummary }) {
     >
       {group.last && speaker ? (
         <>
-          <span className="shrink-0 font-medium text-discussion-sky">{speaker}:</span>
+          <span className={cn("shrink-0 font-medium", roomSeatTextClassName(group.last.author))}>
+            {speaker}:
+          </span>
           <span className="min-w-0 truncate" dir={textDirection(group.last.text)}>
             {group.last.text.replace(/[*`]|^[#>\s]+/gu, "")}
           </span>
         </>
       ) : (
-        <span className="min-w-0 truncate">{group.aliases.map(roomName).join(", ")}</span>
+        <span className="min-w-0 truncate">
+          {group.aliases.map((alias, index) => (
+            <Fragment key={alias}>
+              {index > 0 ? ", " : null}
+              <span className={roomSeatTextClassName(alias)}>{roomName(alias)}</span>
+            </Fragment>
+          ))}
+        </span>
       )}
     </div>
   );
@@ -2479,7 +2489,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       >
         {/* Set through a class, not an inline height: without app CSS (browser tests), the
             unstyled contents would overflow a fixed height onto the next card. */}
-        {group ? <SidebarGroupRail seats={group.aliases.length} /> : null}
+        {group ? <SidebarGroupRail aliases={group.aliases} /> : null}
         <div
           className={cn(
             "relative z-10 px-(--sidebar-row-content-inset) py-(--sidebar-content-inset)",

@@ -29,6 +29,7 @@ import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
 import type { ProviderOptionSelection } from "@t3tools/contracts/model";
 import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
 import { cn } from "~/lib/utils";
+import { roomSeatTextClassName } from "./roomSeatColor";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { usePrimarySettings } from "../../hooks/useSettings";
 import { useGT, useMessages } from "gt-react";
@@ -202,18 +203,18 @@ function ParticipantName({ route, alias }: Pick<SpeakerProps, "route" | "alias">
   const seat = d?.room?.seats.find((s) => sameRoomRoute(s, route));
   const id = alias ?? seat?.alias;
   if (!id) return null;
-  const name = roomName(id);
+  const name = <span className={roomSeatTextClassName(id)}>{roomName(id)}</span>;
   return seat?.alias === id && d?.mention && activeGuest(d.room) ? (
     <InlineButton
       onClick={() => {
         if (d.open) d.setOpen(false);
-        d.mention?.(name);
+        d.mention?.(roomName(id));
       }}
     >
       {name}
     </InlineButton>
   ) : (
-    <span>{name}</span>
+    name
   );
 }
 
@@ -242,7 +243,14 @@ export function RemarkSpeaker({ alias }: { alias: string }) {
   return seat && d ? (
     <MessageSpeaker alias={alias} route={seat} providers={d.providers} />
   ) : (
-    <div className="mb-1 text-sm leading-6 font-semibold text-foreground">{roomName(alias)}</div>
+    <div
+      className={cn(
+        "mb-1 text-sm leading-6 font-semibold text-foreground",
+        roomSeatTextClassName(alias),
+      )}
+    >
+      {roomName(alias)}
+    </div>
   );
 }
 
