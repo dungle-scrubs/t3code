@@ -299,13 +299,13 @@ function useThreadRoom(thread: SidebarThreadSummary): {
   return { group: data?.groups?.[id], working: workingRoomThreadIds(data).has(id) };
 }
 
-/** One segment per participant down the card's start edge. Square ends, as a one-sided accent. */
+/** One segment per participant down the card's start edge, joined into a single bar. */
 function SidebarGroupRail({ aliases }: { aliases: ReadonlyArray<string> }) {
   return (
     <span
       aria-hidden
       data-sidebar-group-rail=""
-      className="pointer-events-none absolute inset-y-1.5 start-0 z-10 flex w-0.5 flex-col gap-0.5"
+      className="pointer-events-none absolute inset-y-1.5 start-0.5 z-10 flex w-0.5 flex-col overflow-hidden rounded-full"
     >
       {aliases.map((alias) => (
         <span key={alias} className={cn("min-h-0 flex-1", roomSeatFillClassName(alias))} />
@@ -714,30 +714,12 @@ export function sidebarCardHeightRem(input: {
 export const SIDEBAR_GROUP_DRAG_OFFSET = "--sidebar-group-drag-y";
 export const SIDEBAR_SORTABLE_DRAG_DISABLED = { draggable: true } as const;
 
-// A rail down the start edge of a shelf's rows, in its header's hue, so a row deep in a long
-// shelf still shows which shelf it is in.
-const shelfRailClassName = {
-  ready: "before:bg-ready-foreground/55",
-  working: "before:bg-info-foreground/45",
-  snoozed: "before:bg-snoozed-foreground/45",
-  settled: "before:bg-success-foreground/45",
-} as const;
-
-function shelfRail(section: SidebarSection | undefined) {
-  if (section === "pinned")
-    return "bg-pinned/10 has-[+li[data-testid=sidebar-pinned-divider]]:rounded-b-lg";
-  if (
-    section !== "ready" &&
-    section !== "working" &&
-    section !== "snoozed" &&
-    section !== "settled"
-  )
-    return null;
-  return cn(
-    // Isolated so the rail can sit above the row surface without rising over sticky sidebar chrome.
-    "relative isolate before:pointer-events-none before:absolute before:z-20 before:inset-y-0.5 before:start-0.5 before:w-0.5 before:rounded-full",
-    shelfRailClassName[section],
-  );
+// Pinned rows share a tint. The other shelves are grouped by their headers alone, so a row's
+// start edge is left for marking a group conversation.
+function pinnedSurface(section: SidebarSection | undefined) {
+  return section === "pinned"
+    ? "bg-pinned/10 has-[+li[data-testid=sidebar-pinned-divider]]:rounded-b-lg"
+    : null;
 }
 
 export const SIDEBAR_SORTABLE_DRAG_ENABLED = { draggable: false } as const;
@@ -2183,14 +2165,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           // A dragged row sits at the depth the drop gives it.
           (props.dragInGroup ?? outline) && "ps-5",
           outline && "relative",
-          // The tint and the shelf rail both draw with ::before, so the tint replaces the rail.
           groupTint
             ? cn(
                 "isolate before:absolute before:inset-x-0 before:-top-px before:bottom-0 before:-z-10",
                 props.lastInGroup && "before:rounded-b-md",
                 projectIconTintClassName(groupTint),
               )
-            : shelfRail(props.section),
+            : pinnedSurface(props.section),
         )}
       >
         {outline && props.dragInGroup !== false ? (
@@ -2458,7 +2439,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         "list-none py-0.5 [content-visibility:auto]",
         sortable?.isDragging && "relative z-20",
         props.dragInGroup && "ps-5",
-        shelfRail(props.section),
+        pinnedSurface(props.section),
       )}
       style={{ ...sortableRootProps.style, containIntrinsicSize: `auto ${cardHeight}` }}
     >
