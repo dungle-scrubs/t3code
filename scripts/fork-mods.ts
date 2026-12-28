@@ -181,21 +181,33 @@ function treeWith(git: Git, tree: string, files: ReadonlyMap<string, string>) {
 
 const RANGE = /^@@ -(\d+)(?:,(\d+))? /;
 
-/**
- * The line ranges of `from` that differ in `to`, as [first, last]. An insertion after a line
- * spans that line and the next, so it lies inside a range only when both of its neighbors do.
- */
-function changedRanges(git: Git, from: string, to: string): Array<[number, number]> {
+/** Lines `first` to `last` of a file, or the gap after line `first` when nothing there was replaced. */
+interface Range {
+  readonly first: number;
+  readonly last: number;
+  readonly gap: boolean;
+}
+
+/** Where `to` differs from `from`, in `from`'s lines. */
+function changedRanges(git: Git, from: string, to: string): Range[] {
   return git(["diff", "--unified=0", "--no-color", from, to], { allow: [1] })
     .stdout.split("\n")
-    .flatMap((line): Array<[number, number]> => {
+    .flatMap((line): Range[] => {
       const match = RANGE.exec(line);
       if (!match) return [];
-      const start = Number(match[1]);
+      const first = Number(match[1]);
       const count = match[2] === undefined ? 1 : Number(match[2]);
-      return [[start, count === 0 ? start + 1 : start + count - 1]];
+      return [{ first, last: first + Math.max(count, 1) - 1, gap: count === 0 }];
     });
 }
+
+/** A gap holds only an insertion at that same gap; lines hold changes to them and gaps between them. */
+const within = (change: Range, conflict: Range) =>
+  conflict.gap
+    ? change.gap && change.first === conflict.first
+    : change.gap
+      ? change.first >= conflict.first && change.first + 1 <= conflict.last
+      : change.first >= conflict.first && change.last <= conflict.last;
 
 const blobAt = (git: Git, commit: string, path: string) =>
   /^100\d+ blob ([0-9a-f]+)\t/.exec(git(["ls-tree", commit, "--", path]).stdout)?.[1];
@@ -225,8 +237,8 @@ function settleFile(
   });
   if (merged.status !== 0) return undefined;
   const settled = git(["hash-object", "-w", "--stdin"], { input: merged.stdout }).stdout.trim();
-  const inside = changedRanges(git, keepingOurs, settled).every(([first, last]) =>
-    conflicted.some(([from, to]) => first >= from && last <= to),
+  const inside = changedRanges(git, keepingOurs, settled).every((change) =>
+    conflicted.some((conflict) => within(change, conflict)),
   );
   return inside ? settled : undefined;
 }
@@ -433,7 +445,12 @@ function checkIn(
         timeout: timeLeft(timeout, deadline),
         killSignal: "SIGKILL",
       });
-      if (result.error || result.signal) abandoned = true;
+      // A timeout can still report status 0 when a child kept the output pipe open.
+      if (result.error || result.signal) {
+        abandoned = true;
+        log(`${command} ${args.join(" ")} did not finish on ${commit}`);
+        return false;
+      }
       if (result.status !== 0)
         log(
           `${command} ${args.join(" ")} failed on ${commit}:\n${`${result.stdout ?? ""}${result.stderr ?? ""}`.slice(-4_000)}`,
