@@ -1,3 +1,5 @@
+> This is an unofficial fork of [T3 Code](https://github.com/pingdotgg/t3code). Nine of its changes are each on a branch of their own, listed with screenshots in [MODS.md](./MODS.md).
+
 <p align="center">
   <a href="https://t3.codes">
     <img src="./assets/prod/t3-black-web-icon-192x192.png" width="80" height="80" alt="T3 Code logo" />
