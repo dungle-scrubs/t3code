@@ -137,10 +137,16 @@ function gitIn(repo: string, deadline?: number) {
       killSignal: "SIGKILL",
       env: { ...process.env, ...options.env },
     });
-    const status = result.status ?? 1;
-    if (status !== 0 && !options.allow?.includes(status))
+    const status = result.status;
+    // A git that was killed or never ran has no exit status to allow, and its output is not an answer.
+    if (
+      result.error ||
+      result.signal ||
+      status === null ||
+      (status !== 0 && !options.allow?.includes(status))
+    )
       throw new GitFailed(
-        `git ${args.join(" ")}: ${result.error ? String(result.error) : `exited ${String(status)}`}\n${result.stderr ?? ""}`,
+        `git ${args.join(" ")}: ${result.error ? String(result.error) : result.signal ? `killed by ${result.signal}` : `exited ${String(status)}`}\n${result.stderr ?? ""}`,
       );
     return { status, stdout: result.stdout ?? "" };
   };
