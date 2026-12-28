@@ -12,6 +12,7 @@ import {
   INSTALL_SCRIPT,
   handoffKey,
   handoffTaken,
+  buildPath,
   buildRepairPrompt,
   buildResolverPrompt,
   checkFailureExcerpt,
@@ -1040,6 +1041,55 @@ fail() {`,
       expect(NodeFS.existsSync(NodePath.join(data, "statev2.sqlite-shm"))).toBe(ok);
     } finally {
       NodeFS.rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("buildPath", () => {
+  it("adds an existing cargo bin directory after the launcher's PATH, once", () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-sync-cargo-"));
+    try {
+      const repo = NodePath.join(root, "repo");
+      const home = NodePath.join(root, "home");
+      const cargoHome = NodePath.join(root, "cargo-home");
+      const homeCargoBin = NodePath.join(home, ".cargo", "bin");
+      const cargoHomeBin = NodePath.join(cargoHome, "bin");
+      NodeFS.mkdirSync(homeCargoBin, { recursive: true });
+      NodeFS.mkdirSync(cargoHomeBin, { recursive: true });
+      const repoBin = NodePath.join(repo, "node_modules/.bin");
+      const launcher = ["/usr/bin", "/bin"].join(NodePath.delimiter);
+      const split = (path: string) => path.split(NodePath.delimiter);
+
+      expect(split(buildPath(repo, { PATH: launcher, HOME: home }))).toEqual([
+        repoBin,
+        "/usr/bin",
+        "/bin",
+        homeCargoBin,
+      ]);
+      expect(split(buildPath(repo, { PATH: launcher, HOME: home, CARGO_HOME: cargoHome }))).toEqual(
+        [repoBin, "/usr/bin", "/bin", cargoHomeBin],
+      );
+
+      const already = [homeCargoBin, "/usr/bin"].join(NodePath.delimiter);
+      expect(split(buildPath(repo, { PATH: already, HOME: home }))).toEqual([
+        repoBin,
+        homeCargoBin,
+        "/usr/bin",
+      ]);
+
+      const missing = NodePath.join(root, "no-cargo");
+      expect(split(buildPath(repo, { PATH: launcher, HOME: missing }))).toEqual([
+        repoBin,
+        "/usr/bin",
+        "/bin",
+      ]);
+      expect(split(buildPath(repo, { PATH: launcher, HOME: home, CARGO_HOME: missing }))).toEqual([
+        repoBin,
+        "/usr/bin",
+        "/bin",
+      ]);
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
     }
   });
 });

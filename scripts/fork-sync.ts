@@ -885,12 +885,23 @@ function repairCheck(step: string, failure: string, refs: Refs) {
   }
 }
 
+export function buildPath(repo: string, env: NodeJS.ProcessEnv): string {
+  const entries = (env.PATH ?? "").split(NodePath.delimiter).filter(Boolean);
+  // The build script spawns `vp` by name, so the checkout's own binaries come first.
+  const path = [NodePath.join(repo, "node_modules/.bin"), ...entries];
+  // The macOS build preflight runs `cargo` and `rustc` by name, and a launcher's
+  // PATH (launchd, a bare shell) often lacks rustup's bin directory.
+  const cargoBin = NodePath.join(
+    env.CARGO_HOME || NodePath.join(env.HOME || NodeOS.homedir(), ".cargo"),
+    "bin",
+  );
+  if (NodeFS.existsSync(cargoBin) && !path.includes(cargoBin)) path.push(cargoBin);
+  return path.join(NodePath.delimiter);
+}
+
 function buildEnv(): NodeJS.ProcessEnv {
   const env = { ...process.env };
-  // The build script spawns `vp` by name, so the checkout's own binaries come first.
-  env.PATH = [NodePath.join(REPO, "node_modules/.bin"), env.PATH]
-    .filter(Boolean)
-    .join(NodePath.delimiter);
+  env.PATH = buildPath(REPO, env);
   // Either variable bakes an update feed into the app, and the updater would
   // then replace this build with an official release.
   delete env.GITHUB_REPOSITORY;
