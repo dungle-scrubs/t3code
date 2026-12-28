@@ -32,15 +32,25 @@ export const MODS: readonly Mod[] = [
 
 export interface MergedTree {
   readonly tree: string;
+  /** Paths git could not merge. */
   readonly conflicts: readonly string[];
+  /** False when git reported a conflict, even one it names no path for. */
+  readonly clean: boolean;
 }
 
-/** Reads `git merge-tree --write-tree --name-only -z`: the tree, then the conflicted paths. */
-export function parseMergeTree(stdout: string): MergedTree {
+/**
+ * Reads `git merge-tree --write-tree --name-only -z`: the tree, then, for a
+ * merge that conflicted, the conflicted paths up to an empty field.
+ */
+export function parseMergeTree(stdout: string, conflicted: boolean): MergedTree {
   const [head, rest] = splitOnce(stdout, "\0");
-  // An empty field ends the conflicted paths; messages follow it.
-  const [names] = splitOnce(rest, "\0\0");
-  return { tree: head.trim(), conflicts: [...new Set(names.split("\0").filter(Boolean))] };
+  // A conflict git names no path for (a directory rename, say) starts with the empty field.
+  const names = !conflicted || rest.startsWith("\0") ? "" : splitOnce(rest, "\0\0")[0];
+  return {
+    tree: head.trim(),
+    conflicts: [...new Set(names.split("\0").filter(Boolean))],
+    clean: !conflicted,
+  };
 }
 
 function splitOnce(text: string, separator: string): [string, string] {
@@ -48,11 +58,21 @@ function splitOnce(text: string, separator: string): [string, string] {
   return at === -1 ? [text, ""] : [text.slice(0, at), text.slice(at + separator.length)];
 }
 
-const PRODUCTION_TRAILER = /^Production: ([0-9a-f]{40})$/m;
+const PRODUCTION_TRAILER = /^Production: ([0-9a-f]{40})$/;
 
-/** The production commit a mod commit was last brought up to date with. */
+/**
+ * The production commit a mod commit was last brought up to date with: the
+ * one `Production:` line of the message's last paragraph. A hash quoted
+ * anywhere else in the message is not it.
+ */
 export function recordedProduction(message: string): string | undefined {
-  return PRODUCTION_TRAILER.exec(message)?.[1];
+  const last =
+    message
+      .trim()
+      .split(/\n\s*\n/)
+      .at(-1) ?? "";
+  const found = last.split("\n").flatMap((line) => PRODUCTION_TRAILER.exec(line)?.[1] ?? []);
+  return found.length === 1 ? found[0] : undefined;
 }
 
 export type ModStatus =
@@ -61,7 +81,7 @@ export type ModStatus =
   | "updated"
   /** A mod it builds on was not brought up to date, so this one waits. */
   | "waiting"
-  /** A file conflicts with upstream, and production's own merge does not settle it for this mod. */
+  /** A file conflicts with upstream, and production's own merge does not settle it for this mod alone. */
   | "conflict"
   /** Merged, but the result does not typecheck. */
   | "check-failed"
@@ -72,8 +92,6 @@ export interface ModResult {
   readonly status: ModStatus;
   readonly commit?: string;
   readonly detail?: string;
-  /** False when merging the mod into production would change production. */
-  readonly inProduction?: boolean;
 }
 
 export interface SyncInput {
@@ -89,6 +107,8 @@ export interface SyncInput {
   readonly check: (commit: string) => boolean;
   readonly push: boolean;
   readonly log: (line: string) => void;
+  /** Past this time (ms since the epoch) no further mod is started. */
+  readonly deadline?: number;
 }
 
 class GitFailed extends Error {}
@@ -120,7 +140,8 @@ const isAncestor = (git: Git, ancestor: string, commit: string) =>
 function mergeTree(git: Git, ours: string, theirs: string, base?: string): MergedTree {
   const args = ["merge-tree", "--write-tree", "--name-only", "-z"];
   if (base !== undefined) args.push(`--merge-base=${base}`);
-  return parseMergeTree(git([...args, ours, theirs], { allow: [1] }).stdout);
+  const result = git([...args, ours, theirs], { allow: [1] });
+  return parseMergeTree(result.stdout, result.status === 1);
 }
 
 /**
@@ -137,7 +158,9 @@ function treeWith(git: Git, repo: string, tree: string, from: string, paths: rea
     git(["read-tree", tree], { env });
     for (const path of paths) {
       const entry = git(["ls-tree", "-z", from, "--", path]).stdout.split("\0")[0] ?? "";
-      const match = /^(\d+) blob ([0-9a-f]+)\t/.exec(entry);
+      // A file or a submodule link is one index entry; anything else is not one path's content.
+      const match = /^(\d+) (?:blob|commit) ([0-9a-f]+)\t/.exec(entry);
+      if (entry && !match) throw new GitFailed(`${path} is not a file in ${from}`);
       git(["update-index", "--force-remove", "--", path], { env });
       if (match)
         git(["update-index", "--add", "--cacheinfo", `${match[1]},${match[2]},${path}`], { env });
@@ -148,26 +171,49 @@ function treeWith(git: Git, repo: string, tree: string, from: string, paths: rea
   }
 }
 
-const filesChanged = (git: Git, from: string, to: string) =>
-  git(["diff", "--name-only", "--no-renames", "-z", from, to]).stdout.split("\0").filter(Boolean);
-
 /**
- * Merges `theirs` into `ours`. Where a file conflicts, production has already
- * merged the same upstream change into the same feature, so the mod takes what
- * production's history since `productionBase` did to that file. A file that
- * conflicts both ways is left unresolved.
+ * Merges `theirs` into `ours`. A conflicted file takes what production's history since
+ * `productionBase` did to it, but only when that history is the upstream merge alone: a file the
+ * fork also changed since then would carry another feature's work into the mod.
  */
 function mergeUsingProduction(
   git: Git,
   repo: string,
-  input: { ours: string; theirs: string; production: string; productionBase: string },
+  input: {
+    ours: string;
+    theirs: string;
+    upstream: string;
+    production: string;
+    productionBase: string;
+  },
 ): { tree: string; fromProduction: readonly string[]; unresolved: readonly string[] } {
   const plain = mergeTree(git, input.ours, input.theirs);
-  if (plain.conflicts.length === 0) return { tree: plain.tree, fromProduction: [], unresolved: [] };
+  if (plain.clean) return { tree: plain.tree, fromProduction: [], unresolved: [] };
+  if (plain.conflicts.length === 0)
+    return {
+      tree: plain.tree,
+      fromProduction: [],
+      unresolved: ["a conflict git names no file for"],
+    };
   const replayed = mergeTree(git, input.ours, input.production, input.productionBase);
   const settled = new Set(replayed.conflicts);
-  const fromProduction = plain.conflicts.filter((path) => !settled.has(path));
-  const unresolved = plain.conflicts.filter((path) => settled.has(path));
+  const forkChanged = (path: string) =>
+    git([
+      "rev-list",
+      "--no-merges",
+      "--max-count=1",
+      `${input.productionBase}..${input.production}`,
+      `^${input.upstream}`,
+      "--",
+      path,
+    ]).stdout.trim() !== "";
+  const unresolved = plain.conflicts.filter(
+    (path) =>
+      settled.has(path) ||
+      (!replayed.clean && replayed.conflicts.length === 0) ||
+      forkChanged(path),
+  );
+  const fromProduction = plain.conflicts.filter((path) => !unresolved.includes(path));
   return {
     tree:
       unresolved.length > 0
@@ -195,7 +241,6 @@ export function syncMods(input: SyncInput): ModResult[] {
   const mods = input.mods ?? MODS;
   const tips = new Map<string, string>();
   const results: ModResult[] = [];
-  const productionTree = git(["rev-parse", `${input.production}^{tree}`]).stdout.trim();
   // A file taken from production's merge must already hold upstream's change to it.
   if (!isAncestor(git, input.upstream, input.production))
     throw new GitFailed(`production ${input.production} does not hold upstream ${input.upstream}`);
@@ -203,11 +248,15 @@ export function syncMods(input: SyncInput): ModResult[] {
   for (const mod of mods) {
     const finish = (result: ModResult) => {
       input.log(
-        `${result.branch}: ${result.status}${result.commit ? ` ${result.commit}` : ""}${result.detail ? ` - ${result.detail}` : ""}${result.inProduction === false ? " (differs from production)" : ""}`,
+        `${result.branch}: ${result.status}${result.commit ? ` ${result.commit}` : ""}${result.detail ? ` - ${result.detail}` : ""}`,
       );
       results.push(result);
     };
     try {
+      if (input.deadline !== undefined && Date.now() > input.deadline) {
+        finish({ branch: mod.branch, status: "waiting", detail: "out of time this run" });
+        continue;
+      }
       const waitsOn = mod.needs.filter((need) => !tips.has(need));
       if (waitsOn.length > 0) {
         finish({ branch: mod.branch, status: "waiting", detail: waitsOn.join(", ") });
@@ -240,6 +289,7 @@ export function syncMods(input: SyncInput): ModResult[] {
         const merged = mergeUsingProduction(git, input.repo, {
           ours: tip,
           theirs,
+          upstream: input.upstream,
           production: input.production,
           productionBase,
         });
@@ -270,41 +320,12 @@ export function syncMods(input: SyncInput): ModResult[] {
         finish({ branch: mod.branch, status: "current", commit: tip });
         continue;
       }
-      let passed = input.check(tip);
-      if (!passed) {
-        // Upstream changed something the mod uses without touching the mod's lines. Production
-        // was repaired for the same change, so the mod's own files take production's history too.
-        const replayed = mergeTree(git, start, input.production, productionBase);
-        const settled = new Set(replayed.conflicts);
-        const owned = filesChanged(git, input.upstream, tip).filter((path) => !settled.has(path));
-        const tree = treeWith(
-          git,
-          input.repo,
-          git(["rev-parse", `${tip}^{tree}`]).stdout.trim(),
-          replayed.tree,
-          owned,
-        );
-        if (tree !== git(["rev-parse", `${tip}^{tree}`]).stdout.trim()) {
-          const retried = commitTree(
-            git,
-            tree,
-            git(["rev-list", "--parents", "-1", tip]).stdout.trim().split(" ").slice(1),
-            git(["log", "-1", "--format=%B", tip]).stdout.trim(),
-          );
-          passed = input.check(retried);
-          if (passed) {
-            tip = retried;
-            fromProduction.push(...owned);
-          }
-        }
-      }
-      if (!passed) {
+      // A merge that is clean but no longer typechecks (upstream changed something the mod uses)
+      // is not repaired here: the branch waits for a fix on the mod itself.
+      if (!input.check(tip)) {
         finish({ branch: mod.branch, status: "check-failed", detail: "typecheck" });
         continue;
       }
-      // Merging a mod into production must change nothing: production already has the feature.
-      const back = mergeTree(git, input.production, tip);
-      const inProduction = back.conflicts.length === 0 && back.tree === productionTree;
       if (input.push) git(["push", "--quiet", remote, `${tip}:refs/heads/${mod.branch}`]);
       tips.set(mod.branch, tip);
       const taken = [...new Set(fromProduction)];
@@ -312,7 +333,6 @@ export function syncMods(input: SyncInput): ModResult[] {
         branch: mod.branch,
         status: "updated",
         commit: tip,
-        inProduction,
         ...(taken.length > 0
           ? { detail: `${taken.length} file(s) took production's merge: ${taken.join(", ")}` }
           : {}),
@@ -368,8 +388,8 @@ function checkIn(repo: string, dir: string, log: (line: string) => void) {
     };
     return (
       // Production's checkout always has its dependencies; its vp installs this one's.
-      step(NodePath.join(repo, "node_modules/.bin/vp"), ["i"], 20 * MINUTE) &&
-      step("effect-tsgo", ["vp", "check", "--no-fmt", "--no-lint"], 20 * MINUTE)
+      step(NodePath.join(repo, "node_modules/.bin/vp"), ["i"], 5 * MINUTE) &&
+      step("effect-tsgo", ["vp", "check", "--no-fmt", "--no-lint"], 5 * MINUTE)
     );
   };
 }
@@ -379,6 +399,7 @@ export function syncForkMods(options: {
   readonly stateDir: string;
   readonly push: boolean;
   readonly say: (line: string) => void;
+  readonly deadline?: number;
 }): ModResult[] {
   const git = gitIn(REPO);
   git(["fetch", "--quiet", "--prune", "origin", "+refs/heads/mod/*:refs/remotes/origin/mod/*"]);
@@ -393,6 +414,7 @@ export function syncForkMods(options: {
     check: checkIn(REPO, NodePath.join(options.stateDir, "mods-check"), options.say),
     push: options.push,
     log: options.say,
+    ...(options.deadline === undefined ? {} : { deadline: options.deadline }),
   });
   NodeFS.mkdirSync(options.stateDir, { recursive: true });
   NodeFS.writeFileSync(

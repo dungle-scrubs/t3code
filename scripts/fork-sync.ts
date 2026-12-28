@@ -8,8 +8,8 @@
 // resolver cannot clear, or any other failed step, changes no machine and hands
 // off to graybox V3, whose work on it speaks in the Owner's Slack DM - and hands
 // off again every FORK_SYNC_RENOTIFY_DAYS nights while the same failure repeats.
-// Once every machine is updated, the mod/* branches are brought up to the same
-// upstream commit (fork-mods.ts); that step cannot fail the run.
+// Once every machine is updated and the outcome is recorded, the mod/* branches
+// are brought up to the same upstream commit (fork-mods.ts).
 import { SERVICE_LAUNCHER_PROTOCOL } from "../apps/server/src/cloud/serviceProtocol.ts";
 import { syncForkMods } from "./fork-mods.ts";
 import * as NodeChildProcess from "node:child_process";
@@ -1403,16 +1403,19 @@ ${logTail(60).slice(-8_000)}
 }
 
 /**
- * Brings the shareable mod/* branches up to the upstream commit production now
- * holds (fork-mods.ts). Production is already pushed and installed by this
- * point, so nothing here can fail the run: a branch that cannot be updated
- * stays where it was and is named in the log.
+ * Brings the shareable mod/* branches up to production's upstream commit (fork-mods.ts). It runs
+ * after the run's outcome is recorded and within a budget, so neither a failure nor the queue's
+ * time limit here can undo a sync that succeeded.
  */
+const MODS_BUDGET_MS = 20 * MINUTE_MS;
 function syncModBranches() {
   try {
-    const behind = syncForkMods({ stateDir: STATE_DIR, push: true, say }).filter(
-      (result) => result.status !== "current" && result.status !== "updated",
-    );
+    const behind = syncForkMods({
+      stateDir: STATE_DIR,
+      push: true,
+      say,
+      deadline: Date.now() + MODS_BUDGET_MS,
+    }).filter((result) => result.status !== "current" && result.status !== "updated");
     say(
       behind.length === 0
         ? "mod branches are up to date"
@@ -1525,7 +1528,6 @@ async function main(target: RolloutTarget, forkOnly: boolean): Promise<Outcome> 
       );
       return { kind: "handoff", reason: "install" };
     }
-    if (target === "all" && !SKIP_INSTALL) syncModBranches();
     return { kind: "installed", commit, results };
   } catch (error) {
     const step = error instanceof StepFailed ? error.step : "internal";
@@ -1618,6 +1620,7 @@ export async function runForkSync(target: RolloutTarget) {
     }
     say(`done: ${JSON.stringify(outcome)} log ${logPath}`);
     process.exitCode = outcome.kind === "handoff" ? 1 : 0;
+    if (target === "all" && outcome.kind === "installed" && !SKIP_INSTALL) syncModBranches();
   }
 }
 

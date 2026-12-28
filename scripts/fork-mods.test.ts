@@ -8,23 +8,44 @@ import { MODS, parseMergeTree, recordedProduction, syncMods } from "./fork-mods.
 
 describe("parseMergeTree", () => {
   it("reads a clean merge", () => {
-    expect(parseMergeTree("abc123\0")).toEqual({ tree: "abc123", conflicts: [] });
+    expect(parseMergeTree("abc123\0", false)).toEqual({
+      tree: "abc123",
+      conflicts: [],
+      clean: true,
+    });
   });
 
   it("reads each conflicted path once and ignores the messages after them", () => {
     expect(
       parseMergeTree(
         "abc123\0a.ts\0b.ts\0a.ts\0\x001\0a.ts\0CONFLICT (contents)\0Merge conflict\n\0",
+        true,
       ),
-    ).toEqual({ tree: "abc123", conflicts: ["a.ts", "b.ts"] });
+    ).toEqual({ tree: "abc123", conflicts: ["a.ts", "b.ts"], clean: false });
+  });
+
+  it("reports a conflict git names no path for, without taking a message for a path", () => {
+    expect(parseMergeTree("abc123\0\x001\0dir\0CONFLICT (rename)\0moved\n\0", true)).toEqual({
+      tree: "abc123",
+      conflicts: [],
+      clean: false,
+    });
   });
 });
 
 describe("recordedProduction", () => {
+  const commit = "a".repeat(40);
+
   it("reads the production commit a mod commit names", () => {
-    const commit = "a".repeat(40);
     expect(recordedProduction(`Merge upstream\n\nProduction: ${commit}\n`)).toBe(commit);
     expect(recordedProduction("Merge upstream")).toBeUndefined();
+  });
+
+  it("ignores a hash outside the last paragraph and refuses two trailers", () => {
+    expect(recordedProduction(`Production: ${commit}\n\nMore words.`)).toBeUndefined();
+    expect(
+      recordedProduction(`Merge\n\nProduction: ${commit}\nProduction: ${"b".repeat(40)}`),
+    ).toBeUndefined();
   });
 });
 
@@ -90,6 +111,12 @@ function fork() {
     repo,
     git: (...args: string[]) => git(repo, ...args),
     file: (ref: string, file = "app.ts") => git(repo, "show", `${ref}:${file}`).split("\n"),
+    /** Commits the file's new content on a branch. */
+    commitOn(name: string, content: readonly string[]) {
+      git(repo, "checkout", "--quiet", name);
+      write(content);
+      return commit(`work on ${name}`);
+    },
     /** Moves upstream on, and merges it into production with the given result. */
     night(upstreamLines: readonly string[], productionLines: readonly string[]) {
       git(repo, "checkout", "--quiet", "upstream");
@@ -108,23 +135,20 @@ const mods = [
   { branch: "mod/a", needs: [] },
   { branch: "mod/b", needs: [] },
 ];
+const quiet = { check: () => true, log: () => {} };
+const statuses = (results: ReturnType<typeof syncMods>) =>
+  results.map((result) => [result.branch, result.status]);
 
 describe("syncMods", () => {
   it("merges an upstream change that leaves the features' lines alone", () => {
     const f = fork();
     try {
       const night = f.night(lines({ 1: "UP" }), lines({ 1: "UP", 3: "A", 7: "B" }));
-      const results = syncMods({
-        ...night,
-        repo: f.repo,
-        mods,
-        check: () => true,
-        push: true,
-        log: () => {},
-      });
-      expect(results.map((result) => [result.branch, result.status, result.inProduction])).toEqual([
-        ["mod/a", "updated", true],
-        ["mod/b", "updated", true],
+      const before = f.git("rev-parse", "origin/mod/a");
+      const run = () => syncMods({ ...night, ...quiet, repo: f.repo, mods, push: true });
+      expect(statuses(run())).toEqual([
+        ["mod/a", "updated"],
+        ["mod/b", "updated"],
       ]);
       f.git("fetch", "--quiet", "origin");
       expect(f.file("origin/mod/a")).toEqual(lines({ 1: "UP", 3: "A" }));
@@ -132,17 +156,13 @@ describe("syncMods", () => {
       expect(recordedProduction(f.git("log", "-1", "--format=%B", "origin/mod/a"))).toBe(
         night.production,
       );
+      // The pushed commit is a merge of the branch's old tip and the upstream commit.
+      expect(f.git("rev-list", "--parents", "-1", "origin/mod/a").split(" ").slice(1)).toEqual([
+        before,
+        night.upstream,
+      ]);
       // A second run the same night has nothing left to do.
-      expect(
-        syncMods({
-          ...night,
-          repo: f.repo,
-          mods,
-          check: () => true,
-          push: true,
-          log: () => {},
-        }).map((result) => result.status),
-      ).toEqual(["current", "current"]);
+      expect(run().map((result) => result.status)).toEqual(["current", "current"]);
     } finally {
       f.cleanup();
     }
@@ -153,15 +173,8 @@ describe("syncMods", () => {
     try {
       // Upstream rewrites line 3, which mod/a changed; production keeps both intents.
       const night = f.night(lines({ 3: "UP" }), lines({ 3: "UP A", 7: "B" }));
-      const results = syncMods({
-        ...night,
-        repo: f.repo,
-        mods,
-        check: () => true,
-        push: false,
-        log: () => {},
-      });
-      expect(results.map((result) => [result.branch, result.status])).toEqual([
+      const results = syncMods({ ...night, ...quiet, repo: f.repo, mods, push: false });
+      expect(statuses(results)).toEqual([
         ["mod/a", "updated"],
         ["mod/b", "updated"],
       ]);
@@ -186,17 +199,24 @@ describe("syncMods", () => {
         "line 9",
       ]);
       const before = f.git("rev-parse", "origin/mod/a");
-      const results = syncMods({
-        ...night,
-        repo: f.repo,
-        mods,
-        check: () => true,
-        push: true,
-        log: () => {},
-      });
+      const results = syncMods({ ...night, ...quiet, repo: f.repo, mods, push: true });
       expect(results[0]).toMatchObject({ branch: "mod/a", status: "conflict" });
       f.git("fetch", "--quiet", "origin");
       expect(f.git("rev-parse", "origin/mod/a")).toBe(before);
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  it("leaves a branch alone when the fork also changed the conflicted file since its last sync", () => {
+    const f = fork();
+    try {
+      // New work on feature B lands on production in the same file, then upstream rewrites
+      // mod/a's line. Production's history would carry B's new line into mod/a.
+      f.commitOn("production", lines({ 3: "A", 7: "B", 9: "B again" }));
+      const night = f.night(lines({ 3: "UP" }), lines({ 3: "UP A", 7: "B", 9: "B again" }));
+      const results = syncMods({ ...night, ...quiet, repo: f.repo, mods: [mods[0]!], push: false });
+      expect(results[0]).toMatchObject({ branch: "mod/a", status: "conflict" });
     } finally {
       f.cleanup();
     }
@@ -215,7 +235,7 @@ describe("syncMods", () => {
         push: true,
         log: () => {},
       });
-      expect(results.map((result) => [result.branch, result.status])).toEqual([
+      expect(statuses(results)).toEqual([
         ["mod/a", "check-failed"],
         ["mod/b", "waiting"],
       ]);
@@ -226,22 +246,43 @@ describe("syncMods", () => {
     }
   });
 
-  it("takes production's repair of a mod's own file when the plain merge fails its check", () => {
+  it("merges the mod it builds on before upstream, keeping that mod's change", () => {
     const f = fork();
     try {
-      // Upstream changes line 9, far from the feature. Production's merge also had to adjust the
-      // feature's own line 3 for it.
-      const night = f.night(lines({ 9: "UP" }), lines({ 3: "A2", 7: "B", 9: "UP" }));
+      const night = f.night(lines({ 1: "UP" }), lines({ 1: "UP", 3: "A", 7: "B" }));
       const results = syncMods({
         ...night,
+        ...quiet,
         repo: f.repo,
-        mods: [mods[0]!],
-        check: (commit) => f.file(commit)[2] === "A2",
+        mods: [mods[0]!, { branch: "mod/b", needs: ["mod/a"] }],
         push: false,
-        log: () => {},
       });
-      expect(results[0]).toMatchObject({ branch: "mod/a", status: "updated" });
-      expect(f.file(results[0]!.commit!)).toEqual(lines({ 3: "A2", 9: "UP" }));
+      expect(statuses(results)).toEqual([
+        ["mod/a", "updated"],
+        ["mod/b", "updated"],
+      ]);
+      expect(f.file(results[1]!.commit!)).toEqual(lines({ 1: "UP", 3: "A", 7: "B" }));
+      expect(f.git("merge-base", "--is-ancestor", results[0]!.commit!, results[1]!.commit!)).toBe(
+        "",
+      );
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  it("starts no further mod once its time is up", () => {
+    const f = fork();
+    try {
+      const night = f.night(lines({ 1: "UP" }), lines({ 1: "UP", 3: "A", 7: "B" }));
+      const results = syncMods({
+        ...night,
+        ...quiet,
+        repo: f.repo,
+        mods,
+        push: false,
+        deadline: 0,
+      });
+      expect(results.map((result) => result.status)).toEqual(["waiting", "waiting"]);
     } finally {
       f.cleanup();
     }
@@ -257,13 +298,12 @@ describe("syncMods", () => {
       f.git("commit", "--quiet", "--message", "upstream moves again");
       expect(() =>
         syncMods({
+          ...quiet,
           repo: f.repo,
           upstream: f.git("rev-parse", "HEAD"),
           production: night.production,
           mods,
-          check: () => true,
           push: false,
-          log: () => {},
         }),
       ).toThrow(/does not hold upstream/);
     } finally {
