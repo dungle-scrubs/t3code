@@ -717,6 +717,7 @@ const layerTaskFolders = TaskFolders.layer.pipe(
 );
 
 const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
+  Layer.provide(PeerMcpClient.layer.pipe(Layer.provide(PeerLinks.layer))),
   Layer.provide(
     WorkflowForge.layer.pipe(
       Layer.provide(layerIssueService),

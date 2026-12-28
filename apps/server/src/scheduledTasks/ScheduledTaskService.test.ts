@@ -3,6 +3,7 @@ import * as NodeUtil from "node:util";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   NodeId,
@@ -47,6 +48,7 @@ import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { PeerMcpClient } from "../peer/PeerMcpClient.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 
@@ -1273,6 +1275,100 @@ it.effect("only opted-in retries hold a completed thread and Stop pauses only th
       );
     }).pipe(Effect.provide(makeScheduledTaskServiceLayer({ sql })));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect.each([false, true])(
+  "a pending one-time report follows a departed thread once (rescheduled: %s)",
+  (reschedule) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-11-01T07:00:00.000Z"));
+      const sql = yield* SqlClient.SqlClient;
+      const projectId = ProjectId.make("project:test");
+      const threadId = ThreadId.make("thread:source");
+      const destination = ThreadId.make("thread:destination");
+      const environmentId = EnvironmentId.make("other");
+      const sending = yield* Deferred.make<void>();
+      const accepted = yield* Deferred.make<void>();
+      const calls: Array<Parameters<PeerMcpClient["Service"]["call"]>[0]> = [];
+      const layer = makeScheduledTaskServiceLayer({ sql }).pipe(
+        Layer.provide(
+          Layer.succeed(PeerMcpClient, {
+            call: (input) => {
+              calls.push(input);
+              // oxlint-disable-next-line t3code/no-inline-schema-compile -- each peer call supplies its result schema
+              return Schema.decodeEffect(input.success)({
+                threadId: destination,
+                messageId: "msg:1",
+                runId: "run:1",
+                status: "queued",
+                delivery: "queued",
+              }).pipe(
+                Effect.orDie,
+                Effect.tap(() => Deferred.succeed(sending, undefined)),
+                Effect.tap(() => Deferred.await(accepted)),
+              );
+            },
+          }),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        yield* seedThread(threadId, projectId, {
+          handoff: {
+            state: "departed",
+            handoffId: "move",
+            environmentId,
+            label: "Laptop",
+            threadId: destination,
+          },
+        });
+        const input = {
+          id: ScheduledTaskId.make("task:report"),
+          title: "Report",
+          prompt: "Report the outcome",
+          enabled: true,
+          schedule: { type: "once", runAt: "2026-11-01T07:01:00.000Z" },
+          projectId,
+          threadId,
+          sendMode: "queue",
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        } as const;
+        const { task } = yield* service.upsert(input);
+        const recorded = yield* service.subscribeList().pipe(
+          Stream.filter(({ tasks }) => tasks.some((t) => t.id === task.id && t.runCount === 1)),
+          Stream.runHead,
+          Effect.forkChild,
+        );
+        yield* TestClock.adjust("2 minutes");
+        yield* Deferred.await(sending);
+        const later = "2026-11-01T08:00:00.000Z";
+        if (reschedule)
+          yield* service.upsert({ ...input, schedule: { type: "once", runAt: later } });
+        yield* Deferred.succeed(accepted, undefined);
+        yield* Fiber.join(recorded);
+        yield* TestClock.adjust("1 minute");
+        const saved = yield* service.find(task.id);
+        assert.equal(saved?.lastRunStatus, "succeeded", saved?.lastRunError ?? undefined);
+        assert.isTrue(saved?.lastRunQueued);
+        assert.isNotTrue(saved?.lastRunInProgress);
+        assert.equal(saved?.nextRunAt, reschedule ? later : null);
+        assert.equal(saved?.enabled, reschedule);
+        assert.lengthOf(calls, 1);
+        assert.equal(calls[0]?.environmentId, environmentId);
+        assert.equal(calls[0]?.tool, "t3_thread_send");
+        assert.include(calls[0]?.arguments, {
+          threadId: destination,
+          message: task.prompt,
+          mode: "queue",
+        });
+        assert.isString(calls[0]?.arguments.clientRequestId);
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        assert.isEmpty((yield* threads.getThreadRecords(threadId, ["runs"])).runs);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
 it.effect("a one-time task is removed once its turn completes", () =>

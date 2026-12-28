@@ -12,9 +12,11 @@ import {
   managedRuntimeModeDenial,
 } from "@t3tools/contracts/managedPolicy";
 import {
+  linkOriginIsFenced,
   type OrchestrationV2Run,
   OrchestrationV2ThreadReference,
 } from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpThreadSendResult } from "@t3tools/contracts/orchestratorMcp";
 import {
   ScheduledTask,
   ScheduledTaskError,
@@ -51,6 +53,7 @@ import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Exit from "effect/Exit";
+import * as Hex from "effect/encoding/Hex";
 import * as FiberMap from "effect/FiberMap";
 import * as Duration from "effect/Duration";
 import * as Metric from "effect/Metric";
@@ -67,6 +70,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
+import { PeerMcpClient } from "../peer/PeerMcpClient.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import {
@@ -598,6 +602,7 @@ export const layer = Layer.effect(
     const scheduler = yield* Scheduler.Scheduler;
     const readWebhookOrigin = yield* ScheduledTaskWebhookOrigin;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
+    const peers = yield* Effect.serviceOption(PeerMcpClient);
     const processRunner = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
     // Scratch, and a plain folder holding no repository, cannot hold a worktree; a plain
     // folder that holds repositories gets a task folder, as a hand-started thread does.
@@ -1867,10 +1872,65 @@ export const layer = Layer.effect(
                 WHERE command_id = ${commandId} AND status = 'accepted'
               `.pipe(Effect.onError(() => Ref.set(webhook.dispatched, true)))
             : [];
+        const moved = dispatch._tag === "Failure" && threadMovedAway(dispatch.cause);
+        // Only a definitive refusal is safe to forward. The source still owns the
+        // timer and gate. Recurring tasks and retries depend on local turn state.
+        const forwarded =
+          moved &&
+          trigger === "scheduled" &&
+          active.schedule.type === "once" &&
+          !active.awaitedRetry &&
+          boundThreadId !== null &&
+          Option.isSome(peers)
+            ? yield* Effect.exit(
+                Effect.gen(function* () {
+                  const source = yield* threadManagement.getThreadShell(boundThreadId);
+                  const target = source?.handoff;
+                  if (
+                    !source ||
+                    source.deletedAt !== null ||
+                    target?.state !== "departed" ||
+                    (source.linkOrigin && linkOriginIsFenced(source.linkOrigin))
+                  ) {
+                    return yield* taskError(
+                      "The moved thread is unavailable for scheduled delivery.",
+                      {
+                        taskId: active.id,
+                      },
+                    );
+                  }
+                  const key = yield* digest.digest(
+                    Digest.sha256,
+                    new TextEncoder().encode(
+                      [target.handoffId, active.id, active.createdAt, active.nextRunAt].join("\n"),
+                    ),
+                  );
+                  const sent = yield* peers.value.call({
+                    environmentId: target.environmentId,
+                    tool: "t3_thread_send",
+                    arguments: {
+                      threadId: target.threadId,
+                      message: prompt,
+                      mode: boundMode,
+                      ...(threadMode === "fresh_session" ? { freshContext: true } : {}),
+                      clientRequestId: `scheduled:${Hex.encode(key)}`,
+                    },
+                    limits: {
+                      runtimeMode: source.runtimeMode,
+                      interactionMode: source.interactionMode,
+                    },
+                    success: OrchestratorMcpThreadSendResult,
+                  });
+                  // A remote message has no local turn to watch.
+                  return { threadId: null, queued: sent.delivery === "queued" };
+                }),
+              )
+            : undefined;
         const result =
-          receipt === undefined
+          forwarded ??
+          (receipt === undefined
             ? dispatch
-            : Exit.succeed({ threadId: receipt.aggregate_id, queued: false });
+            : Exit.succeed({ threadId: receipt.aggregate_id, queued: false }));
         const runSucceeded = result._tag === "Success";
         if (webhook !== undefined && runSucceeded) yield* Ref.set(webhook.dispatched, true);
         const completedAt = yield* localNow;
@@ -1878,7 +1938,6 @@ export const layer = Layer.effect(
         const lastRunError = runSucceeded ? null : dispatchErrorMessage(result.cause);
         const threadId = runSucceeded ? result.value.threadId : null;
         const lastRunQueued = runSucceeded && result.value.queued;
-        const moved = result._tag === "Failure" && threadMovedAway(result.cause);
         // One transaction, so an edit cannot land between reading the schedule and
         // writing the next run computed from it. The origin is read first: it reads
         // files, and the transaction holds SQLite's writer lock.
@@ -1901,8 +1960,11 @@ export const layer = Layer.effect(
           // An unscheduled run starts a fresh interval, unless an edit during dispatch saved a new slot.
           const keepIntervalSlot =
             trigger === "scheduled" || !isSameSchedule(active.schedule, scheduleSource.schedule);
-          // A save that pointed the task at another thread mid-run is not refused by this move.
-          const movedOff = moved && scheduleSource.threadId === active.threadId;
+          // A different binding or a new time saved during delivery owns its next run.
+          const movedOff =
+            moved &&
+            scheduleSource.threadId === active.threadId &&
+            (forwarded === undefined || isSameSchedule(active.schedule, scheduleSource.schedule));
           const completed: ScheduledTask = {
             ...scheduleSource,
             enabled: scheduleSource.enabled && !movedOff,
