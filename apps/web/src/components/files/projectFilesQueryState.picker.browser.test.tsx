@@ -23,6 +23,7 @@ vi.mock(import("../../hooks/useActiveProjectTarget"), () => ({
     environmentId: primaryEnvironmentId,
     cwd: "/repo",
     projectName: "demo-app",
+    repositoryIdentity: null,
     threadRef: activeThreadRef,
   }),
 }));

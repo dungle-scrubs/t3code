@@ -5,9 +5,8 @@ import {
   SettingsIcon,
   GiftIcon,
 } from "lucide-react";
-import type { ReactNode } from "react";
 import { T, useGT } from "gt-react";
-import { memo } from "react";
+import { memo, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 
 import { useAtomValue } from "@effect/atom-react";
@@ -22,6 +21,7 @@ import {
 } from "../../navigationHistory";
 import { hasMcpFailuresAtom } from "../../state/presentation";
 import { primaryServerKeybindingsAtom } from "../../state/server";
+import { keyboardHintProps } from "../../lib/keyboardHints";
 import { useWrappedUnopened } from "../../state/wrappedNotice";
 import { cn } from "../../lib/utils";
 import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
@@ -84,6 +84,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
           variant={backdropVariant ? "media-navigation" : "ghost"}
           className="relative top-auto translate-y-0"
           aria-label={gt`Toggle main sidebar`}
+          {...keyboardHintProps({ size: "compact" })}
         />
       </div>
       <div className="relative z-10 flex h-8 min-w-0 flex-1 flex-wrap content-start items-center gap-x-2 overflow-hidden py-0.5">
@@ -164,6 +165,7 @@ function HistoryNavigationButton({
           onClick={() => navigateHistory(direction)}
           size="icon-sm"
           variant={onBackdrop ? "media-navigation" : "ghost"}
+          {...keyboardHintProps({ size: "compact" })}
         />
       }
       label={
@@ -196,6 +198,7 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
         if (isHomeDraftOpen(router)) event.preventDefault();
       }}
       to="/"
+      {...keyboardHintProps({ size: "compact" })}
     >
       <SidebarBrandMark onBackdrop={onBackdrop} />
     </Link>
@@ -233,7 +236,12 @@ function SidebarUtilityItem({
     <SidebarMenuItem className="min-w-0 *:max-w-full">
       <SharedTooltipTrigger
         render={
-          <SidebarMenuButton aria-label={label} onClick={onClick} size="icon">
+          <SidebarMenuButton
+            aria-label={label}
+            onClick={onClick}
+            size="icon"
+            {...keyboardHintProps({ size: "compact" })}
+          >
             {icon}
           </SidebarMenuButton>
         }

@@ -47,6 +47,7 @@ import { RadioGroup } from "~/components/ui/radio-group";
 import { Skeleton } from "~/components/ui/skeleton";
 import { Spinner } from "~/components/ui/spinner";
 import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
+import { keyboardHintProps } from "~/lib/keyboardHints";
 import { cn } from "~/lib/utils";
 import {
   buildMenuItems,
@@ -1827,6 +1828,7 @@ function CheckoutGitActionsControl({
                           variant="ghost"
                           part="secondary"
                           panel
+                          {...keyboardHintProps({ size: "compact" })}
                         />
                       }
                       disabled={isGitActionRunning || !hasGitMenuContent}

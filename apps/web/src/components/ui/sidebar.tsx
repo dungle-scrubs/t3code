@@ -30,6 +30,7 @@ import {
 import { resolveSidebarState, type ResponsiveSidebarState } from "./sidebarState";
 import * as Schema from "effect/Schema";
 import { announceSidebarVisibility } from "~/lib/accessibilityAnnouncements";
+import { keyboardHintProps } from "~/lib/keyboardHints";
 
 const SIDEBAR_WIDTH = "16rem";
 const SIDEBAR_WIDTH_MOBILE = "calc(100vw - var(--spacing) * 3)";
@@ -741,6 +742,7 @@ function SidebarRail({
       )}
       data-sidebar="rail"
       data-slot="sidebar-rail"
+      {...keyboardHintProps({ skip: canResize })}
       onClick={handleClick}
       onLostPointerCapture={(event) => {
         onLostPointerCapture?.(event);

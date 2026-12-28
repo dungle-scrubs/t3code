@@ -13,6 +13,7 @@ import { requestConfirmDialog } from "../../confirmDialog";
 import { isElectron } from "../../env";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
+import { keyboardHintProps } from "../../lib/keyboardHints";
 import { cn } from "../../lib/utils";
 import { ensureLocalApi } from "../../localApi";
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
@@ -600,6 +601,7 @@ function SidebarUpdateControl() {
             idleTooltip?.detail ? gt`${{ tooltip }}: ${{ detail: idleTooltip.detail }}` : tooltip
           }
           aria-disabled={isInteractionDisabled || undefined}
+          {...keyboardHintProps({ size: "compact" })}
           className={cn(
             "inline-flex size-8 items-center justify-center rounded-full outline-hidden ring-ring transition-colors focus-visible:ring-2 focus-visible:ring-inset",
             isInteractionDisabled ? "cursor-not-allowed" : "cursor-pointer",

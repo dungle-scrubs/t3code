@@ -6,7 +6,6 @@ import {
 import { recordVisitForThread } from "~/browserHistoryStore";
 import { previewEnvironment } from "~/state/preview";
 import { useAtomCommand } from "~/state/use-atom-command";
-
 import {
   canOpenLinksInApp,
   resolveBrowserLinkTargetPreference,
@@ -15,6 +14,7 @@ import {
 } from "./browserLinkTarget";
 import { isBrowserSettingsReadError, openUrlInPreview } from "./openFileInPreview";
 import { useOpenInSystemBrowser } from "./useOpenInSystemBrowser";
+import type { BrowserLinkTarget } from "@t3tools/contracts/settings";
 
 const NO_MODIFIER = { metaKey: false, ctrlKey: false } as const;
 
@@ -24,6 +24,7 @@ export function useOpenLink(threadRef: ScopedThreadRef | null | undefined): (
   options?: {
     readonly event?: ResolveLinkTargetInput["event"];
     readonly threadRef?: ScopedThreadRef | undefined;
+    readonly target?: BrowserLinkTarget;
   },
 ) => Promise<void> {
   const openPreview = useAtomCommand(previewEnvironment.open, { reportFailure: false });
@@ -33,7 +34,7 @@ export function useOpenLink(threadRef: ScopedThreadRef | null | undefined): (
     const target = resolveLinkTarget({
       url,
       event: options.event ?? NO_MODIFIER,
-      preference: await resolveBrowserLinkTargetPreference(),
+      preference: options.target ?? (await resolveBrowserLinkTargetPreference()),
       canOpenInApp: canOpenLinksInApp(targetThreadRef),
     });
     if (target === "app" && targetThreadRef) {

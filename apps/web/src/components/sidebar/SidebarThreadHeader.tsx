@@ -6,9 +6,11 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type RefObject,
+  useId,
 } from "react";
 import { useStore } from "zustand";
 
+import { keyboardHintProps } from "~/lib/keyboardHints";
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { SidebarInput, SidebarMenuButton } from "../ui/sidebar";
@@ -57,6 +59,7 @@ export function SidebarThreadHeader({
   searchHighlight,
   onClearSearch,
 }: SidebarThreadHeaderProps) {
+  const searchIconId = useId();
   const gt = useGT();
   const newThreadLabel = newThreadShortcutLabel
     ? gt`New thread (${{ shortcut: newThreadShortcutLabel }})`
@@ -65,7 +68,7 @@ export function SidebarThreadHeader({
   return (
     <div className="isolate flex items-center gap-1">
       <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-within:bg-sidebar-row-hover focus-within:text-sidebar-foreground focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/70">
-        <SearchIcon className="size-4 shrink-0 text-(--sidebar-icon-color)" />
+        <SearchIcon id={searchIconId} className="size-4 shrink-0 text-(--sidebar-icon-color)" />
         <SidebarSearchInput
           inputRef={searchInputRef}
           query={searchQuery}
@@ -75,6 +78,7 @@ export function SidebarThreadHeader({
           isSearching={isSearching}
           resultKeys={searchResultKeys}
           highlight={searchHighlight}
+          hintAnchorId={searchIconId}
         />
         {isSearching ? (
           <Button
@@ -133,6 +137,7 @@ function SidebarSearchInput({
   isSearching: boolean;
   resultKeys: ReadonlyArray<string>;
   highlight: SearchHighlight;
+  hintAnchorId: string;
 }) {
   const gt = useGT();
   const activeIndex = useStore(props.highlight, ({ key }) =>
@@ -159,6 +164,7 @@ function SidebarSearchInput({
         resultsVisible && activeIndex >= 0 ? searchResultElementId(activeIndex) : undefined
       }
       className="min-w-0 flex-1"
+      {...keyboardHintProps({ size: "compact", anchorId: props.hintAnchorId })}
     />
   );
 }
@@ -168,6 +174,7 @@ export function SidebarHeaderIconButton({
   tooltip = label,
   className,
   children,
+  id,
   ...rest
 }: {
   label: string;
@@ -178,13 +185,17 @@ export function SidebarHeaderIconButton({
   ComponentProps<typeof SidebarMenuButton>,
   "children" | "className" | "tooltip" | "isActive" | "aria-label"
 >) {
+  const generatedId = useId();
+  const buttonId = id ?? generatedId;
   return (
     <SharedTooltipTrigger
       render={
         <SidebarMenuButton
+          id={buttonId}
           size="icon"
           type="button"
           aria-label={label}
+          {...keyboardHintProps({ size: "compact" })}
           {...rest}
           className={cn("relative size-7 shrink-0 not-pointer-fine:overflow-visible", className)}
         />

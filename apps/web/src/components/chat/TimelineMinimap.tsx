@@ -23,6 +23,7 @@ import {
 } from "./MessagesTimeline.logic";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "~/lib/utils";
+import { keyboardHintProps } from "~/lib/keyboardHints";
 import { observeResize } from "~/lib/observeResize";
 
 // A release outside the window can skip `mouseup`, so the next button-free
@@ -223,6 +224,7 @@ export function TimelineMinimap({
           <button
             aria-label={gt`Jump to message: ${{ text: activeItem?.userText ?? gt`User message` }}`}
             className="absolute inset-y-0 left-0 w-full cursor-pointer bg-transparent before:absolute before:inset-x-0 before:-inset-y-1 before:content-[''] focus-visible:outline-none"
+            {...keyboardHintProps({ skip: true })}
             onBlur={() => {
               railControl.onBlur();
               setActiveIndex(null);

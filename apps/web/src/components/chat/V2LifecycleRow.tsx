@@ -76,6 +76,7 @@ import {
 import { formatShortTimestamp } from "../../timestampFormat";
 import { getTriggerDisplayModelName } from "./providerIconUtils";
 import { ProviderInstanceIcon, providerTextColor } from "./ProviderInstanceIcon";
+import { keyboardHintProps } from "~/lib/keyboardHints";
 import { cn } from "~/lib/utils";
 import { ThreadNameLink } from "./ThreadNameLink";
 import { TimelineSystemDivider } from "./TimelineSystemDivider";
@@ -741,6 +742,7 @@ function SubagentTimelineLink(props: {
               {...row}
               aria-label={gt`Open ${{ title: props.title }}`}
               {...trigger(open, { panel })}
+              {...keyboardHintProps({ size: "compact" })}
             />
           )
         }

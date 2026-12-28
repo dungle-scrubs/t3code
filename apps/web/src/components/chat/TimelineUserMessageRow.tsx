@@ -91,6 +91,7 @@ import {
 } from "@t3tools/shared/composerContextClipboard";
 import { chatMarkdownClipboardPayload } from "@t3tools/shared/markdownClipboard";
 import type { ChatMarkdownContextReference } from "../ChatMarkdown";
+import { keyboardHintProps } from "~/lib/keyboardHints";
 import { cn } from "~/lib/utils";
 import { markdownProseDirection, textDirection } from "~/textDirection";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
@@ -578,7 +579,10 @@ function AutomationMessageRow({
       </div>
       {note ? <div className="flex max-w-full justify-end pe-1">{note}</div> : null}
       {expanded ? (
-        <div className={cn("flex w-full max-w-[80%] justify-end pe-1", ACTIONS_REVEAL_CLASS_NAME)}>
+        <div
+          className={cn("flex w-full max-w-[80%] justify-end pe-1", ACTIONS_REVEAL_CLASS_NAME)}
+          data-keyboard-hint-reveal=""
+        >
           <div className="flex shrink-0 items-center gap-2">
             {scheduledTaskId ? (
               <Link
@@ -1183,6 +1187,7 @@ function UserTimelineRow({
           floatActions && "@min-[37rem]:hidden",
           ACTIONS_REVEAL_CLASS_NAME,
         )}
+        data-keyboard-hint-reveal=""
       >
         {messageActions}
       </div>
@@ -1420,6 +1425,7 @@ function UserTimelineRow({
               "absolute end-full top-1/2 me-2 hidden w-max max-w-[calc(20cqw-0.5rem)] -translate-y-1/2 @min-[37rem]:flex",
               ACTIONS_REVEAL_CLASS_NAME,
             )}
+            data-keyboard-hint-reveal=""
           >
             {messageActions}
           </div>
@@ -1496,7 +1502,6 @@ function RevertUserMessageButton({
   const ctx = use(TimelineRowCtx);
   const activity = use(TimelineRowActivityCtx);
   const gt = useGT();
-
   return (
     <SharedTooltipTrigger
       render={
@@ -1507,6 +1512,7 @@ function RevertUserMessageButton({
           disabled={activity.isRevertingCheckpoint || activity.isWorking}
           onClick={() => ctx.onRevertToTurnCount(turnCount, messageId)}
           aria-label={gt`Edit from here`}
+          {...keyboardHintProps({ size: "compact" })}
         />
       }
       label={

@@ -16,6 +16,7 @@ import {
 } from "react";
 import { Badge } from "../ui/badge";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import { keyboardHintProps } from "~/lib/keyboardHints";
 import { isElementOfAnyWindow } from "~/lib/ownerWindow";
 import { cn } from "~/lib/utils";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
@@ -401,6 +402,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
               ).preventBaseUIHandler?.();
               openTarget(target);
             }}
+            {...(props.isComposerOwned ? keyboardHintProps({ size: "compact" }) : {})}
             className={cn(
               "min-w-0 shrink justify-between whitespace-nowrap",
               props.compact

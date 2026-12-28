@@ -65,6 +65,7 @@ import {
   type RefObject,
   useEffect,
   useEffectEvent,
+  useId,
   useImperativeHandle,
   useLayoutEffect,
   useRef,
@@ -75,6 +76,7 @@ import { isElectron } from "~/env";
 import type { DesktopPreviewOverlay } from "~/previewStateStore";
 import { linkedThreadTitle } from "~/linkedThreadSurface";
 import { isPreviewFileSurface, type RightPanelSurface } from "~/rightPanelStore";
+import { keyboardHintProps } from "~/lib/keyboardHints";
 import { cn } from "~/lib/utils";
 import { issueStatePresentation } from "~/components/issue/issuePresentation";
 import { issueEnvironment } from "~/state/issues";
@@ -1077,6 +1079,7 @@ function RightPanelTab(
     renaming: boolean;
     canRename: boolean;
     ownsDesktopTitleBar: boolean;
+    focusScopeId: string;
   },
 ) {
   const gt = useGT();
@@ -1121,6 +1124,7 @@ function RightPanelTab(
   const sideChatTitle = useAtomValue(sideChatShellAtom, selectSideChatTabTitle);
   const title = sideChatTitle ?? props.title;
   const sideChatState = useAtomValue(sideChatShellAtom, sideChatTabState);
+  const isFileTab = surface.kind === "file" || surface.kind === "files";
   const subagentsTabState =
     surface.kind !== "subagents" ||
     props.subagentsStatus === null ||
@@ -1134,7 +1138,12 @@ function RightPanelTab(
   const tabActivityState = sideChatState ?? subagentsTabState;
   const content = (
     <>
-      <PanelTabCloseButton label={gt`Close ${{ title }}`} onClick={() => onClose(surface)}>
+      <PanelTabCloseButton
+        label={gt`Close ${{ title }}`}
+        onClick={() => onClose(surface)}
+        revealCloseOnHints={isFileTab}
+        keyboardHint={isFileTab ? { size: "compact" } : undefined}
+      >
         <SurfaceIcon
           surface={surface}
           previewUrl={props.previewUrl}
@@ -1225,6 +1234,12 @@ function RightPanelTab(
               }
               onFocus={props.active ? undefined : () => preloadRightPanelSurface(surface.kind)}
               onClick={(event) => onActivate(surface, event.shiftKey)}
+              {...(isFileTab
+                ? keyboardHintProps({
+                    size: "compact",
+                    ...(props.active ? { focusScopeId: props.focusScopeId } : {}),
+                  })
+                : {})}
             >
               <span
                 className={cn("truncate", isPreviewFileSurface(surface) && "italic")}
@@ -1291,6 +1306,7 @@ function RightPanelTab(
 }
 
 export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
+  const focusScopeId = useId();
   const gt = useGT();
   const messages = useMessages();
   const focusedSurface = props.surfaces.find((surface) => surface.id === props.activeSurfaceId);
@@ -1713,6 +1729,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
 
   return (
     <PreviewPanelShell
+      id={focusScopeId}
       workspaceArea
       workspaceFocusKey={`panel:${props.environmentId}:${props.activeSurfaceId ?? "empty"}`}
       workspaceLabel={
@@ -1818,6 +1835,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                       renaming={renamingDevice === surface.id}
                       canRename={props.onRenameDevice !== undefined}
                       ownsDesktopTitleBar={ownsDesktopTitleBar}
+                      focusScopeId={focusScopeId}
                       onActivate={onActivateTab}
                       onKeepFile={onKeepFileTab}
                       onClose={onCloseTab}
@@ -1838,6 +1856,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                         render={
                           <Button
                             aria-label={gt`Add panel surface`}
+                            {...keyboardHintProps({ size: "compact" })}
                             className="shrink-0"
                             size="icon-xs"
                             variant="ghost-muted"

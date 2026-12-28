@@ -2069,6 +2069,7 @@ function FilePreviewPanelContent({
               label={wordWrap ? gt`Disable word wrap` : gt`Enable word wrap`}
               pressed={wordWrap}
               onPress={() => setWordWrapOverride(!wordWrap)}
+              keyboardHint={{ size: "compact" }}
             >
               <WrapTextIcon className="size-3.5" />
             </FileSurfaceAction>
@@ -2077,6 +2078,7 @@ function FilePreviewPanelContent({
             <FileSurfaceAction
               label={renderedToggleLabel(renderedMode, rendered, m)}
               pressed={rendered}
+              keyboardHint={{ size: "compact" }}
               onPress={() => {
                 const pressed = !rendered;
                 setRenderedPreferred(pressed);
@@ -2129,6 +2131,7 @@ function FilePreviewPanelContent({
             <FileSurfaceAction
               label={gt`Open file in preview browser`}
               onPress={handleOpenInBrowser}
+              keyboardHint={{ size: "compact" }}
             >
               <Globe2 className="size-3.5" />
             </FileSurfaceAction>
@@ -2159,6 +2162,7 @@ function FilePreviewPanelContent({
               label={explorerOpen ? gt`Hide file explorer` : gt`Show file explorer`}
               pressed={explorerOpen}
               onPress={toggleExplorer}
+              keyboardHint={{ size: "compact" }}
             >
               <FolderTree className="size-3.5" />
             </FileSurfaceAction>

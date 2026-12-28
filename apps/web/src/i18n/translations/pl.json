@@ -3905,6 +3905,11 @@
   "36c667ef3056f8c7": "Nieznany błąd podczas otwierania pliku.",
   "72a2da9567734e5e": ["Otwórz ", { "i": 1, "v": "v" }],
   "e7f16bdbdf14c95c": "Nieprawidłowa konfiguracja skrótów klawiszowych",
+  "e0e8fc8036554f69": "Unable to open GitHub issues",
+  "56608504b0601fb0": "Unable to open pull requests",
+  "445b759d93035198": "No GitHub repository",
+  "06f26edb48845407": "Hint commands",
+  "5b9b0363681ede1f": "GitHub issues",
   "5f1cce2a6ac695db": "Przywracanie Twoich wątków…",
   "a1c67239ce1621a9": [
     [

@@ -3,6 +3,7 @@ import { memo, useRef } from "react";
 import { CheckIcon, CopyIcon, type LucideIcon } from "lucide-react";
 import { Button } from "../ui/button";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
+import { keyboardHintProps } from "~/lib/keyboardHints";
 import {
   ANCHORED_COPY_TOAST_TIMEOUT_MS,
   showAnchoredCopyErrorToast,
@@ -48,6 +49,7 @@ export const MessageCopyButton = memo(function MessageCopyButton({
           size={size}
           variant={variant === "ghost" ? "ghost-muted" : variant}
           className={className}
+          {...keyboardHintProps({ size: "compact" })}
         />
       }
       label={

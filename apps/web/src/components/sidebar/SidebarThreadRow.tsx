@@ -94,6 +94,7 @@ import { parseTimestampDate } from "../../timestampFormat";
 import type { SidebarThreadSummary } from "../../types";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { cn } from "~/lib/utils";
+import { keyboardHintProps } from "~/lib/keyboardHints";
 import { textDirection } from "~/textDirection";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import {
@@ -517,6 +518,7 @@ function SnoozeMenuButton(props: {
               <button
                 type="button"
                 aria-label={onDismissWoke ? gt`Woke from snooze` : gt`Snooze thread`}
+                {...keyboardHintProps({ size: "compact" })}
                 onClick={(event) => event.stopPropagation()}
                 onDoubleClick={(event) => event.stopPropagation()}
                 className={cn(
@@ -1292,6 +1294,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const snoozeMenuOpen = snoozeMenuOpenRaw && showSnoozeButton;
   const hasStatusSlotControls = props.settlementSupported || showSnoozeButton || hasUnsentDraft;
   const jumpHintLabel = snoozeMenuOpen ? null : props.jumpLabel;
+  const hasStatusSlotAction =
+    variantAction === "unsnooze" ? props.snoozeSupported : props.settlementSupported;
   const handlePrClick = (event: ReactMouseEvent<HTMLElement>, targetUrl?: string) => {
     const url = targetUrl ?? pr?.url ?? currentLinkedPr?.url;
     if (!url) return;
@@ -2055,6 +2059,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       "group-any-hover/sidebar-row:pointer-events-none group-any-hover/sidebar-row:absolute group-any-hover/sidebar-row:right-0",
                     // The open menu takes the row's hover, so it holds the label where hover put it.
                     snoozeMenuOpen && "pointer-events-none absolute right-0 opacity-0",
+                    hasStatusSlotAction &&
+                      "in-data-[keyboard-hints-active]:opacity-0 in-data-[keyboard-hints-active]:transition-none",
                   )}
                 >
                   {pendingSync ? (
@@ -2095,6 +2101,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   <button
                     type="button"
                     aria-label={gt`Wake thread now`}
+                    data-keyboard-hint-reveal=""
                     onClick={handleUnsnoozeClick}
                     onPointerDown={handleActionPointerDown}
                     className={cn(
@@ -2111,6 +2118,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       <button
                         type="button"
                         aria-label={gt`Un-settle thread`}
+                        data-keyboard-hint-reveal=""
                         onClick={handleUnsettleClick}
                         onPointerDown={handleActionPointerDown}
                         className={cn(
@@ -2154,6 +2162,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                           <button
                             type="button"
                             aria-label={gt`Settle thread`}
+                            data-keyboard-hint-reveal=""
+                            {...keyboardHintProps({ size: "compact" })}
                             onClick={handleSettleClick}
                             onPointerDown={handleActionPointerDown}
                             className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-transparent px-2 text-xs text-muted-foreground hover:text-foreground"
@@ -2284,6 +2294,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 </span>
                 {hasStatusSlotControls ? (
                   <span
+                    data-keyboard-hint-reveal=""
                     className={cn(
                       // Mouse clicks leave Settle focused; focus-within would pin controls over
                       // the status label after the pointer leaves. Use focus-visible instead.
@@ -2297,6 +2308,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                           <button
                             type="button"
                             aria-label={gt`Discard draft`}
+                            {...keyboardHintProps({ size: "compact" })}
                             onClick={handleDiscardDraftClick}
                             className="inline-flex cursor-pointer items-center rounded-md bg-transparent px-1.5 text-xs text-muted-foreground hover:text-foreground"
                           />
@@ -2327,6 +2339,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                           <button
                             type="button"
                             aria-label={gt`Settle thread`}
+                            {...keyboardHintProps({ size: "compact" })}
                             onClick={handleSettleClick}
                             onPointerDown={handleActionPointerDown}
                             className="-mr-1 inline-flex cursor-pointer items-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground hover:text-foreground"

@@ -156,6 +156,7 @@ import {
 } from "../markdownFileHostPath";
 import { isElectron } from "../env";
 import { readLocalApi } from "../localApi";
+import { keyboardHintProps } from "../lib/keyboardHints";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { hostEnvironmentIdAtom, primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { cn } from "../lib/utils";
@@ -1795,6 +1796,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
           className={cn(props.className, pullRequestAutolink === "commit" && "font-mono")}
           data-markdown-copy={pullRequestCopy}
           data-markdown-image-link={!hasText || undefined}
+          {...(hasText ? keyboardHintProps({ size: "compact" }) : {})}
           href={href}
           target={isSameDocumentLink ? undefined : "_blank"}
           rel={isSameDocumentLink ? undefined : "noopener noreferrer"}

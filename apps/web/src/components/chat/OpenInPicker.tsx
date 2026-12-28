@@ -26,6 +26,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { type EditorIconOption, editorIconOptions } from "../editorIcons";
 import { useShiftHeld } from "~/shortcutModifierState";
 import { announce } from "~/lib/announce";
+import { keyboardHintProps } from "~/lib/keyboardHints";
 import { cn } from "~/lib/utils";
 import { shellEnvironment } from "~/state/shell";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -213,6 +214,7 @@ export const OpenInPicker = memo(function OpenInPicker({
       disabled={
         !preferredEditor || !openInCwd || !canOpenEditor || isEditorUnavailable(preferredEditor)
       }
+      {...keyboardHintProps({ size: "compact" })}
       {...(enableShortcut && !backgroundThread ? { [OPEN_FAVORITE_EDITOR_ATTRIBUTE]: "" } : {})}
       onClick={() => {
         if (!primaryOption) return;
@@ -281,6 +283,7 @@ export const OpenInPicker = memo(function OpenInPicker({
                   variant={isPanel ? "ghost" : "outline"}
                   part="secondary"
                   panel={isPanel}
+                  {...keyboardHintProps({ size: "compact" })}
                 />
               }
             />

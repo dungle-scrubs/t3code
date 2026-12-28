@@ -194,6 +194,7 @@ import {
   resolveThreadRouteTarget,
 } from "../threadRoutes";
 import type { SidebarThreadSummary } from "../types";
+import { keyboardHintProps } from "~/lib/keyboardHints";
 import { resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout";
 import { cn } from "~/lib/utils";
 import {
@@ -4474,6 +4475,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         type="button"
                         data-sidebar-row="settled:more"
                         data-sidebar-parent="shelf:settled"
+                        {...keyboardHintProps({ size: "compact" })}
                         aria-disabled={olderSettledShelf.loading}
                         onClick={() => {
                           if (olderSettledShelf.loading) return;

@@ -8,6 +8,7 @@ import {
 import { useGT } from "gt-react";
 import { memo, type ReactNode, useLayoutEffect, useRef } from "react";
 
+import { keyboardHintProps } from "~/lib/keyboardHints";
 import { cn } from "~/lib/utils";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { requestWorkspaceContentFocus } from "~/lib/workspaceFocus";
@@ -72,6 +73,7 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
       aria-label={gt`Toggle thread details panel`}
       variant="ghost"
       size="sm"
+      {...keyboardHintProps({ size: "compact" })}
     >
       <SquareMenuIcon className="size-4" />
     </Toggle>
@@ -121,6 +123,7 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
             aria-label={gt`Toggle terminal drawer`}
             variant="ghost"
             size="sm"
+            {...keyboardHintProps({ size: "compact" })}
             disabled={!terminalAvailable}
           >
             <PanelBottomIcon className="size-4" />
@@ -161,6 +164,7 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
             data-right-panel-toggle
             variant="ghost"
             size="sm"
+            {...keyboardHintProps({ size: "compact" })}
             disabled={!rightPanelAvailable}
           >
             <PanelRightIcon className="size-4" />
@@ -197,6 +201,7 @@ export const RightPanelMaximizeControl = memo(function RightPanelMaximizeControl
           aria-label={label}
           variant="ghost"
           size="sm"
+          {...keyboardHintProps({ size: "compact" })}
         >
           {maximized ? <Minimize2Icon className="size-4" /> : <Maximize2Icon className="size-4" />}
         </Toggle>

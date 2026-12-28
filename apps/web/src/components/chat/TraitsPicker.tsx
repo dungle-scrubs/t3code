@@ -19,7 +19,7 @@ import {
   resolveSelectableModel,
 } from "@t3tools/shared/model";
 import { type M, mSource, msg, T, useMessages, type Msg } from "gt-react";
-import { memo } from "react";
+import { memo, useRef } from "react";
 import { GaugeIcon } from "lucide-react";
 import {
   Menu,
@@ -36,6 +36,7 @@ import type { MessageResolver } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
 import { Badge } from "../ui/badge";
 import { ComposerControl, ComposerControlIcon, type ComposerControlSize } from "./ComposerControl";
+import { focusSelectedComposerTrait } from "./composerEventScope";
 import { useComposerMenuState } from "./useComposerMenuState";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -518,6 +519,7 @@ export const TraitsPicker = memo(function TraitsPicker({
   disabled?: boolean;
 }) {
   const [isMenuOpen, setIsMenuOpen] = useComposerMenuState(hidden || disabled);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const traits = useTraitsSelection(props);
   const resolve = useMessages();
   if (!traits.hasAnyControls) {
@@ -544,12 +546,16 @@ export const TraitsPicker = memo(function TraitsPicker({
       onOpenChange={(open) => {
         setIsMenuOpen(open && !disabled);
       }}
+      onOpenChangeComplete={(open) => {
+        focusSelectedComposerTrait(open, triggerRef.current);
+      }}
     >
       <SharedTooltipTrigger
         render={
           <MenuTrigger
             render={
               <ComposerControl
+                ref={triggerRef}
                 disabled={disabled}
                 aria-label={triggerLabel}
                 size={size}

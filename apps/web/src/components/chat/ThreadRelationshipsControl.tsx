@@ -113,6 +113,7 @@ import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../ui/to
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { toastManager } from "../ui/toast";
 import { Spinner } from "../ui/spinner";
+import { keyboardHintProps } from "~/lib/keyboardHints";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import {
@@ -214,6 +215,7 @@ function ThreadLineageGroup<Row extends LineageRow>(props: {
             if (props.onExpandedChange) props.onExpandedChange(next);
             else setUncontrolledExpanded(next);
           }}
+          {...keyboardHintProps({ size: "compact" })}
         >
           <BotIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
           <span className={cn(THREAD_DETAILS_PANEL_LABEL_CLASS, "min-w-0 flex-1 truncate")}>
@@ -1262,6 +1264,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
                         aria-label={panelLabel}
                         aria-expanded={subagentsOpen}
                         onClick={onToggleSubagents}
+                        {...keyboardHintProps({ size: "compact" })}
                       />
                     }
                     label={panelLabel}
@@ -1280,6 +1283,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
                           part="icon"
                           aria-label={gt`More thread actions`}
                           disabled={busyAction !== null}
+                          {...keyboardHintProps({ size: "compact" })}
                         />
                       }
                     >

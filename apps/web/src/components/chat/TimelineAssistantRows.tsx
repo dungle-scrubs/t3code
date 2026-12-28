@@ -37,6 +37,7 @@ import { useV2ItemSupport } from "../../state/v2ItemSupport";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { keyboardHintProps } from "~/lib/keyboardHints";
 
 export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
@@ -231,6 +232,7 @@ function AssistantForkButton({
             );
           }}
           aria-label={gt`Fork from this response`}
+          {...keyboardHintProps({ size: "compact" })}
         />
       }
       label={
@@ -290,6 +292,7 @@ function AssistantMessageMeta({
           : "opacity-0 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/assistant:opacity-100 has-[[aria-describedby]]:opacity-100",
         className,
       )}
+      data-keyboard-hint-reveal={alwaysVisible ? undefined : ""}
     >
       {projectedItem && projectedItem.item.status !== "completed" ? (
         <AssistantStatusBadge status={projectedItem.item.status} />

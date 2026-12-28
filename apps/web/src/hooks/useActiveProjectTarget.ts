@@ -1,9 +1,7 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-
+import type { ScopedThreadRef, RepositoryIdentity } from "@t3tools/contracts/environment";
 import { useProjects } from "~/state/entities";
-
 import { useHandleNewThread } from "./useHandleNewThread";
 
 export interface ActiveProjectTarget {
@@ -11,6 +9,7 @@ export interface ActiveProjectTarget {
   readonly cwd: string;
   readonly projectName: string;
   readonly threadRef: ScopedThreadRef;
+  readonly repositoryIdentity: RepositoryIdentity | null;
 }
 
 export function useActiveProjectTarget(): ActiveProjectTarget | null {
@@ -33,5 +32,6 @@ export function useActiveProjectTarget(): ActiveProjectTarget | null {
     cwd,
     projectName: project.title,
     threadRef: scopeThreadRef(thread.environmentId, threadId),
+    repositoryIdentity: project.repositoryIdentity ?? null,
   };
 }

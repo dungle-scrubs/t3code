@@ -18,6 +18,7 @@ import fileLinkRevealCss from "./fileLinkReveal.css?inline";
 import { isElementOfAnyWindow } from "~/lib/ownerWindow";
 import { cn, isMacPlatform } from "~/lib/utils";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import { keyboardHintProps } from "~/lib/keyboardHints";
 
 export const FILE_SURFACE_SUBHEADER_CLASS =
   "flex h-10 min-h-10 shrink-0 items-center gap-2 border-b border-border/60 bg-background px-3 in-data-[preview-panel-mode=inline]:mb-3 in-data-[preview-panel-mode=inline]:h-7 in-data-[preview-panel-mode=inline]:min-h-7 in-data-[preview-panel-mode=inline]:border-b-transparent";
@@ -33,9 +34,11 @@ export function FileSurfaceAction(props: {
   /** Keeps a disabled button focusable, so pressing it does not drop keyboard focus. */
   readonly focusableWhenDisabled?: boolean;
   readonly onPress: () => void;
+  readonly keyboardHint?: Parameters<typeof keyboardHintProps>[0] | undefined;
   readonly children: ReactNode;
 }) {
   const pressed = props.pressed;
+  const hintProps = keyboardHintProps(props.keyboardHint ?? {});
   const disabled = props.disabled ?? false;
   const focusable = disabled && props.focusableWhenDisabled === true;
   return (
@@ -51,6 +54,7 @@ export function FileSurfaceAction(props: {
             aria-label={props.label}
             variant="ghost"
             size="icon-sm"
+            {...hintProps}
           >
             {props.children}
           </Button>
@@ -63,6 +67,7 @@ export function FileSurfaceAction(props: {
             aria-label={props.label}
             variant="ghost"
             size="sm"
+            {...hintProps}
           >
             {props.children}
           </Toggle>
