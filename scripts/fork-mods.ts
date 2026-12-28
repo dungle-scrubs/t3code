@@ -181,7 +181,10 @@ function treeWith(git: Git, tree: string, files: ReadonlyMap<string, string>) {
 
 const RANGE = /^@@ -(\d+)(?:,(\d+))? /;
 
-/** The line ranges of `from` that differ in `to`, as [first, last]; an insertion is [line, line]. */
+/**
+ * The line ranges of `from` that differ in `to`, as [first, last]. An insertion after a line
+ * spans that line and the next, so it lies inside a range only when both of its neighbors do.
+ */
 function changedRanges(git: Git, from: string, to: string): Array<[number, number]> {
   return git(["diff", "--unified=0", "--no-color", from, to], { allow: [1] })
     .stdout.split("\n")
@@ -190,7 +193,7 @@ function changedRanges(git: Git, from: string, to: string): Array<[number, numbe
       if (!match) return [];
       const start = Number(match[1]);
       const count = match[2] === undefined ? 1 : Number(match[2]);
-      return [[start, start + Math.max(count, 1) - 1]];
+      return [[start, count === 0 ? start + 1 : start + count - 1]];
     });
 }
 
@@ -198,10 +201,9 @@ const blobAt = (git: Git, commit: string, path: string) =>
   /^100\d+ blob ([0-9a-f]+)\t/.exec(git(["ls-tree", commit, "--", path]).stdout)?.[1];
 
 /**
- * One conflicted file, settled from production: the plain merge everywhere it
- * was clean, and production's result only inside the conflicted regions.
- * Undefined when production's history changes the mod's file anywhere else,
- * which would be another feature's work or a dropped upstream change.
+ * One conflicted file: the plain merge where it was clean, production's result inside the
+ * conflicted regions only. Undefined when production changed the file anywhere else. What
+ * production wrote inside a conflicted region counts as its resolution, whatever it holds.
  */
 function settleFile(
   git: Git,
@@ -405,7 +407,11 @@ function checkIn(
   deadline: number | undefined,
 ) {
   const git = gitIn(repo, deadline);
+  // A step stopped at its time limit may leave a child still writing in the checkout.
+  let abandoned = false;
   return (commit: string) => {
+    if (abandoned)
+      throw new GitFailed("an earlier check timed out; its checkout may still be in use");
     if (NodeFS.existsSync(NodePath.join(dir, ".git"))) {
       gitIn(dir, deadline)(["checkout", "--detach", "--force", "--quiet", commit]);
       gitIn(dir, deadline)(["clean", "-fdq"]);
@@ -427,6 +433,7 @@ function checkIn(
         timeout: timeLeft(timeout, deadline),
         killSignal: "SIGKILL",
       });
+      if (result.error || result.signal) abandoned = true;
       if (result.status !== 0)
         log(
           `${command} ${args.join(" ")} failed on ${commit}:\n${`${result.stdout ?? ""}${result.stderr ?? ""}`.slice(-4_000)}`,
