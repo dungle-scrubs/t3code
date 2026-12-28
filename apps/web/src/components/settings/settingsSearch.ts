@@ -1190,6 +1190,13 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "group-conversations",
+    title: msg("Group conversations"),
+    to: "/settings/threads",
+    scope: "environment-defaults",
+    searchTerms: [msg("invite guest models")],
+  },
+  {
     id: "prompt-suggestions",
     title: msg("Suggest next prompt"),
     to: "/settings/threads",

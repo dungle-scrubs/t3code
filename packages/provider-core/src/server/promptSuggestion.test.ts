@@ -24,4 +24,20 @@ describe("repeatsAttachmentPrompt", () => {
     );
     assert.isFalse(repeatsAttachmentPrompt(turn, "Run the tests."));
   });
+
+  it("compares an echo with the user's words, not with text T3 added around them", () => {
+    const note = "\n\n[Group conversation.]";
+    const turn = {
+      message: {
+        messageId: MessageId.make("message:with-file"),
+        text: `History.\n\nLook at this${note}`,
+        attachments: [{ id: "file" }],
+        createdBy: "user",
+        creationSource: "web",
+      },
+      inlineContextLength: "History.\n\n".length,
+      appendedContextLength: note.length,
+    } as never;
+    assert.isTrue(repeatsAttachmentPrompt(turn, "Look at this"));
+  });
 });

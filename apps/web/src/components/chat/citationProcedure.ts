@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { citedMessage } from "@t3tools/shared/assistantCitations";
 import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import type * as Effect from "effect/Effect";
 import * as Atom from "effect/reactivity/Atom";
@@ -290,7 +291,7 @@ export function useCitedHistory(request: AssistantCitationRequest | null): Cited
           key: request.key,
           environmentId: request.citation.environmentId,
           threadId: request.citation.threadId,
-          messageId: request.citation.messageId,
+          messageId: citedMessage(request.citation.messageId).messageId,
         }),
   );
 }

@@ -3640,7 +3640,13 @@ export const layer: Layer.Layer<
           const ownText = turnInput.resume ? userText : turnInput.message.text;
           const requestText =
             turnInput.resume && prompted && ownText === "" ? RESUME_PROMPT : ownText;
-          const text = slashCommand ? ownText : withInlineContext(context, requestText);
+          // The run start may have added to the user's text, such as the group note. Any other
+          // start carries it in its own text; a resume carries only the addition.
+          const added =
+            turnInput.resume && turnInput.message.text.startsWith(userText)
+              ? turnInput.message.text.slice(userText.length)
+              : "";
+          const text = (slashCommand ? ownText : withInlineContext(context, requestText)) + added;
           let ranBareCommand = false;
           // A command may ignore its arguments, so anything added to the user's words (a file, a
           // joined steer, context) needs the full prompt.
@@ -3708,9 +3714,9 @@ export const layer: Layer.Layer<
                       ? {}
                       : { attachments: [...missedAttachments, ...turnInput.message.attachments] }),
                   },
-                  ...(text === ownText
+                  ...(text === ownText + added
                     ? {}
-                    : { inlineContextLength: text.length - ownText.length }),
+                    : { inlineContextLength: text.length - added.length - ownText.length }),
                   ...(delivery.inlineHandoffs.length === 0 ? {} : { onPromptOffer }),
                   ...(bareCommand === undefined ? {} : { bareCommand }),
                 });

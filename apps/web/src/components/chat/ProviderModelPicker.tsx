@@ -116,8 +116,10 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   terminalOpen?: boolean;
   open?: boolean;
   popupAlign?: "start" | "end";
+  popupSide?: "top" | "bottom";
   triggerClassName?: string;
   triggerLabel?: string;
+  triggerIcon?: ReactNode;
   triggerAriaLabel?: string;
   onOpenChange?: (open: boolean) => void;
   onOpenProviderSetup?: (instanceId: ProviderInstanceId) => void;
@@ -246,9 +248,10 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     window.requestAnimationFrame(() => focusEffort("levels"));
   };
 
-  const shortcutLabel = props.keybindings
-    ? shortcutLabelForCommand(props.keybindings, "modelPicker.toggle")
-    : null;
+  const shortcutLabel =
+    props.keybindings && !props.triggerIcon
+      ? shortcutLabelForCommand(props.keybindings, "modelPicker.toggle")
+      : null;
   const selectedEntries = props.selectedModels?.map((selection) => {
     const entry = props.instanceEntries.find(
       (candidate) => candidate.instanceId === selection.instanceId,
@@ -389,7 +392,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
               .filter(Boolean)
               .join(", ")}
             size={size}
-            data-chat-provider-model-picker="true"
+            data-chat-provider-model-picker={props.triggerIcon ? undefined : "true"}
             data-composer-shortcut={props.triggerShortcuts}
             onClick={(event) => {
               if (!isMenuOpen || !docked) return;
@@ -462,16 +465,17 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
               />
             </span>
           ) : null}
-          {props.isComposerOwned ? (
-            <span {...triggerTextProps}>{triggerText}</span>
-          ) : (
-            <SharedTooltipTrigger
-              render={<span {...triggerTextProps} />}
-              label={triggerTooltipContent}
-            >
-              {triggerText}
-            </SharedTooltipTrigger>
-          )}
+          {props.triggerIcon ??
+            (props.isComposerOwned ? (
+              <span {...triggerTextProps}>{triggerText}</span>
+            ) : (
+              <SharedTooltipTrigger
+                render={<span {...triggerTextProps} />}
+                label={triggerTooltipContent}
+              >
+                {triggerText}
+              </SharedTooltipTrigger>
+            ))}
           {props.triggerSuffix}
           {selectedModel?.isUnavailable && !selectedEntries && props.triggerLabel === undefined ? (
             <Badge variant="outline" size="sm">
@@ -493,10 +497,13 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         }}
         initialFocus={isCoarsePointer ? popupRef : searchInputRef}
         align={props.popupAlign ?? "start"}
-        // Docked, the popup opens above the composer and slides over it when that space is short,
+        // Dock toward the viewport interior from either the composer or the group header,
         // so a short window gets its full height (Floating UI sizes to the viewport) instead of a sliver.
         {...(docked
-          ? { side: "top" as const, collisionAvoidance: { side: "shift", align: "shift" } as const }
+          ? {
+              side: props.popupSide ?? ("top" as const),
+              collisionAvoidance: { side: "shift", align: "shift" } as const,
+            }
           : {})}
         className="before:hidden"
         padding="none"
@@ -529,7 +536,8 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         ) : (
           picker
         )}
-        {props.selectedModels === undefined && !docked ? (
+        {!docked && props.footer}
+        {props.selectedModels === undefined && !docked && !props.footer ? (
           <ChatGptSharingControl provider={activeEntry?.snapshot ?? null} />
         ) : null}
       </PopoverPopup>

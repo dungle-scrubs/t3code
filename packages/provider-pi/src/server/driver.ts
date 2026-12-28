@@ -17,6 +17,7 @@ import {
 } from "@t3tools/provider-core/server/lazyAdapter";
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
 import { piUsageReader, type PiUsageReaderEnv } from "./usage.ts";
+import { makePiPrivateTasks } from "./privateTasks.ts";
 import { PiMaintenanceResolver } from "./maintenance.ts";
 import type { PiAdapterDriverEnv } from "./adapter.ts";
 import { PiProviderCapabilities } from "./capabilities.ts";
@@ -146,6 +147,7 @@ export const PiDriver: ProviderDriver<PiSettings, PiDriverEnv, PiUsageReaderEnv>
         }),
     });
     const textGeneration = yield* makeLazyProviderTextGeneration({
+      discussion: true,
       driver: DRIVER_KIND,
       load: Effect.promise(() => import("./textGeneration.ts")).pipe(
         Effect.flatMap(({ makePiTextGeneration }) =>
@@ -153,6 +155,8 @@ export const PiDriver: ProviderDriver<PiSettings, PiDriverEnv, PiUsageReaderEnv>
         ),
       ),
     });
+
+    const privateTasks = yield* makePiPrivateTasks(effectiveConfig, processEnv);
 
     const checkProvider = fileSystem
       .makeDirectory(probeCwd, { recursive: true })
@@ -234,6 +238,7 @@ export const PiDriver: ProviderDriver<PiSettings, PiDriverEnv, PiUsageReaderEnv>
             ),
       orchestrationAdapter,
       textGeneration,
+      privateTasks,
     } satisfies ProviderInstance;
   }),
 };

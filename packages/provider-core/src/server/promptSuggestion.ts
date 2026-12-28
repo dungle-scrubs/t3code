@@ -55,21 +55,26 @@ const ATTACHMENT_PLACEHOLDER_OPENING = ATTACHMENT_ONLY_BOOTSTRAP_PROMPT.slice(
 // Suggestions insert only text. A model can echo the placeholder from any earlier upload,
 // sometimes cut short, so match its opening rather than the whole string.
 export function repeatsAttachmentPrompt(
-  turn: Pick<ProviderAdapterTurnInput, "message" | "inlineContextLength">,
+  turn: Pick<ProviderAdapterTurnInput, "message" | "inlineContextLength" | "appendedContextLength">,
   suggestion: string,
 ): boolean {
   const unprefixed = suggestion.replace(/^Ultrathink:\s*/i, "").toLowerCase();
   if (unprefixed.startsWith(ATTACHMENT_PLACEHOLDER_OPENING)) return true;
   return (
     turn.message.attachments.length > 0 &&
-    turn.message.text.slice(turn.inlineContextLength).trim().toLowerCase() ===
-      suggestion.toLowerCase()
+    turn.message.text
+      .slice(turn.inlineContextLength, turn.message.text.length - (turn.appendedContextLength ?? 0))
+      .trim()
+      .toLowerCase() === suggestion.toLowerCase()
   );
 }
 
 /** The trimmed suggestion to offer after `turn`, or null when it is not worth offering. */
 export function offerablePromptSuggestion(
-  turn: Pick<ProviderAdapterTurnInput, "message" | "inlineContextLength"> & {
+  turn: Pick<
+    ProviderAdapterTurnInput,
+    "message" | "inlineContextLength" | "appendedContextLength"
+  > & {
     readonly appThread: Parameters<typeof isDelegatedAppThread>[0];
   },
   suggestion: string,

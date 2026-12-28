@@ -149,6 +149,11 @@ import * as PreviewBrowser from "./preview/PreviewBrowser.ts";
 import * as ProcessRunner from "./processRunner.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
+import * as RoomGenerators from "./textGeneration/TextGenerators.ts";
+import * as ConversationRooms from "./ConversationRooms.ts";
+import { ThreadManagementService } from "./orchestration-v2/ThreadManagementService.ts";
+import { followupGuard } from "./rooms/followup.ts";
+import { unattendedSteerAllowed } from "./orchestration-v2/CommandPolicy.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
@@ -806,6 +811,64 @@ const layerServerRestart = Layer.effect(
 
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ThreadPurposeReactor.layer,
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      const rooms = yield* ConversationRooms.ConversationRooms;
+      const orchestrator = yield* OrchestratorV2;
+      yield* orchestrator.streamReactorEvents("lifecycle").pipe(
+        Stream.runForEach((event) =>
+          event.type === "thread.provider-switched" ||
+          event.type === "thread.model-selection-updated"
+            ? rooms.syncThreadModel(event.threadId)
+            : Effect.void,
+        ),
+        Effect.forkScoped,
+      );
+      yield* rooms
+        .watchReplies(orchestrator.streamReactorEvents("withTurnItems"), (threadId, runId) =>
+          orchestrator
+            .getThreadRecords(
+              threadId,
+              [
+                "runs",
+                "messages",
+                "providerTurns",
+                "providerThreads",
+                "providerSessions",
+                "runtimeRequests",
+              ],
+              {
+                runIds: [runId],
+                messageRunIds: [runId],
+                messageRoles: ["user"],
+                runningProviderTurnsOnly: true,
+                runtimeRequestStatuses: ["pending"],
+              },
+            )
+            .pipe(
+              Effect.map((records) => {
+                const run = records.runs.find((candidate) => candidate.id === runId);
+                return (
+                  run !== undefined &&
+                  unattendedSteerAllowed(records, runId, run.modelSelection, false)
+                );
+              }),
+              Effect.orElseSucceed(() => false),
+            ),
+        )
+        .pipe(Effect.forkScoped);
+      const threads = yield* ThreadManagementService;
+      yield* Effect.forever(
+        Effect.gen(function* () {
+          const followup = yield* rooms.takeFollowup;
+          yield* threads.dispatch(followup.command).pipe(
+            Effect.provideService(followupGuard, followup.current),
+            Effect.catchCause(() => followup.failed),
+          );
+        }),
+      ).pipe(Effect.forkScoped);
+    }),
+  ),
   AgentAwarenessRelay.layer,
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
   HeldHooksWaker.layer,
@@ -892,7 +955,11 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     }),
   ),
 ).pipe(
-  Layer.provideMerge(layerOrchestrationApplication),
+  Layer.provideMerge(
+    layerOrchestrationApplication.pipe(
+      Layer.provideMerge(ConversationRooms.layer.pipe(Layer.provide(RoomGenerators.layer))),
+    ),
+  ),
   // One hub, which the feeders above and the workflow store inside the runtime publish to.
   Layer.provideMerge(MilestoneHub.layer),
   Layer.provideMerge(Layer.merge(layerTaskFolders, LayoutCommandApprovalWrites.layer)),

@@ -293,6 +293,11 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --color-diff-deletion-foreground: var(--diff-deletion-foreground);
   --color-info-foreground: var(--info-foreground);
   --color-info: var(--info);
+  --color-discussion-sky: light-dark(#3658ad, #a9bfff);
+  --color-discussion-teal: light-dark(#0f6f68, #6fe0d0);
+  --color-discussion-amber: light-dark(#93590a, #f5cc6a);
+  --color-discussion-rose: light-dark(#b0235f, #f7a8cc);
+  --color-discussion-violet: light-dark(#6a34c7, #c9b5fb);
   --color-guest: var(--guest);
   --color-guest-foreground: var(--guest-foreground);
   --color-guest-surface: var(--guest-surface);

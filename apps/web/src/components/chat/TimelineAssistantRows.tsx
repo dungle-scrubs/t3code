@@ -16,7 +16,7 @@ import {
 } from "@t3tools/client-runtime/workspace-basename-lookup";
 import { T, useGT, useMessages } from "gt-react";
 import { use, useState } from "react";
-import { type ChatMessage } from "../../types";
+import type { ChatMessage } from "../../types";
 import ChatMarkdown from "../ChatMarkdown";
 import { GitForkIcon, LayoutGridIcon, ReplyIcon } from "lucide-react";
 import { captureAssistantMessageOpening } from "~/lib/assistantTextSelection";
@@ -37,6 +37,15 @@ import { useV2ItemSupport } from "../../state/v2ItemSupport";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import {
+  DiscussionAuthor,
+  DiscussionReactions,
+  DiscussionReplies,
+  RemarkSpeaker,
+  useCitationRequest,
+} from "./ThreadDiscussion";
+import { roomName } from "@t3tools/contracts/conversationRoom";
+import { participantReplyMessageId } from "@t3tools/shared/assistantCitations";
 
 export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
@@ -47,14 +56,16 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
     row.projectedItem?.item.id,
   );
   const text = liveText ?? row.message.text;
+  const citationRequest = useCitationRequest(row.message.id, ctx.citationRequest);
   const readAloudId = `${ctx.routeThreadKey}:${row.message.id}`;
   const emptyResponse = !row.message.streaming && text.trim().length === 0;
   const messageText = emptyResponse && !row.suppressEmptyResponse ? gt`(empty response)` : text;
 
   return (
     <>
-      <div className="relative min-w-0 px-1 py-0.5">
+      <div className="relative min-w-0 px-1 py-0.5 has-[[data-discussion-author]]:ps-12">
         <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
+        <DiscussionAuthor id={row.message.id} runId={row.message.runId} runs={ctx.runs} />
         <div
           data-thread-find-text="true"
           ref={readAloudHighlightRoot(readAloudId)}
@@ -70,7 +81,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             messageId={row.message.id}
             {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
             itemKey={row.id}
-            request={ctx.citationRequest}
+            request={citationRequest}
             listRef={ctx.listRef}
           >
             <ChatMarkdown
@@ -124,16 +135,29 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             <AssistantStatusBadge status="interrupted" />
           </div>
         ) : null}
-        {row.showAssistantMeta ? (
-          <AssistantMessageMeta
-            className="mt-1.5"
-            projectedItem={row.projectedItem}
-            message={row.message}
-            showCopyButton={row.showAssistantCopyButton}
-            copyStreaming={row.assistantCopyStreaming}
-          />
-        ) : null}
+        <div className="flex flex-wrap items-center gap-x-2 empty:hidden">
+          <DiscussionReactions id={row.message.id} />
+          {row.showAssistantMeta ? (
+            <AssistantMessageMeta
+              className="mt-1.5"
+              projectedItem={row.projectedItem}
+              message={row.message}
+              showCopyButton={row.showAssistantCopyButton}
+              copyStreaming={row.assistantCopyStreaming}
+            />
+          ) : null}
+        </div>
       </div>
+      <DiscussionReplies
+        id={row.message.id}
+        cwd={ctx.markdownCwd}
+        citationSource={{
+          ...(ctx.threadRef ? { threadRef: ctx.threadRef } : {}),
+          itemKey: row.id,
+          request: ctx.citationRequest,
+          listRef: ctx.listRef,
+        }}
+      />
     </>
   );
 }
@@ -158,7 +182,7 @@ export function HomeWidgetTimelineRow() {
   );
 }
 
-/** Text an agent sent with `send_to_user`, shown as its own words. */
+/** Text an agent sent with `send_to_user`, or a participant wrote mid-reply, as their own words. */
 export function SentMessageTimelineRow({
   row,
 }: {
@@ -167,11 +191,18 @@ export function SentMessageTimelineRow({
   const ctx = use(TimelineRowCtx);
 
   return (
-    <div className="min-w-0 px-1 py-0.5">
-      <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
+    <div className="relative min-w-0 px-1 py-0.5 has-[[data-discussion-author]]:ps-12">
+      <MessageAuthorHeading>
+        {row.participant ? roomName(row.participant) : "T3 Code"}
+      </MessageAuthorHeading>
+      {row.participant ? <RemarkSpeaker alias={row.participant} /> : null}
       {/* Sent messages have no message id; citations name their turn item instead. */}
       <AssistantCitationSource
-        messageId={MessageId.make(row.id)}
+        messageId={
+          row.participant
+            ? participantReplyMessageId(row.id, { id: 0, alias: row.participant })
+            : MessageId.make(row.id)
+        }
         {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
         itemKey={row.id}
         request={ctx.citationRequest}

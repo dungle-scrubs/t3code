@@ -94,6 +94,15 @@ describe("HtmlRenderDocument", () => {
     };
     await expect.element(cite).toBeVisible();
     const menu = screen.getByRole("toolbar", { name: "Selection actions" });
+    // The page forwards the chord only after a message that can land behind the key, so press until it does.
+    const untilForwarded = (press: () => Promise<unknown>) =>
+      vi.waitFor(
+        async () => {
+          await press();
+          await expect.element(menu, { timeout: 250 }).toHaveFocus();
+        },
+        { timeout: 10_000 },
+      );
     expect(menu.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(
       screen.getByTestId("scrollport").element().getBoundingClientRect().bottom,
     );
@@ -102,6 +111,7 @@ describe("HtmlRenderDocument", () => {
     expect(onCite).not.toHaveBeenCalled();
     await expect.element(menu).not.toBeInTheDocument();
     await revenue.click();
+    await expect.element(menu).not.toBeInTheDocument();
     await revenue.dblClick();
     await expect.element(cite).toBeVisible();
     await userEvent.keyboard("{Tab}");
@@ -112,23 +122,26 @@ describe("HtmlRenderDocument", () => {
 
     await selectRevenue();
     const chord = { modifiers: 10, key: "U", code: "KeyU", windowsVirtualKeyCode: 85 };
-    await cdp().send("Input.dispatchKeyEvent", { ...chord, type: "rawKeyDown" });
-    await expect.element(menu).toHaveFocus();
+    await untilForwarded(() =>
+      cdp().send("Input.dispatchKeyEvent", { ...chord, type: "rawKeyDown" }),
+    );
     await userEvent.keyboard("{Enter}");
     await cdp().send("Input.dispatchKeyEvent", { ...chord, type: "keyUp" });
     expect(onCite).toHaveBeenCalledTimes(1);
 
     await revenue.click();
+    await expect.element(menu).not.toBeInTheDocument();
     await selectRevenue();
-    await cdp().send("Input.dispatchKeyEvent", { ...chord, type: "rawKeyDown" });
-    await expect.element(menu).toHaveFocus();
+    await untilForwarded(() =>
+      cdp().send("Input.dispatchKeyEvent", { ...chord, type: "rawKeyDown" }),
+    );
     await cdp().send("Input.dispatchKeyEvent", { ...chord, type: "keyUp" });
     await vi.waitFor(() => expect(onCite).toHaveBeenCalledTimes(2));
     await expect.element(cite).not.toBeInTheDocument();
 
     await selectRevenue();
-    await userEvent.keyboard("{Control>}{Shift>}{u>}");
-    await expect.element(menu).toHaveFocus();
+    await userEvent.keyboard("{Control>}{Shift>}");
+    await untilForwarded(() => userEvent.keyboard("{u>}"));
     await userEvent.keyboard("{/Shift}{/Control}");
     expect(onCite).toHaveBeenCalledTimes(2);
     await userEvent.keyboard("{/u}");

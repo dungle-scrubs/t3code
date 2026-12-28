@@ -1,3 +1,6 @@
+import { ConversationRooms } from "../ConversationRooms.ts";
+import * as DiscussionSql from "effect/sql/SqlClient";
+import { previousDiscussion, typedByUser } from "../rooms/inline.ts";
 import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
@@ -846,6 +849,8 @@ export const layer: Layer.Layer<
   RunExecutionServiceV2,
   Effect.gen(function* () {
     const scope = yield* Effect.scope;
+    const rooms = yield* Effect.serviceOption(ConversationRooms);
+    const discussionSql = yield* Effect.serviceOption(DiscussionSql.SqlClient);
     const launches = yield* DelegateLaunches.DelegateLaunches;
     const checkpointService = yield* CheckpointService.CheckpointServiceV2;
     const viewers = yield* ThreadViewers;
@@ -853,6 +858,10 @@ export const layer: Layer.Layer<
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const providerEventIngestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
     const serverSettings = yield* ServerSettings.ServerSettingsService;
+    const groupConversationsEnabled = serverSettings.getSettings.pipe(
+      Effect.map((settings) => settings.groupConversationsEnabled),
+      Effect.orElseSucceed(() => false),
+    );
     const backgroundCompactionEnabled = serverSettings.getSettings.pipe(
       Effect.map((settings) => settings.backgroundCompactionEnabled),
       Effect.orElseSucceed(() => true),
@@ -1388,6 +1397,8 @@ export const layer: Layer.Layer<
                   .responseStreamingMode,
             ),
           );
+          if (rooms._tag === "Some")
+            yield* rooms.value.interruptForRun(input.run.threadId, input.run.ordinal);
           yield* input.baseline ?? captureRunBaseline(input);
           if (
             input.shouldStartProviderTurn !== undefined &&
@@ -2888,6 +2899,18 @@ export const layer: Layer.Layer<
                 mcpAppModelContext,
                 input.run.threadId,
               );
+              const notes =
+                discussionSql._tag === "Some" &&
+                !input.run.freshContext &&
+                typedByUser(input.message) &&
+                (yield* groupConversationsEnabled)
+                  ? yield* previousDiscussion(
+                      discussionSql.value,
+                      input.run.threadId,
+                      input.run.ordinal,
+                      input.modelSelection,
+                    )
+                  : "";
               // Ingestion can settle the run during the context read. A failed
               // ownership read fails the start below.
               const shouldStart =
@@ -2899,13 +2922,13 @@ export const layer: Layer.Layer<
               yield* Ref.update(latestProviderThread, (latest) =>
                 latest === input.providerThread ? providerThread : latest,
               );
-              return { providerEventFiber, appContext, providerThread, shouldStart };
+              return { providerEventFiber, appContext, notes, providerThread, shouldStart };
             }),
           (fiber, exit) =>
             Exit.isFailure(exit) || exit.value === null ? Fiber.interrupt(fiber) : Effect.void,
         );
         if (prepared === null) return;
-        const { providerEventFiber, appContext, providerThread, shouldStart } = prepared;
+        const { providerEventFiber, appContext, notes, providerThread, shouldStart } = prepared;
         const turnInput = {
           appThread: input.appThread,
           threadId: input.run.threadId,
@@ -2923,7 +2946,8 @@ export const layer: Layer.Layer<
           attemptId: input.attemptId,
           rootNodeId: input.rootNode.id,
           providerThread,
-          message: input.message,
+          message: notes ? { ...input.message, text: input.message.text + notes } : input.message,
+          ...(notes ? { appendedContextLength: notes.length } : {}),
           modelSelection: input.modelSelection,
           runtimePolicy: input.runtimePolicy,
           ...(appContext.length === 0 ? {} : { appContext }),

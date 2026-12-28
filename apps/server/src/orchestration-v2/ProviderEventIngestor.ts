@@ -48,6 +48,8 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeProviderFailureTurnItem } from "@t3tools/provider-core/server/failure";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import { withholdLocalOutput, withholdLocalSubagent } from "./localOutput.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { stripUnservedToolOutputImageBytes } from "./toolOutputImageBytes.ts";
 import { capToolItemForStorage } from "./toolItemStorage.ts";
 import { boundFileChangeForStorage } from "./WireProjection.ts";
@@ -294,6 +296,7 @@ export const layer: Layer.Layer<
   | GitVcsDriver.GitVcsDriver
   | IdAllocator.IdAllocatorV2
   | ProjectionStore.ProjectionStoreV2
+  | ServerSettings.ServerSettingsService
   | ThreadCommandExecutor.ThreadCommandExecutor
   | ProviderInstanceRegistry.ProviderInstanceRegistry
 > = Layer.effect(
@@ -304,6 +307,7 @@ export const layer: Layer.Layer<
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+    const settings = yield* ServerSettings.ServerSettingsService;
     const analytics = yield* ProviderTurnAnalytics;
     const agentScope = yield* AgentScope;
     const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
@@ -359,6 +363,21 @@ export const layer: Layer.Layer<
         decodedEvents.add(event);
         return event;
       });
+
+    /** Whether the run belongs to a model the user marked local. An unknown run counts as one.
+     * Untraced: it runs for every tool event, and the enclosing operation owns the span. */
+    const isLocalRun = Effect.fnUntraced(function* (
+      input: ProviderEventIngestInput,
+      runId: RunId | null | undefined,
+      threadId: ThreadId,
+    ) {
+      const marked = (yield* settings.getSettings).localParticipants.filter(
+        (participant) => participant.instanceId === input.providerInstanceId,
+      );
+      if (marked.length === 0) return false;
+      const run = runId ? yield* projections.getRun(threadId, runId) : undefined;
+      return !run || marked.some((participant) => participant.model === run.modelSelection.model);
+    });
 
     const dismissNativeRequests = Effect.fn("ProviderEventIngestor.dismissNativeRequests")(
       function* (
@@ -819,7 +838,13 @@ export const layer: Layer.Layer<
                 yield* makeDomainEvent(input, {
                   type: "subagent.updated",
                   threadId: input.event.subagent.threadId,
-                  payload: input.event.subagent,
+                  payload: (yield* isLocalRun(
+                    input,
+                    input.event.subagent.runId,
+                    input.event.subagent.threadId,
+                  ))
+                    ? withholdLocalSubagent(input.event.subagent)
+                    : input.event.subagent,
                   runId: input.event.subagent.runId,
                   nodeId: input.event.subagent.id,
                 }),
@@ -866,14 +891,16 @@ export const layer: Layer.Layer<
                 toolItems.set(outputKey, items);
                 if (toolItems.size > 4096) toolItems.delete(toolItems.keys().next().value!);
               }
+              const { turnItem: reported } = input.event;
+              const stored = (yield* isLocalRun(input, reported.runId, reported.threadId))
+                ? withholdLocalOutput(reported)
+                : reported;
               return [
                 yield* makeDomainEvent(input, {
                   type: "turn-item.updated",
                   threadId: input.event.turnItem.threadId,
                   payload: capToolItemForStorage(
-                    boundFileChangeForStorage(
-                      stripUnservedToolOutputImageBytes(input.event.turnItem),
-                    ),
+                    boundFileChangeForStorage(stripUnservedToolOutputImageBytes(stored)),
                   ),
                   runId: input.event.turnItem.runId,
                   nodeId: input.event.turnItem.nodeId,

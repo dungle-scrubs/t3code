@@ -152,6 +152,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         const provider = ProviderInstanceId.make("codex_work");
         const patch = {
           favorites: [{ provider, model: "sol" }],
+          groupConversationsEnabled: true,
+          favoriteDiscussionGroups: [
+            [
+              { instanceId: "pi", model: "zai/glm-5.4" },
+              { instanceId: "pi", model: "minimax/MiniMax-M4" },
+              { instanceId: "pi", model: "opencode-go/deepseek-flash" },
+            ],
+          ],
           providerModelPreferences: {
             [provider]: { hiddenModels: ["astra"], modelOrder: ["sol"] },
           },
@@ -160,12 +168,20 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         yield* service.updateSettings(patch);
         const received = Option.getOrThrow(yield* Stream.runHead(changes));
         assert.deepEqual(received.favorites, patch.favorites);
+        assert.isTrue(received.groupConversationsEnabled);
+        assert.deepEqual(received.favoriteDiscussionGroups, patch.favoriteDiscussionGroups);
         assert.deepEqual(received.providerModelPreferences, patch.providerModelPreferences);
         const saved = yield* decodeServerSettingsJson(
           yield* fs.readFileString(config.settingsPath),
         );
         assert.deepEqual(saved.favorites, patch.favorites);
+        assert.isTrue(saved.groupConversationsEnabled);
+        const disabled = yield* service.updateSettings({ groupConversationsEnabled: false });
+        assert.deepEqual(disabled.favoriteDiscussionGroups, patch.favoriteDiscussionGroups);
+        assert.deepEqual(saved.favoriteDiscussionGroups, patch.favoriteDiscussionGroups);
         assert.deepEqual(saved.providerModelPreferences, patch.providerModelPreferences);
+        const cleared = yield* service.updateSettings({ favoriteDiscussionGroups: [] });
+        assert.deepEqual(cleared.favoriteDiscussionGroups, []);
         const hidden = yield* service.updateSettings({
           setModelsHidden: [{ provider, model: "sol", hidden: true }],
         });

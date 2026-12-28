@@ -5,6 +5,7 @@ import {
   OrchestrationV2SearchThreadsInput,
   OrchestrationV2SearchThreadsResult,
 } from "./orchestrationV2.ts";
+import { RoomCommand, RoomError, RoomSnapshot } from "./conversationRoom.ts";
 import { OrchestrationDispatchCommandError } from "./orchestrationDispatch.ts";
 import {
   AgentMcpServers,
@@ -724,6 +725,8 @@ export const WS_METHODS = {
   workflowsDeleteDefinition: "workflows.deleteDefinition",
 
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
+  roomSubscribe: "room.subscribe",
+  roomCommand: "room.command",
   homeWidgetsSubscribe: "homeWidgets.subscribe",
   homeWidgetsDelete: "homeWidgets.delete",
   homeWidgetsApplyEdits: "homeWidgets.applyEdits",
@@ -2727,6 +2730,18 @@ const WsScheduledTasksRotateWebhookTokenRpc = Rpc.make(
   },
 );
 
+const WsRoomSubscribeRpc = Rpc.make(WS_METHODS.roomSubscribe, {
+  payload: Schema.Struct({ threadId: Schema.NullOr(ThreadId) }),
+  success: RoomSnapshot,
+  error: Schema.Union([RoomError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+const WsRoomCommandRpc = Rpc.make(WS_METHODS.roomCommand, {
+  payload: RoomCommand,
+  success: Schema.Void,
+  error: Schema.Union([RoomError, EnvironmentAuthorizationError]),
+});
+
 const WsHomeWidgetsSubscribeRpc = Rpc.make(WS_METHODS.homeWidgetsSubscribe, {
   payload: HomeWidgetListInput,
   success: HomeWidgetListResult,
@@ -2916,6 +2931,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsSaveDefinitionRpc,
   WsWorkflowsDeleteDefinitionRpc,
   WsScheduledTasksSubscribeRpc,
+  WsRoomSubscribeRpc,
+  WsRoomCommandRpc,
   WsHomeWidgetsSubscribeRpc,
   WsHomeWidgetsDeleteRpc,
   WsHomeWidgetsApplyEditsRpc,

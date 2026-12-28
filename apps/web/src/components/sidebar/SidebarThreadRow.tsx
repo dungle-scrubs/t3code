@@ -34,6 +34,8 @@ import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environ
 import { secondTick, toServerClock } from "@t3tools/client-runtime/clock";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { roomName, type RoomGroupSummary } from "@t3tools/contracts/conversationRoom";
+import { roomSeatFillClassName, roomSeatTextClassName } from "../chat/roomSeatColor";
 import type { EnvironmentMachineKind, ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ContextMenuSource } from "@t3tools/contracts/ipc";
 import type { ProjectIconColor } from "@t3tools/contracts/project";
@@ -58,6 +60,7 @@ import {
   TerminalIcon,
   Undo2Icon,
   UnplugIcon,
+  MessagesSquareIcon,
   XIcon,
 } from "lucide-react";
 import {
@@ -82,7 +85,9 @@ import { useUiStateStore } from "../../uiStateStore";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { vcsEnvironment, vcsBranchRevalidation } from "../../state/vcs";
-import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentSettings } from "../../hooks/useSettings";
+import { serverEnvironment } from "../../state/server";
+import { useEnvironmentQuery, useEnvironmentQueryData } from "../../state/query";
 import { threadEnvironment } from "../../state/threads";
 import {
   readEnvironmentScope,
@@ -118,10 +123,12 @@ import {
   type SidebarSection,
   resolveThreadLastVisitedAt,
   resolveWorkingStartedAt,
+  roomDiscussionThreadStatus,
   useRetainedValue,
   withoutRemovedCheckout,
   useSidebarRowSubscriptionLease,
   setFileDragActive,
+  workingRoomThreadIds,
 } from "../Sidebar.logic";
 import { resolveLocalCheckoutBranchMismatch } from "../BranchToolbar.logic";
 import {
@@ -266,6 +273,78 @@ function terminalProcessLabel(count: number, resolve: MessageResolver): string {
 const LINE_BADGE_ROOM_CLASS_NAME = "-mr-0.75 pr-0.75";
 const DIMMED_PROJECT_ICON_CLASS_NAME =
   "opacity-40 grayscale group-focus-within/sidebar-row:opacity-100 group-focus-within/sidebar-row:grayscale-0 group-hover/sidebar-row:opacity-100 group-hover/sidebar-row:grayscale-0";
+
+/**
+ * The thread's group, and whether its discussion is still running after its primary run ended.
+ * Every row shares one room snapshot subscription per environment, which stays off when rooms are
+ * disabled or the connection cannot command them.
+ */
+function useThreadRoom(thread: SidebarThreadSummary): {
+  group: RoomGroupSummary | undefined;
+  working: boolean;
+} {
+  const { environmentId, id } = thread;
+  const enabled = useEnvironmentSettings(environmentId, (s) => s.groupConversationsEnabled);
+  const allowed = useAtomValue(serverEnvironment.roomCommand.permissionAtom(environmentId));
+  const data = useEnvironmentQueryData(
+    enabled && allowed
+      ? serverEnvironment.roomLive({ environmentId, input: { threadId: null } })
+      : null,
+  );
+  return { group: data?.groups?.[id], working: workingRoomThreadIds(data).has(id) };
+}
+
+/** One segment per participant down the card's start edge, joined into a single bar. */
+function SidebarGroupRail({ aliases }: { aliases: ReadonlyArray<string> }) {
+  return (
+    <span
+      aria-hidden
+      data-sidebar-group-rail=""
+      className="pointer-events-none absolute inset-y-1.5 start-0.5 z-10 flex w-0.5 flex-col overflow-hidden rounded-full"
+    >
+      {aliases.map((alias) => (
+        <span key={alias} className={cn("min-h-0 flex-1", roomSeatFillClassName(alias))} />
+      ))}
+    </span>
+  );
+}
+
+/** Who spoke last in the group and what they said, or who is in it before anyone has. */
+function SidebarGroupLine({ group }: { group: RoomGroupSummary }) {
+  const gt = useGT();
+  const speaker =
+    group.last === undefined
+      ? null
+      : group.last.author === "Human"
+        ? gt({ context: "the user, as the author of a group message" })`You`
+        : roomName(group.last.author);
+  return (
+    <div
+      data-sidebar-group-line=""
+      className="mt-0.5 flex h-5 min-w-0 shrink-0 items-center gap-1 text-xs text-secondary-label"
+    >
+      {group.last && speaker ? (
+        <>
+          <span className={cn("shrink-0 font-medium", roomSeatTextClassName(group.last.author))}>
+            {speaker}:
+          </span>
+          <span className="min-w-0 truncate" dir={textDirection(group.last.text)}>
+            {group.last.text.replace(/[*`]|^[#>\s]+/gu, "")}
+          </span>
+        </>
+      ) : (
+        <span className="min-w-0 truncate">
+          {group.aliases.map((alias, index) => (
+            <Fragment key={alias}>
+              {index > 0 ? ", " : null}
+              <span className={roomSeatTextClassName(alias)}>{roomName(alias)}</span>
+            </Fragment>
+          ))}
+        </span>
+      )}
+    </div>
+  );
+}
 
 export function SidebarProviderStack(props: {
   thread: SidebarThreadSummary;
@@ -601,12 +680,14 @@ export function sidebarCardHeightRem(input: {
   bottomFolds: boolean;
   titleLine: Exclude<SidebarRowLine, "hidden">;
   reservesWrappedTitle: boolean;
+  group?: boolean;
 }): number {
   return (
     (16 +
       20 +
       (input.middleFolds ? 0 : 24) +
       (input.bottomFolds ? 0 : input.titleLine === "bottom" ? 22 : 18) +
+      (input.group ? 22 : 0) +
       (input.reservesWrappedTitle ? 20 : 0)) /
     16
   );
@@ -621,6 +702,15 @@ export function sidebarCardHeightRem(input: {
  */
 export const SIDEBAR_GROUP_DRAG_OFFSET = "--sidebar-group-drag-y";
 export const SIDEBAR_SORTABLE_DRAG_DISABLED = { draggable: true } as const;
+
+// Pinned rows share a tint. The other shelves are grouped by their headers alone, so a row's
+// start edge is left for marking a group conversation.
+function pinnedSurface(section: SidebarSection | undefined) {
+  return section === "pinned"
+    ? "bg-pinned/10 has-[+li[data-testid=sidebar-pinned-divider]]:rounded-b-lg"
+    : null;
+}
+
 export const SIDEBAR_SORTABLE_DRAG_ENABLED = { draggable: false } as const;
 
 // Takes the row's props rather than a render function: a closure from the
@@ -817,9 +907,13 @@ export function resolveSidebarThreadStatus(
   lastVisitedAt: string | undefined,
   wokeAt: string | null,
   gt: ReturnType<typeof useGT>,
+  roomWorking = false,
 ) {
   const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
-  const status = resolveThreadListRowStatus({ ...thread, lastVisitedAt });
+  const status = roomDiscussionThreadStatus(
+    resolveThreadListRowStatus({ ...thread, lastVisitedAt }),
+    roomWorking,
+  );
   const wokeAtDate = wokeAt === null ? null : parseTimestampDate(wokeAt);
   const lastVisitedDate = lastVisitedAt === undefined ? null : parseTimestampDate(lastVisitedAt);
   const isWoke =
@@ -1121,11 +1215,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     ? resolveThreadCurrentPullRequestLink(thread.pullRequests)
     : null;
 
+  const { group, working: roomWorking } = useThreadRoom(thread);
   const { isUnread, status, isWoke, topStatus } = resolveSidebarThreadStatus(
     thread,
     lastVisitedAt,
     props.wokeAt,
     gt,
+    roomWorking,
   );
   const shouldRecede = shouldRecedeThreadListRow({
     status,
@@ -1385,6 +1481,24 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     (["top", "middle", "bottom"] as const).some((line) =>
       props.layout[line].some((token) => token.id === "title" && token.form === "wrap"),
     );
+  const guests = group ? group.aliases.length - 1 : 0;
+  const groupLabel = gt`${plural({ count: guests }, { one: part`Group conversation with ${n} guest`, other: part`Group conversation with ${n} guests` })}`;
+  const groupMark = group ? (
+    <SharedTooltipTrigger
+      render={
+        <span
+          role="img"
+          aria-label={groupLabel}
+          data-sidebar-group-mark=""
+          className="me-1.5 inline-flex align-[-0.125em] text-discussion-sky"
+        />
+      }
+      side="top"
+      label={groupLabel}
+    >
+      <MessagesSquareIcon aria-hidden className="size-3.5" />
+    </SharedTooltipTrigger>
+  ) : null;
   const title = isRenaming ? (
     <ThreadRenameInput
       title={renamingTitle}
@@ -1433,6 +1547,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       )}
       dir={textDirection(thread.title)}
     >
+      {groupMark}
       {thread.title}
       {isRegeneratingTitle ? (
         <ActivityShimmerOverlay className="truncate">{thread.title}</ActivityShimmerOverlay>
@@ -1719,7 +1834,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         return issueBadge;
       case "agents":
         return (
-          <span aria-hidden className="pointer-events-none inline-flex shrink-0 items-center gap-1">
+          <span aria-hidden className="pointer-events-none inline-flex shrink-0">
             {providerIcon}
           </span>
         );
@@ -1884,6 +1999,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   // size like its contents do.
   const cardHeight = `${sidebarCardHeightRem({
     middleFolds,
+    group: group !== undefined,
     bottomFolds,
     titleLine,
     reservesWrappedTitle: titleWraps && !titleGrows,
@@ -1929,12 +2045,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           // A dragged row sits at the depth the drop gives it.
           (props.dragInGroup ?? outline) && "ps-5",
           outline && "relative",
-          groupTint &&
-            cn(
-              "isolate before:absolute before:inset-x-0 before:-top-px before:bottom-0 before:-z-10",
-              props.lastInGroup && "before:rounded-b-md",
-              projectIconTintClassName(groupTint),
-            ),
+          groupTint
+            ? cn(
+                "isolate before:absolute before:inset-x-0 before:-top-px before:bottom-0 before:-z-10",
+                props.lastInGroup && "before:rounded-b-md",
+                projectIconTintClassName(groupTint),
+              )
+            : pinnedSurface(props.section),
         )}
       >
         {outline && props.dragInGroup !== false ? (
@@ -2193,6 +2310,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         "list-none py-0.5 [content-visibility:auto]",
         sortable?.isDragging && "relative z-20",
         props.dragInGroup && "ps-5",
+        pinnedSurface(props.section),
       )}
       style={{ ...sortableRootProps.style, containIntrinsicSize: `auto ${cardHeight}` }}
     >
@@ -2223,6 +2341,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       >
         {/* Set through a class, not an inline height: without app CSS (browser tests), the
             unstyled contents would overflow a fixed height onto the next card. */}
+        {group ? <SidebarGroupRail aliases={group.aliases} /> : null}
         <div
           className={cn(
             "relative z-10 px-(--sidebar-row-content-inset) py-(--sidebar-content-inset)",
@@ -2273,6 +2392,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                           // put it.
                           snoozeMenuOpen && "absolute right-0 opacity-0",
                         ),
+                    hasStatusSlotControls && "in-data-[keyboard-hints-active]:opacity-0",
                     "flex items-center self-center justify-self-end tabular-nums text-secondary-label",
                   )}
                 >
@@ -2365,6 +2485,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             </div>
           )}
           {metaLine}
+          {group ? <SidebarGroupLine group={group} /> : null}
         </div>
       </ThreadHoverCardTrigger>
     </li>

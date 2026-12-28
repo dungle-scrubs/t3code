@@ -121,14 +121,15 @@ const makeLayerSetup = <E, R>(
         // Existing databases need doctor's offline VACUUM to add pointer maps for this mode.
         const tables = yield* sql<{
           readonly count: number;
-        }>`SELECT COUNT(*) AS count FROM sqlite_schema WHERE type = 'table'`;
+          readonly groups: number;
+        }>`SELECT COUNT(*) AS count, COUNT(*) FILTER (WHERE name = 'conversation_rooms') AS groups FROM sqlite_schema WHERE type = 'table'`;
         if (tables[0]?.count === 0) yield* sql`PRAGMA auto_vacuum = INCREMENTAL;`;
         yield* sql`PRAGMA journal_mode = WAL;`;
         // macOS fsync misses drive caches; F_FULLFSYNC flushes them at checkpoints and is ignored elsewhere.
         yield* sql`PRAGMA checkpoint_fullfsync = ON;`;
         // PASSIVE checkpoints retain peak WAL size until the last connection closes.
         yield* sql.unsafe(`PRAGMA journal_size_limit = ${WAL_SIZE_LIMIT_BYTES};`);
-        if (latest < BUILD_MIGRATION_HEAD) {
+        if (latest < BUILD_MIGRATION_HEAD || !tables[0]?.groups) {
           // Index builds sort the entire history. Let SQLite spill to disk on the writer worker.
           yield* sql`PRAGMA temp_store = FILE;`;
           yield* migrate;

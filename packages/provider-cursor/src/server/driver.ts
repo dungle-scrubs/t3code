@@ -238,6 +238,7 @@ export const CursorDriver: ProviderDriver<
         ),
     });
     const textGeneration = yield* makeLazyProviderTextGeneration({
+      discussion: true,
       driver: DRIVER_KIND,
       load: Effect.promise(() => import("./textGeneration.ts")).pipe(
         Effect.flatMap(({ makeCursorTextGeneration }) =>

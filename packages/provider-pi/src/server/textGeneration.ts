@@ -15,7 +15,13 @@ import {
 import { parseGenericCliVersion } from "@t3tools/provider-core/server/snapshotProbe";
 import type { PiSettings } from "../settings.ts";
 
-import { makePiRpcConnection, piRecordField, piRecordString, resolvePiModelSlug } from "./rpc.ts";
+import {
+  findReportedPiModel,
+  makePiRpcConnection,
+  piRecordField,
+  piRecordString,
+  resolvePiModelSlug,
+} from "./rpc.ts";
 import { buildPiRpcLaunch, resolvePiLaunchArgs } from "./mcpInjection.ts";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import { isPiThinkingLevel } from "./modelCapabilities.ts";
@@ -75,7 +81,17 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
         });
       }
       const launch = buildPiRpcLaunch({
-        launchArgs: resolvedLaunchArgs.args,
+        launchArgs:
+          operation === "generateDiscussion"
+            ? [
+                ...resolvedLaunchArgs.args,
+                "--no-mcp",
+                "--no-context-files",
+                "--no-skills",
+                "--no-prompt-templates",
+                "--no-approve",
+              ]
+            : resolvedLaunchArgs.args,
         environment,
         mcpSession: undefined,
         extensionPath: undefined,
@@ -92,12 +108,18 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
         env: launch.env,
       }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
 
+      if (operation === "generateDiscussion" && modelSelection.model === "default")
+        return yield* new TextGenerationError({ operation, detail: "Choose a specific Pi model." });
       if (modelSelection.model !== "default") {
         // Reject unusable custom slugs; silently using Pi's default would misreport the requested model.
         const inventory = yield* connection
           .request({ type: "get_available_models" })
           .pipe(Effect.orElseSucceed(() => undefined));
-        const parsed = resolvePiModelSlug(modelSelection.model, piRecordField(inventory, "models"));
+        const models = piRecordField(inventory, "models");
+        const parsed =
+          operation === "generateDiscussion"
+            ? (findReportedPiModel(modelSelection.model, models) ?? null)
+            : resolvePiModelSlug(modelSelection.model, models);
         if (parsed === null) {
           return yield* new TextGenerationError({
             operation,
@@ -122,6 +144,21 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
                 : error,
             ),
           );
+        if (operation === "generateDiscussion") {
+          const state = yield* connection.request({ type: "get_state" });
+          const selected = piRecordField(state, "model");
+          if (
+            piRecordString(selected, "id") !== parsed.modelId ||
+            piRecordString(selected, "provider") !== parsed.provider ||
+            piRecordField(state, "messageCount") !== 0 ||
+            piRecordField(state, "sessionFile") != null ||
+            piRecordField(state, "pendingMessageCount") !== 0
+          )
+            return yield* new TextGenerationError({
+              operation,
+              detail: "Pi did not open an empty session with the selected model.",
+            });
+        }
       }
 
       if (thinking !== undefined && isPiThinkingLevel(thinking)) {
@@ -139,8 +176,23 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
       while (true) {
         const event = yield* Queue.take(connection.events);
         if (event["type"] === "agent_settled") break;
+        if (operation === "generateDiscussion" && event["type"] === "tool_execution_start")
+          return yield* new TextGenerationError({
+            operation,
+            detail: "Unexpected tool request from Pi.",
+          });
         const message = event["message"];
         if (event["type"] === "message_end" && piRecordString(message, "role") === "assistant") {
+          if (
+            operation === "generateDiscussion" &&
+            (piRecordString(message, "stopReason") !== "stop" ||
+              piRecordString(message, "provider") + "/" + piRecordString(message, "model") !==
+                modelSelection.model)
+          )
+            return yield* new TextGenerationError({
+              operation,
+              detail: "Pi could not answer with the selected model.",
+            });
           turnError =
             piRecordString(message, "stopReason") === "error"
               ? piTurnErrorDetail(piRecordString(message, "errorMessage"))
@@ -193,5 +245,6 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
   return TextGenerationOperations.fromRunner(
     "PiTextGeneration",
     TextGenerationOperations.withoutInvestigation("Pi", runPiJson),
+    { discussion: true },
   );
 });

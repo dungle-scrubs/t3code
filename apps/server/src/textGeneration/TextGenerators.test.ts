@@ -384,6 +384,7 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
               return HttpServerResponse.jsonUnsafe({
                 answers: {
                   transition: { type: "choice", choice: "pause", confidence: 0.9 },
+                  discussion: { type: "choice", choice: "progress", confidence: 0.94 },
                 },
               });
             }),
@@ -394,8 +395,16 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
             ),
           );
           expect((yield* classify).choice).toBe("pause");
+          expect(yield* service.classifyRoom(socketPath, ["A:PARTIAL", "B:AGREE"])).toBe(
+            "progress",
+          );
         }),
       );
+      expect(calls).toEqual([
+        ["POST", "/v1/systemone", undefined],
+        ["POST", "/v1/systemone", undefined],
+      ]);
+      expect(yield* service.classifyRoom(socketPath, ["A:SPEAK"])).toBeUndefined();
       expect((yield* Effect.flip(classify)).detail).toContain("Couldn't reach Jev");
     }).pipe(Effect.provide(Layer.merge(layer({}), NodeServices.layer))),
 );

@@ -6,9 +6,9 @@ import type { PullRequestReviewGuide } from "@t3tools/contracts/pullRequestRevie
 import type { BranchNamingOptions } from "@t3tools/contracts/settings";
 import type * as Duration from "effect/Duration";
 import type * as Effect from "effect/Effect";
-
 import type { TextGenerationPolicy } from "./textGenerationPolicy.ts";
 import type { ChangeProducer, ThreadTitleForkSource } from "./textGenerationPrompts.ts";
+import type { DiscussionAction } from "@t3tools/contracts/conversationRoom";
 
 export interface CommitMessageGenerationInput {
   cwd: string;
@@ -122,6 +122,16 @@ export interface TranscriptionPostProcessingResult {
 }
 
 export interface ProviderTextGeneration {
+  // Guests require a fresh, tool-free session. Registry ACP and Muse lack that isolation.
+  readonly generateDiscussion?: (input: {
+    cwd: string;
+    prompt: string;
+    modelSelection: ModelSelection;
+  }) => Effect.Effect<
+    { readonly action: DiscussionAction; readonly text: string },
+    TextGenerationError
+  >;
+
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,
   ) => Effect.Effect<TranscriptionPostProcessingResult, TextGenerationError>;

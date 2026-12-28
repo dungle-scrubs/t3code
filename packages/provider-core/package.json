@@ -31,6 +31,7 @@
     "./server/orchestrationInstructions": "./src/server/orchestrationInstructions.ts",
     "./server/pathExpansion": "./src/server/pathExpansion.ts",
     "./server/processGroup": "./src/server/processGroup.ts",
+    "./server/privateTasks": "./src/server/privateTasks.ts",
     "./server/ProviderAdapter": "./src/server/ProviderAdapter.ts",
     "./server/providerAuthFlow": "./src/server/providerAuthFlow.ts",
     "./server/ProviderContinuationRequests": "./src/server/ProviderContinuationRequests.ts",

@@ -81,6 +81,11 @@ import {
   RUN_STOPPED_BY_USER_REASON,
   WORKSPACE_MISSING_ERROR_CODE,
 } from "@t3tools/contracts/orchestrationV2";
+import {
+  type ServerSettings as ServerSettingsValue,
+  resolveProviderInstanceEnabled,
+  resolveProjectProviderInstanceEnabled,
+} from "@t3tools/contracts/settings";
 import { orchestratorMcpQuestionBlocksSend } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderInstanceId, type ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import {
@@ -88,11 +93,6 @@ import {
   isRuntimeModeAbove,
   RuntimeMode,
 } from "@t3tools/contracts/providerPolicy";
-import {
-  type ServerSettings as ServerSettingsValue,
-  resolveProviderInstanceEnabled,
-  resolveProjectProviderInstanceEnabled,
-} from "@t3tools/contracts/settings";
 import {
   type ThreadPullRequestLink,
   type ThreadPullRequestKey,
@@ -161,6 +161,7 @@ import {
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import { followupGuard } from "../rooms/followup.ts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -231,6 +232,7 @@ import {
 import {
   isBufferedProviderNotification,
   isDelegatedResultItem,
+  isGroupCheckIn,
   isLaunchCompletion,
   isUnreadSteer,
   isUndeliveredMailboxSteer,
@@ -9136,6 +9138,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       readonly answeredRunId?: RunId | undefined;
     },
   ) {
+    const groupCheckIn = isGroupCheckIn(command);
+    if (
+      (groupCheckIn ||
+        (command.creationSource === "server" && command.messageId.startsWith("room-followup:"))) &&
+      !(yield* yield* followupGuard)
+    ) {
+      return yield* new OrchestratorCommandRejectedError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "The discussion moved on.",
+      });
+    }
     yield* ensureWithinTurnInputLimit(command, command.text);
     const keepRunIds = [
       command.manualContinuationOfRunId,
@@ -9183,7 +9197,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ) ||
         projection.thread.archivedAt !== null ||
         projection.thread.deletedAt !== null ||
-        (stoppedFollowUp && !launchNotice)
+        (stoppedFollowUp && !launchNotice) ||
+        // The reply it questioned is over. It never starts one of its own.
+        groupCheckIn
       ) {
         yield* emit(
           events,
@@ -9925,7 +9941,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (id) =>
               projection.subagents.find((task) => task.id === id)?.completionWake === "always",
           )
-        : noticeKind === "delegated_task" || launchNotice || goalNotice)
+        : noticeKind === "delegated_task" || launchNotice || goalNotice || groupCheckIn)
     ) {
       const active = projection.runs.find((run) => run.status === "running");
       const providerThread = projection.providerThreads.find(
@@ -9942,7 +9958,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         activeTurn !== undefined &&
         providerThread?.providerSessionId != null &&
         (!goalNotice || providerThread.goal?.status === "active") &&
-        (!launchNotice ||
+        (!(launchNotice || groupCheckIn) ||
           unattendedSteerAllowed(
             projection,
             active.id,
@@ -9965,6 +9981,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           dispatchMode = { type: "steer_active", targetRunId: active.id };
         }
       }
+    }
+    if (groupCheckIn && dispatchMode.type !== "steer_active") {
+      return yield* new OrchestratorCommandRejectedError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "The reply cannot take a group remark now.",
+      });
     }
     const notification =
       command.manualContinuationOfRunId === undefined
