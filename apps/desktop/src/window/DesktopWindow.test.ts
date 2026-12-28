@@ -45,6 +45,7 @@ import * as DesktopPrimaryPaste from "../app/DesktopPrimaryPaste.ts";
 import * as DesktopState from "../app/DesktopState.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopClientSettings from "../settings/DesktopClientSettings.ts";
+import * as DesktopExternalBrowser from "../shell/DesktopExternalBrowser.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
 import * as ElectronMenu from "../electron/ElectronMenu.ts";
@@ -374,6 +375,13 @@ function layerTest(input: {
           pasteAndMatchStyle: Effect.void,
           setApplicationMenu: () => Effect.void,
           popupTemplate: input.onPopupTemplate ?? (() => Effect.void),
+        }),
+        Layer.succeed(DesktopExternalBrowser.DesktopExternalBrowser, {
+          openLink: (url) =>
+            Effect.sync(() => {
+              input.openedExternalUrls?.push(url);
+              return true;
+            }),
         }),
         Layer.succeed(ElectronShell.ElectronShell, {
           openExternal: (url) =>

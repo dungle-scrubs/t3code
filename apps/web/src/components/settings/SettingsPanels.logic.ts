@@ -123,6 +123,9 @@ export type BrowserDefaultSettings = Pick<
   | "browserRecordingShowKeyPresses"
   | "browserRecordingShowMousePresses"
   | "browserLinkTarget"
+  | "externalBrowser"
+  | "externalBrowserApp"
+  | "externalBrowserCommand"
   | "browserSearchEngine"
   | "browserCustomSearchUrl"
   | "browserAutoShowFloatingPreview"
@@ -165,6 +168,11 @@ export function getChangedBrowserSettingLabels(
     ...(settings.browserRecordingShowMousePresses ? [resolve(msg("Recording mouse presses"))] : []),
     ...(settings.browserLinkTarget !== DEFAULT_UNIFIED_SETTINGS.browserLinkTarget
       ? [resolve(msg("Open links in"))]
+      : []),
+    ...(settings.externalBrowser !== DEFAULT_UNIFIED_SETTINGS.externalBrowser ||
+    settings.externalBrowserApp !== DEFAULT_UNIFIED_SETTINGS.externalBrowserApp ||
+    settings.externalBrowserCommand !== DEFAULT_UNIFIED_SETTINGS.externalBrowserCommand
+      ? [resolve(msg("External browser"))]
       : []),
     ...(settings.browserSearchEngine !== DEFAULT_UNIFIED_SETTINGS.browserSearchEngine ||
     settings.browserCustomSearchUrl !== DEFAULT_UNIFIED_SETTINGS.browserCustomSearchUrl

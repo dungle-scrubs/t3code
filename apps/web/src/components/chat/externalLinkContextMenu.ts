@@ -1,6 +1,9 @@
 import type { ContextMenuItem } from "@t3tools/contracts/ipc";
 import { type M, getMessages, msg } from "gt-react";
 
+import { openInExternalBrowserLabel } from "~/browser/externalBrowserLabel";
+import { getClientSettings } from "~/hooks/useSettings";
+
 type ExternalLinkContextMenuAction =
   | "open-in-preview"
   | "open-external"
@@ -24,12 +27,6 @@ const FAILURE_OPERATION_BY_ACTION = {
   "unlink-from-thread": "unlink-pull-request-from-thread",
 } as const satisfies Record<ExternalLinkContextMenuAction, ExternalLinkContextMenuFailureOperation>;
 
-const EXTERNAL_LINK_CONTEXT_MENU_ITEMS = [
-  { id: "open-in-preview", label: msg("Open in integrated browser") },
-  { id: "open-external", label: msg("Open in system browser") },
-  { id: "copy-link", label: msg("Copy Link") },
-] as const satisfies readonly ContextMenuItem<ExternalLinkContextMenuAction>[];
-
 function externalLinkContextMenuItems(
   options: {
     readonly canOpenInPreview: boolean;
@@ -37,11 +34,13 @@ function externalLinkContextMenuItems(
   },
   m: M,
 ): readonly ContextMenuItem<ExternalLinkContextMenuAction>[] {
-  const items = (
-    options.canOpenInPreview
-      ? EXTERNAL_LINK_CONTEXT_MENU_ITEMS
-      : EXTERNAL_LINK_CONTEXT_MENU_ITEMS.filter((item) => item.id !== "open-in-preview")
-  ).map((item) => ({ id: item.id, label: m(item.label) }));
+  const items: ContextMenuItem<ExternalLinkContextMenuAction>[] = [
+    ...(options.canOpenInPreview
+      ? [{ id: "open-in-preview" as const, label: m(msg("Open in integrated browser")) }]
+      : []),
+    { id: "open-external", label: openInExternalBrowserLabel(getClientSettings(), m) },
+    { id: "copy-link", label: m(msg("Copy Link")) },
+  ];
   if (options.threadLinkAction === undefined) return items;
   return [
     {
