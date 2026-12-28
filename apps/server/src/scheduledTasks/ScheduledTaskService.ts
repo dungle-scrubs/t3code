@@ -70,7 +70,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
-import { PeerMcpClient } from "../peer/PeerMcpClient.ts";
+import { PeerMcpClient, isPeerTransportFailure } from "../peer/PeerMcpClient.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import {
@@ -460,6 +460,7 @@ function errorMessage(error: unknown): string {
 
 function dispatchErrorMessage(cause: Cause.Cause<unknown>): string {
   const failure = Cause.squash(cause);
+  if (isPeerTransportFailure(failure)) return failure.diagnosis;
   // Direct orchestration refusals are user-facing; nested defects can contain private data.
   if (isOrchestratorDispatchError(failure) && typeof failure.cause === "string") {
     return userFacingDispatchErrorMessage(failure.cause) ?? errorMessage(failure);
@@ -1820,6 +1821,28 @@ export const layer = Layer.effect(
               }),
             );
 
+        const followMove =
+          trigger === "scheduled" &&
+          active.schedule.type === "once" &&
+          !active.awaitedRetry &&
+          Option.isSome(peers);
+        // The read-only source can be archived or its checkout gone. Do not
+        // restore it just to discover the move. Dispatch still catches a racing move.
+        const sendHere = Effect.fn("ScheduledTaskService.sendHere")(function* (threadId: ThreadId) {
+          if (followMove) {
+            const target = (yield* threadManagement.getThreadShell(threadId))?.handoff;
+            if (target?.state === "departed") {
+              return yield* new OrchestratorThreadMovedError({
+                commandId,
+                threadId,
+                state: target.state,
+                label: target.label,
+              });
+            }
+          }
+          return yield* sendBound(threadId, active.projectId, 2);
+        });
+
         // Capture defects and interrupts too so dispatch failures still reach markCompleted.
         const dispatch =
           boundThreadId === null
@@ -1855,7 +1878,7 @@ export const layer = Layer.effect(
             : yield* Effect.exit(
                 // The stored selection only seeds fresh threads. A bound run
                 // follows the thread's current provider, so it passes none.
-                sendBound(boundThreadId, active.projectId, 2).pipe(
+                sendHere(boundThreadId).pipe(
                   Effect.map((sent) => ({
                     threadId: boundThreadId,
                     queued: sent.delivery === "queued",
@@ -1876,12 +1899,7 @@ export const layer = Layer.effect(
         // Only a definitive refusal is safe to forward. The source still owns the
         // timer and gate. Recurring tasks and retries depend on local turn state.
         const forwarded =
-          moved &&
-          trigger === "scheduled" &&
-          active.schedule.type === "once" &&
-          !active.awaitedRetry &&
-          boundThreadId !== null &&
-          Option.isSome(peers)
+          moved && followMove && boundThreadId !== null
             ? yield* Effect.exit(
                 Effect.gen(function* () {
                   const source = yield* threadManagement.getThreadShell(boundThreadId);
@@ -1905,7 +1923,7 @@ export const layer = Layer.effect(
                       [target.handoffId, active.id, active.createdAt, active.nextRunAt].join("\n"),
                     ),
                   );
-                  const sent = yield* peers.value.call({
+                  yield* peers.value.call({
                     environmentId: target.environmentId,
                     tool: "t3_thread_send",
                     arguments: {
@@ -1921,8 +1939,8 @@ export const layer = Layer.effect(
                     },
                     success: OrchestratorMcpThreadSendResult,
                   });
-                  // A remote message has no local turn to watch.
-                  return { threadId: null, queued: sent.delivery === "queued" };
+                  // Peer acceptance ends this delivery. No local watcher can clear a remote queue flag.
+                  return { threadId: null, queued: false };
                 }),
               )
             : undefined;

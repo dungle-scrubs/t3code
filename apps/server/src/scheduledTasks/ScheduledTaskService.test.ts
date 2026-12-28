@@ -1313,15 +1313,14 @@ it.effect.each([false, true])(
       );
       yield* Effect.gen(function* () {
         const service = yield* ScheduledTaskService.ScheduledTaskService;
-        yield* seedThread(threadId, projectId, {
-          handoff: {
-            state: "departed",
-            handoffId: "move",
-            environmentId,
-            label: "Laptop",
-            threadId: destination,
-          },
-        });
+        const handoff = {
+          state: "departed",
+          handoffId: "move",
+          environmentId,
+          label: "Laptop",
+          threadId: destination,
+        } as const;
+        yield* seedThread(threadId, projectId, { handoff });
         const input = {
           id: ScheduledTaskId.make("task:report"),
           title: "Report",
@@ -1337,13 +1336,27 @@ it.effect.each([false, true])(
           interactionMode: "default",
         } as const;
         const { task } = yield* service.upsert(input);
+        if (!reschedule) {
+          const archivedAt = yield* DateTime.now;
+          yield* (yield* EventSink.EventSinkV2).write({
+            events: [
+              {
+                id: EventId.make("archive:source"),
+                type: "thread.archived",
+                threadId,
+                occurredAt: archivedAt,
+                payload: makeThread(threadId, archivedAt, { projectId, handoff, archivedAt }),
+              },
+            ],
+          });
+        }
         const recorded = yield* service.subscribeList().pipe(
           Stream.filter(({ tasks }) => tasks.some((t) => t.id === task.id && t.runCount === 1)),
           Stream.runHead,
           Effect.forkChild,
         );
         yield* TestClock.adjust("2 minutes");
-        yield* Deferred.await(sending);
+        if (reschedule) yield* Deferred.await(sending);
         const later = "2026-11-01T08:00:00.000Z";
         if (reschedule)
           yield* service.upsert({ ...input, schedule: { type: "once", runAt: later } });
@@ -1352,7 +1365,8 @@ it.effect.each([false, true])(
         yield* TestClock.adjust("1 minute");
         const saved = yield* service.find(task.id);
         assert.equal(saved?.lastRunStatus, "succeeded", saved?.lastRunError ?? undefined);
-        assert.isTrue(saved?.lastRunQueued);
+        assert.isNotTrue(saved?.lastRunQueued);
+        assert.equal(reportedScheduledRunStatus(saved!), "succeeded");
         assert.isNotTrue(saved?.lastRunInProgress);
         assert.equal(saved?.nextRunAt, reschedule ? later : null);
         assert.equal(saved?.enabled, reschedule);
