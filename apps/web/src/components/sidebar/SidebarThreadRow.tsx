@@ -610,6 +610,7 @@ export function sidebarCardHeightRem(input: {
       20 +
       (input.middleFolds ? 0 : 24) +
       (input.bottomFolds ? 0 : input.titleLine === "bottom" ? 22 : 18) +
+      (input.activity ? 22 : 0) +
       (input.reservesWrappedTitle ? 20 : 0)) /
     16
   );
@@ -624,6 +625,15 @@ export function sidebarCardHeightRem(input: {
  */
 export const SIDEBAR_GROUP_DRAG_OFFSET = "--sidebar-group-drag-y";
 export const SIDEBAR_SORTABLE_DRAG_DISABLED = { draggable: true } as const;
+
+// Pinned rows share a tint. The other shelves are grouped by their headers alone, so a row's
+// start edge is left for marking a group conversation.
+function pinnedSurface(section: SidebarSection | undefined) {
+  return section === "pinned"
+    ? "bg-pinned/10 has-[+li[data-testid=sidebar-pinned-divider]]:rounded-b-lg"
+    : null;
+}
+
 export const SIDEBAR_SORTABLE_DRAG_ENABLED = { draggable: false } as const;
 
 // Takes the row's props rather than a render function: a closure from the
@@ -1124,12 +1134,20 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     ? resolveThreadCurrentPullRequestLink(thread.pullRequests)
     : null;
 
-  const { isUnread, status, isWoke, topStatus } = resolveSidebarThreadStatus(
-    thread,
-    lastVisitedAt,
-    props.wokeAt,
-    gt,
-  );
+  const {
+    isUnread,
+    status,
+    isWoke,
+    topStatus: originalStatus,
+  } = resolveSidebarThreadStatus(thread, lastVisitedAt, props.wokeAt, gt);
+  const topStatus =
+    originalStatus?.icon === "done" && (props.section === "ready" || props.section === "pinned")
+      ? {
+          ...originalStatus,
+          label: gt({ context: "sidebar section for unread completions" })`Ready`,
+          className: "text-ready-foreground",
+        }
+      : originalStatus;
   const activity = sidebarBackgroundActivity(
     status,
     thread.pendingBackgroundTasks,
@@ -1579,7 +1597,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             type="button"
             aria-label={gt`Unpin thread`}
             onClick={handleUnpinClick}
-            className="group/unpin inline-flex cursor-pointer items-center rounded-sm text-muted-foreground/65 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            className="group/unpin inline-flex opacity-0 group-any-hover/sidebar-row:opacity-100 focus-visible:opacity-100 cursor-pointer items-center rounded-sm text-muted-foreground/65 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           />
         }
         label={
@@ -1994,12 +2012,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           // A dragged row sits at the depth the drop gives it.
           (props.dragInGroup ?? outline) && "ps-5",
           outline && "relative",
-          groupTint &&
-            cn(
-              "isolate before:absolute before:inset-x-0 before:-top-px before:bottom-0 before:-z-10",
-              props.lastInGroup && "before:rounded-b-md",
-              projectIconTintClassName(groupTint),
-            ),
+          groupTint
+            ? cn(
+                "isolate before:absolute before:inset-x-0 before:-top-px before:bottom-0 before:-z-10",
+                props.lastInGroup && "before:rounded-b-md",
+                projectIconTintClassName(groupTint),
+              )
+            : pinnedSurface(props.section),
         )}
       >
         {outline && props.dragInGroup !== false ? (
@@ -2261,6 +2280,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         "list-none py-0.5 [content-visibility:auto]",
         sortable?.isDragging && "relative z-20",
         props.dragInGroup && "ps-5",
+        pinnedSurface(props.section),
       )}
       style={{ ...sortableRootProps.style, containIntrinsicSize: `auto ${cardHeight}` }}
     >
