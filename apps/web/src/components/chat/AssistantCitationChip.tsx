@@ -369,9 +369,10 @@ export function AssistantCitationChip({
   }, [citation, commentOpen, source, sourceAnchor, view]);
   const popupAnchor = activeSourceAnchor
     ? {
-        // Cite can sit in the margin outside the clipped text column.
+        // Cite can sit above the row. Use the row itself so only its ancestors clip the click point.
         contextElement: activeSourceAnchor.clickedAt
-          ? (activeSourceAnchor.source.closest("[data-timeline-root]") ?? activeSourceAnchor.source)
+          ? (activeSourceAnchor.source.closest(".messages-timeline-row-frame") ??
+            activeSourceAnchor.source)
           : activeSourceAnchor.source,
         getBoundingClientRect: () => resolveCommentAnchorRect(activeSourceAnchor),
       }
