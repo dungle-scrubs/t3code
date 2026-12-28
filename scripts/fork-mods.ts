@@ -105,21 +105,35 @@ export interface SyncInput {
   readonly remote?: string;
   /** Typechecks one commit; false or a thrown error rejects it. */
   readonly check: (commit: string) => boolean;
+  /** The least time worth starting a mod with, checks included. */
+  readonly modBudgetMs?: number;
   readonly push: boolean;
   readonly log: (line: string) => void;
-  /** Past this time (ms since the epoch) no further mod is started. */
+  /** Past this time (ms since the epoch) no mod is started and no subprocess runs. */
   readonly deadline?: number;
 }
 
 class GitFailed extends Error {}
 
-function gitIn(repo: string) {
-  return (args: readonly string[], options: { allow?: readonly number[]; env?: object } = {}) => {
+/** How long a subprocess may run: its own limit, or what is left before the deadline. */
+function timeLeft(limit: number, deadline: number | undefined) {
+  if (deadline === undefined) return limit;
+  const left = deadline - Date.now();
+  if (left <= 0) throw new GitFailed("out of time this run");
+  return Math.min(limit, left);
+}
+
+function gitIn(repo: string, deadline?: number) {
+  return (
+    args: readonly string[],
+    options: { allow?: readonly number[]; env?: object; input?: string } = {},
+  ) => {
     const result = NodeChildProcess.spawnSync("git", args, {
       cwd: repo,
       encoding: "utf8",
       maxBuffer: 256 * 1024 * 1024,
-      timeout: 10 * 60_000,
+      timeout: timeLeft(60_000 * 2, deadline),
+      ...(options.input === undefined ? {} : { input: options.input }),
       killSignal: "SIGKILL",
       env: { ...process.env, ...options.env },
     });
@@ -144,11 +158,8 @@ function mergeTree(git: Git, ours: string, theirs: string, base?: string): Merge
   return parseMergeTree(result.stdout, result.status === 1);
 }
 
-/**
- * A copy of `tree` with each path taken from `from` instead: its file there, or
- * no file when `from` has none.
- */
-function treeWith(git: Git, repo: string, tree: string, from: string, paths: readonly string[]) {
+/** A copy of `tree` with each of the given files holding the given blob. */
+function treeWith(git: Git, tree: string, files: ReadonlyMap<string, string>) {
   const index = NodePath.join(
     NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-mods-")),
     "index",
@@ -156,14 +167,11 @@ function treeWith(git: Git, repo: string, tree: string, from: string, paths: rea
   const env = { GIT_INDEX_FILE: index };
   try {
     git(["read-tree", tree], { env });
-    for (const path of paths) {
-      const entry = git(["ls-tree", "-z", from, "--", path]).stdout.split("\0")[0] ?? "";
-      // A file or a submodule link is one index entry; anything else is not one path's content.
-      const match = /^(\d+) (?:blob|commit) ([0-9a-f]+)\t/.exec(entry);
-      if (entry && !match) throw new GitFailed(`${path} is not a file in ${from}`);
+    for (const [path, blob] of files) {
+      // A conflicted path holds several index entries; one settled file replaces them.
+      const mode = /^(100\d+) /.exec(git(["ls-files", "--stage", "--", path], { env }).stdout)?.[1];
       git(["update-index", "--force-remove", "--", path], { env });
-      if (match)
-        git(["update-index", "--add", "--cacheinfo", `${match[1]},${match[2]},${path}`], { env });
+      git(["update-index", "--add", "--cacheinfo", `${mode ?? "100644"},${blob},${path}`], { env });
     }
     return git(["write-tree"], { env }).stdout.trim();
   } finally {
@@ -171,21 +179,64 @@ function treeWith(git: Git, repo: string, tree: string, from: string, paths: rea
   }
 }
 
+const RANGE = /^@@ -(\d+)(?:,(\d+))? /;
+
+/** The line ranges of `from` that differ in `to`, as [first, last]; an insertion is [line, line]. */
+function changedRanges(git: Git, from: string, to: string): Array<[number, number]> {
+  return git(["diff", "--unified=0", "--no-color", from, to], { allow: [1] })
+    .stdout.split("\n")
+    .flatMap((line): Array<[number, number]> => {
+      const match = RANGE.exec(line);
+      if (!match) return [];
+      const start = Number(match[1]);
+      const count = match[2] === undefined ? 1 : Number(match[2]);
+      return [[start, start + Math.max(count, 1) - 1]];
+    });
+}
+
+const blobAt = (git: Git, commit: string, path: string) =>
+  /^100\d+ blob ([0-9a-f]+)\t/.exec(git(["ls-tree", commit, "--", path]).stdout)?.[1];
+
 /**
- * Merges `theirs` into `ours`. A conflicted file takes what production's history since
- * `productionBase` did to it, but only when that history is the upstream merge alone: a file the
- * fork also changed since then would carry another feature's work into the mod.
+ * One conflicted file, settled from production: the plain merge everywhere it
+ * was clean, and production's result only inside the conflicted regions.
+ * Undefined when production's history changes the mod's file anywhere else,
+ * which would be another feature's work or a dropped upstream change.
+ */
+function settleFile(
+  git: Git,
+  input: { ours: string; base: string; theirs: string; replayed: string; path: string },
+): string | undefined {
+  const [ours, base, theirs, replayed] = [input.ours, input.base, input.theirs, input.replayed].map(
+    (commit) => blobAt(git, commit, input.path),
+  );
+  if (!ours || !base || !theirs || !replayed) return undefined;
+  const side = (favor: "--ours" | "--theirs") =>
+    git(["hash-object", "-w", "--stdin"], {
+      input: git(["merge-file", "-p", favor, "--object-id", ours, base, theirs]).stdout,
+    }).stdout.trim();
+  // The two differ exactly where the plain merge conflicted.
+  const keepingOurs = side("--ours");
+  const conflicted = changedRanges(git, keepingOurs, side("--theirs"));
+  const merged = git(["merge-file", "-p", "--object-id", keepingOurs, ours, replayed], {
+    allow: Array.from({ length: 127 }, (_, index) => index + 1),
+  });
+  if (merged.status !== 0) return undefined;
+  const settled = git(["hash-object", "-w", "--stdin"], { input: merged.stdout }).stdout.trim();
+  const inside = changedRanges(git, keepingOurs, settled).every(([first, last]) =>
+    conflicted.some(([from, to]) => first >= from && last <= to),
+  );
+  return inside ? settled : undefined;
+}
+
+/**
+ * Merges `theirs` into `ours`. Production has already merged the same upstream change into the
+ * same feature, so a conflicted file takes production's result for its conflicted lines
+ * (settleFile). Any file that cannot be settled that way leaves the merge unresolved.
  */
 function mergeUsingProduction(
   git: Git,
-  repo: string,
-  input: {
-    ours: string;
-    theirs: string;
-    upstream: string;
-    production: string;
-    productionBase: string;
-  },
+  input: { ours: string; theirs: string; production: string; productionBase: string },
 ): { tree: string; fromProduction: readonly string[]; unresolved: readonly string[] } {
   const plain = mergeTree(git, input.ours, input.theirs);
   if (plain.clean) return { tree: plain.tree, fromProduction: [], unresolved: [] };
@@ -196,30 +247,22 @@ function mergeUsingProduction(
       unresolved: ["a conflict git names no file for"],
     };
   const replayed = mergeTree(git, input.ours, input.production, input.productionBase);
-  const settled = new Set(replayed.conflicts);
-  const forkChanged = (path: string) =>
-    git([
-      "rev-list",
-      "--no-merges",
-      "--max-count=1",
-      `${input.productionBase}..${input.production}`,
-      `^${input.upstream}`,
-      "--",
-      path,
-    ]).stdout.trim() !== "";
-  const unresolved = plain.conflicts.filter(
-    (path) =>
-      settled.has(path) ||
-      (!replayed.clean && replayed.conflicts.length === 0) ||
-      forkChanged(path),
-  );
-  const fromProduction = plain.conflicts.filter((path) => !unresolved.includes(path));
+  const bases = git(["merge-base", "--all", input.ours, input.theirs]).stdout.trim().split("\n");
+  const settled = new Map<string, string>();
+  const unresolved: string[] = [];
+  for (const path of plain.conflicts) {
+    const blob =
+      bases.length === 1 &&
+      !replayed.conflicts.includes(path) &&
+      (replayed.clean || replayed.conflicts.length > 0)
+        ? settleFile(git, { ...input, base: bases[0]!, replayed: replayed.tree, path })
+        : undefined;
+    if (blob === undefined) unresolved.push(path);
+    else settled.set(path, blob);
+  }
   return {
-    tree:
-      unresolved.length > 0
-        ? plain.tree
-        : treeWith(git, repo, plain.tree, replayed.tree, fromProduction),
-    fromProduction,
+    tree: unresolved.length > 0 ? plain.tree : treeWith(git, plain.tree, settled),
+    fromProduction: [...settled.keys()],
     unresolved,
   };
 }
@@ -236,7 +279,7 @@ function commitTree(git: Git, tree: string, parents: readonly string[], message:
 
 /** Brings every mod branch up to `upstream`, in order, and pushes the ones that pass. */
 export function syncMods(input: SyncInput): ModResult[] {
-  const git = gitIn(input.repo);
+  const git = gitIn(input.repo, input.deadline);
   const remote = input.remote ?? "origin";
   const mods = input.mods ?? MODS;
   const tips = new Map<string, string>();
@@ -253,7 +296,7 @@ export function syncMods(input: SyncInput): ModResult[] {
       results.push(result);
     };
     try {
-      if (input.deadline !== undefined && Date.now() > input.deadline) {
+      if (input.deadline !== undefined && Date.now() + (input.modBudgetMs ?? 0) > input.deadline) {
         finish({ branch: mod.branch, status: "waiting", detail: "out of time this run" });
         continue;
       }
@@ -286,10 +329,9 @@ export function syncMods(input: SyncInput): ModResult[] {
       const steps = [...mod.needs.map((need) => tips.get(need)!), input.upstream];
       for (const [index, theirs] of steps.entries()) {
         if (isAncestor(git, theirs, tip)) continue;
-        const merged = mergeUsingProduction(git, input.repo, {
+        const merged = mergeUsingProduction(git, {
           ours: tip,
           theirs,
-          upstream: input.upstream,
           production: input.production,
           productionBase,
         });
@@ -356,12 +398,17 @@ const MINUTE = 60_000;
  * its build output are never touched. The checkout keeps its node_modules
  * between runs.
  */
-function checkIn(repo: string, dir: string, log: (line: string) => void) {
-  const git = gitIn(repo);
+function checkIn(
+  repo: string,
+  dir: string,
+  log: (line: string) => void,
+  deadline: number | undefined,
+) {
+  const git = gitIn(repo, deadline);
   return (commit: string) => {
     if (NodeFS.existsSync(NodePath.join(dir, ".git"))) {
-      gitIn(dir)(["checkout", "--detach", "--force", "--quiet", commit]);
-      gitIn(dir)(["clean", "-fdq"]);
+      gitIn(dir, deadline)(["checkout", "--detach", "--force", "--quiet", commit]);
+      gitIn(dir, deadline)(["clean", "-fdq"]);
     } else {
       NodeFS.mkdirSync(NodePath.dirname(dir), { recursive: true });
       git(["worktree", "prune"]);
@@ -377,7 +424,7 @@ function checkIn(repo: string, dir: string, log: (line: string) => void) {
         env,
         encoding: "utf8",
         maxBuffer: 256 * 1024 * 1024,
-        timeout,
+        timeout: timeLeft(timeout, deadline),
         killSignal: "SIGKILL",
       });
       if (result.status !== 0)
@@ -401,7 +448,7 @@ export function syncForkMods(options: {
   readonly say: (line: string) => void;
   readonly deadline?: number;
 }): ModResult[] {
-  const git = gitIn(REPO);
+  const git = gitIn(REPO, options.deadline);
   git(["fetch", "--quiet", "--prune", "origin", "+refs/heads/mod/*:refs/remotes/origin/mod/*"]);
   const production = git(["rev-parse", "origin/main"]).stdout.trim();
   // The newest upstream commit production holds, which fork-sync has just merged.
@@ -411,7 +458,14 @@ export function syncForkMods(options: {
     repo: REPO,
     upstream,
     production,
-    check: checkIn(REPO, NodePath.join(options.stateDir, "mods-check"), options.say),
+    check: checkIn(
+      REPO,
+      NodePath.join(options.stateDir, "mods-check"),
+      options.say,
+      options.deadline,
+    ),
+    // One install and one typecheck at their limits.
+    modBudgetMs: 10 * MINUTE,
     push: options.push,
     log: options.say,
     ...(options.deadline === undefined ? {} : { deadline: options.deadline }),

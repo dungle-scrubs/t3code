@@ -1402,19 +1402,27 @@ ${logTail(60).slice(-8_000)}
   }
 }
 
+// fleet's queue stops this job two hours after it starts (config/fleetq.yml in ~/dev/fleet).
+const QUEUE_LIMIT_MS = 2 * 60 * MINUTE_MS;
+const MODS_BUDGET_MS = 20 * MINUTE_MS;
+
 /**
  * Brings the shareable mod/* branches up to production's upstream commit (fork-mods.ts). It runs
- * after the run's outcome is recorded and within a budget, so neither a failure nor the queue's
- * time limit here can undo a sync that succeeded.
+ * after the outcome is recorded, and every subprocess stops at a deadline ten minutes inside the
+ * queue's limit, so this step can neither fail nor outlast a sync that succeeded.
  */
-const MODS_BUDGET_MS = 20 * MINUTE_MS;
 function syncModBranches() {
+  const left = QUEUE_LIMIT_MS - 10 * MINUTE_MS - performance.now();
+  if (left < 10 * MINUTE_MS) {
+    say("mod branches were not updated: too little of the queue's time is left this run");
+    return;
+  }
   try {
     const behind = syncForkMods({
       stateDir: STATE_DIR,
       push: true,
       say,
-      deadline: Date.now() + MODS_BUDGET_MS,
+      deadline: Date.now() + Math.min(MODS_BUDGET_MS, left),
     }).filter((result) => result.status !== "current" && result.status !== "updated");
     say(
       behind.length === 0

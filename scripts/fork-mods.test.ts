@@ -208,6 +208,32 @@ describe("syncMods", () => {
     }
   });
 
+  it("keeps upstream's other changes to a file it settles from production", () => {
+    const f = fork();
+    try {
+      // Upstream rewrites both features' lines. Production keeps B's line 7 as it was; mod/a has
+      // no B, so its line 7 must take upstream's.
+      const night = f.night(lines({ 3: "UP", 7: "UP7" }), lines({ 3: "UP A", 7: "B" }));
+      const results = syncMods({ ...night, ...quiet, repo: f.repo, mods: [mods[0]!], push: false });
+      expect(results[0]).toMatchObject({ branch: "mod/a", status: "updated" });
+      expect(f.file(results[0]!.commit!)).toEqual(lines({ 3: "UP A", 7: "UP7" }));
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  it("leaves a branch alone when production's merge also changed the file outside the conflict", () => {
+    const f = fork();
+    try {
+      // The merge itself added a line for feature B at the end of the same file.
+      const night = f.night(lines({ 3: "UP" }), [...lines({ 3: "UP A", 7: "B" }), "B extra"]);
+      const results = syncMods({ ...night, ...quiet, repo: f.repo, mods: [mods[0]!], push: false });
+      expect(results[0]).toMatchObject({ branch: "mod/a", status: "conflict" });
+    } finally {
+      f.cleanup();
+    }
+  });
+
   it("leaves a branch alone when the fork also changed the conflicted file since its last sync", () => {
     const f = fork();
     try {
@@ -274,13 +300,15 @@ describe("syncMods", () => {
     const f = fork();
     try {
       const night = f.night(lines({ 1: "UP" }), lines({ 1: "UP", 3: "A", 7: "B" }));
+      // A mod needs more time than any deadline leaves.
       const results = syncMods({
         ...night,
         ...quiet,
         repo: f.repo,
         mods,
         push: false,
-        deadline: 0,
+        deadline: Number.MAX_SAFE_INTEGER,
+        modBudgetMs: Number.POSITIVE_INFINITY,
       });
       expect(results.map((result) => result.status)).toEqual(["waiting", "waiting"]);
     } finally {
