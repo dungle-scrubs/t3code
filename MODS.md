@@ -99,9 +99,9 @@ Branch `mod/group-chat`. Its diff includes `mod/thread-purpose`. [Read the diff]
 
 ## External browser
 
-The desktop app opens links in the browser you choose instead of the system default: an app such as Zen, or a command that gets the link, such as one that opens it in a browser an agent drives. Link menus name that browser, as in "Open in Zen".
+The desktop app keeps a list of browsers you name: an app such as Zen, or a command that gets the link, such as one that opens it in a browser an agent drives. One of them, or the system default, opens links you click. Right-click a link to open it in any of the others.
 
-![The External browser setting set to the Zen app](docs/mods/external-browser.png)
+![Two named browsers, Zen and a command-driven Chrome, with Zen opening links by default](docs/mods/external-browser.png)
 
 Branch `mod/external-browser`. [Read the diff](https://github.com/pingdotgg/t3code/compare/main...dungle-scrubs:t3code:mod/external-browser) or [get it as a patch](https://github.com/pingdotgg/t3code/compare/main...dungle-scrubs:t3code:mod/external-browser.diff).
 
