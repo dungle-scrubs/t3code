@@ -1,17 +1,14 @@
 import * as Option from "effect/Option";
 import { assert, describe, it } from "@effect/vitest";
 
-import { resolveExternalBrowserLaunch, splitCommandTemplate } from "./DesktopExternalBrowser.ts";
+import {
+  resolveExternalBrowserLaunch,
+  selectExternalBrowser,
+  splitCommandTemplate,
+} from "./DesktopExternalBrowser.ts";
 
 const URL = "https://example.com/a?b=1&c=2";
-const settings = (
-  externalBrowser: "default" | "app" | "command",
-  value = "",
-): Parameters<typeof resolveExternalBrowserLaunch>[0] => ({
-  externalBrowser,
-  externalBrowserApp: externalBrowser === "app" ? value : "",
-  externalBrowserCommand: externalBrowser === "command" ? value : "",
-});
+const browser = (kind: "app" | "command", value: string) => ({ kind, value });
 const launch = (input: Parameters<typeof resolveExternalBrowserLaunch>[0], platform = "darwin") =>
   resolveExternalBrowserLaunch(input, URL, platform as NodeJS.Platform);
 
@@ -35,36 +32,51 @@ describe("splitCommandTemplate", () => {
   });
 });
 
+describe("selectExternalBrowser", () => {
+  const zen = { id: "zen", name: "Zen", ...browser("app", "Zen") };
+  const work = { id: "work", name: "Work", ...browser("command", "chrome {url}") };
+  const settings = { externalBrowsers: [zen, work], defaultExternalBrowserId: zen.id };
+  it("uses the saved default only when no choice was supplied", () => {
+    assert.strictEqual(selectExternalBrowser(settings, undefined), zen);
+    assert.strictEqual(selectExternalBrowser(settings, work.id), work);
+    assert.isNull(selectExternalBrowser(settings, ""));
+    assert.isNull(selectExternalBrowser(settings, "removed"));
+    assert.isNull(
+      selectExternalBrowser({ ...settings, defaultExternalBrowserId: "removed" }, undefined),
+    );
+  });
+});
+
 describe("resolveExternalBrowserLaunch", () => {
-  it("leaves the default browser, and blank values, to the OS", () => {
-    assert.deepStrictEqual(launch(settings("default")), Option.none());
-    assert.deepStrictEqual(launch(settings("app", "  ")), Option.none());
-    assert.deepStrictEqual(launch(settings("command", `"`)), Option.none());
+  it("leaves blank or invalid values to the OS", () => {
+    assert.deepStrictEqual(launch(browser("command", " ")), Option.none());
+    assert.deepStrictEqual(launch(browser("app", "  ")), Option.none());
+    assert.deepStrictEqual(launch(browser("command", `"`)), Option.none());
   });
 
   it("opens a macOS app by name and runs an executable elsewhere", () => {
     assert.deepStrictEqual(
-      launch(settings("app", "Zen")),
+      launch(browser("app", "Zen")),
       Option.some({ file: "open", args: ["-a", "Zen", URL] }),
     );
     assert.deepStrictEqual(
-      launch(settings("app", "zen-browser"), "linux"),
+      launch(browser("app", "zen-browser"), "linux"),
       Option.some({ file: "zen-browser", args: [URL] }),
     );
   });
 
   it("puts the link at {url} as one argument, or after the command without one", () => {
     assert.deepStrictEqual(
-      launch(settings("command", "bt launch -- {url}")),
+      launch(browser("command", "bt launch -- {url}")),
       Option.some({ file: "bt", args: ["launch", "--", URL] }),
     );
     const odd = "https://example.com/?value=$&$1$$";
     assert.deepStrictEqual(
-      resolveExternalBrowserLaunch(settings("command", "bt launch -- {url}"), odd, "darwin"),
+      resolveExternalBrowserLaunch(browser("command", "bt launch -- {url}"), odd, "darwin"),
       Option.some({ file: "bt", args: ["launch", "--", odd] }),
     );
     assert.deepStrictEqual(
-      launch(settings("command", "my-browser")),
+      launch(browser("command", "my-browser")),
       Option.some({ file: "my-browser", args: [URL] }),
     );
   });

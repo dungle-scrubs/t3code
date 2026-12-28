@@ -1516,6 +1516,8 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("External browser"),
     to: "/settings/browser",
     searchTerms: [
+      msg("Add browser"),
+      msg("Browser name"),
       msg("Browser app"),
       msg("Browser command"),
       msg("system default browser zen chrome firefox app command automation open links"),

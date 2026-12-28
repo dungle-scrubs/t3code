@@ -421,6 +421,16 @@ export const openExternal = DesktopIpc.makeIpcMethod({
   }),
 });
 
+export const openLinkInBrowser = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPEN_LINK_IN_BROWSER_CHANNEL,
+  payload: Schema.Struct({ url: Schema.String, browserId: Schema.String }),
+  result: Schema.Boolean,
+  handler: Effect.fn("desktop.ipc.window.openLinkInBrowser")(function* ({ url, browserId }) {
+    const externalBrowser = yield* DesktopExternalBrowser.DesktopExternalBrowser;
+    return yield* externalBrowser.openLink(url, browserId);
+  }),
+});
+
 const READ_MEDIA_MAX_BYTES = 256 * 1024 * 1024;
 
 // No URL field: media URLs can carry signed query tokens.

@@ -1005,8 +1005,8 @@ function useChatMarkdownState(
   const openIssueLink = useOpenIssueLink(threadRef, pullRequestPanelRef);
   const openDeferredMarkdownLink = useOpenLink(threadRef);
   const openInSystemBrowser = useOpenInSystemBrowser(environmentId);
-  const openExternalLink = (href: string) =>
-    openInSystemBrowser(href).catch((cause: unknown) => {
+  const openExternalLink = (href: string, browserId?: string) =>
+    openInSystemBrowser(href, browserId).catch((cause: unknown) => {
       reportMarkdownActionFailure({ operation: "open-link-external", target: href }, cause);
       toastManager.add(
         stackedThreadToast({
@@ -1926,7 +1926,8 @@ const CHAT_MARKDOWN_COMPONENTS = {
                   );
                 }
               },
-              openExternal: (target) => openExternalLink(target),
+              openExternal: openExternalLink,
+              openExternalIn: openExternalLink,
               copyLink: (target) =>
                 writeTextToClipboard(target, {
                   target: "link",

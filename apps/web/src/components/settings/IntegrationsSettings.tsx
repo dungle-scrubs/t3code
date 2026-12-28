@@ -36,9 +36,10 @@ import {
   BrowserLinkTarget,
   BrowserSearchEngine,
   BROWSER_CUSTOM_SEARCH_URL_MAX_LENGTH,
-  DEFAULT_EXTERNAL_BROWSER_KIND,
+  EXTERNAL_BROWSER_MAX_COUNT,
+  EXTERNAL_BROWSER_NAME_MAX_LENGTH,
   EXTERNAL_BROWSER_VALUE_MAX_LENGTH,
-  ExternalBrowserKind,
+  type ExternalBrowser,
   DEFAULT_BROWSER_AUTO_SHOW_FLOATING_PREVIEW,
   DEFAULT_BROWSER_LINK_TARGET,
   DEFAULT_BROWSER_SEARCH_ENGINE,
@@ -115,7 +116,7 @@ import {
   useClientSettingsHydrated,
   useUpdatePrimarySettings,
 } from "~/hooks/useSettings";
-import { externalBrowserName } from "~/browser/externalBrowserLabel";
+import { externalBrowserDisplayName, externalBrowserName } from "~/browser/externalBrowserLabel";
 
 import {
   SettingsUnavailableGroup,
@@ -758,115 +759,192 @@ function BrowserLinkTargetSetting({ disabled }: { readonly disabled: boolean }) 
 const EXTERNAL_BROWSER_APP_EXAMPLE = "Zen";
 const EXTERNAL_BROWSER_COMMAND_EXAMPLE = "chrome --new-window {url}";
 
-const EXTERNAL_BROWSER_KIND_LABELS: Readonly<Record<ExternalBrowserKind, string | Msg>> = {
-  default: msg("Default system browser"),
-  app: msg("Other app"),
-  command: msg("Custom command"),
-};
-
 function ExternalBrowserSetting({ disabled }: { readonly disabled: boolean }) {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const m = useMessages();
-  const kind = useClientSettings((settings) => settings.externalBrowser);
-  const app = useClientSettings((settings) => settings.externalBrowserApp);
-  const command = useClientSettings((settings) => settings.externalBrowserCommand);
+  const browsers = useClientSettings((settings) => settings.externalBrowsers);
+  const defaultId = useClientSettings((settings) => settings.defaultExternalBrowserId);
   const updateSettings = useUpdateScopedSettings();
+  const selected = browsers.find(({ id }) => id === defaultId && id !== "");
+  const system = gt`Default system browser`;
+  const kinds = { app: gt`App`, command: gt`Command` };
+
+  const addBrowser = () => {
+    const current = getClientSettings().externalBrowsers;
+    if (current.length >= EXTERNAL_BROWSER_MAX_COUNT) return;
+    const taken = new Set(current.map(({ name }) => name.trim()));
+    const baseName = gt`Browser`;
+    let name = baseName;
+    for (let index = 2; taken.has(name); index += 1) name = `${baseName} ${index}`;
+    const browser: ExternalBrowser = {
+      id: `browser-${randomUUID()}`,
+      name,
+      kind: "app",
+      value: "",
+    };
+    updateSettings({ externalBrowsers: [...current, browser] });
+  };
+  const editBrowser = (id: string, patch: Partial<Omit<ExternalBrowser, "id">>) => {
+    const current = getClientSettings().externalBrowsers;
+    updateSettings({
+      externalBrowsers: current.map((entry) => (entry.id === id ? { ...entry, ...patch } : entry)),
+    });
+  };
+  const removeBrowser = (id: string) => {
+    const current = getClientSettings();
+    updateSettings({
+      externalBrowsers: current.externalBrowsers.filter((entry) => entry.id !== id),
+      ...(current.defaultExternalBrowserId === id ? { defaultExternalBrowserId: "" } : {}),
+    });
+  };
 
   return (
     <>
       <SettingsRow
         {...searchableSetting("external-browser")}
         devicePreference
-        description={gt`Which browser opens links that leave T3 Code.`}
+        description={gt`Which browser opens links that leave T3 Code. Right-click a link to open it in another.`}
         resetAction={
-          !disabled && (kind !== DEFAULT_EXTERNAL_BROWSER_KIND || app !== "" || command !== "") ? (
+          !disabled && defaultId !== "" ? (
             <SettingResetButton
               ariaLabel={gt`Reset external browser to default`}
-              onClick={() =>
-                updateSettings({
-                  externalBrowser: DEFAULT_EXTERNAL_BROWSER_KIND,
-                  externalBrowserApp: "",
-                  externalBrowserCommand: "",
-                })
-              }
+              onClick={() => updateSettings({ defaultExternalBrowserId: "" })}
             />
           ) : null
         }
         control={
           <Select
             disabled={disabled}
-            value={kind}
+            value={selected?.id ?? ""}
             onValueChange={(value) => {
-              const next = ExternalBrowserKind.literals.find((literal) => literal === value);
-              if (next !== undefined) updateSettings({ externalBrowser: next });
+              if (
+                value === "" ||
+                getClientSettings().externalBrowsers.some(({ id }) => id === value)
+              ) {
+                updateSettings({ defaultExternalBrowserId: value ?? "" });
+              }
             }}
           >
             <SelectTrigger size="sm" className="w-full sm:w-52" aria-label={gt`External browser`}>
-              <SelectValue>{m(EXTERNAL_BROWSER_KIND_LABELS[kind])}</SelectValue>
+              <SelectValue>
+                {selected ? externalBrowserDisplayName(selected, m) : system}
+              </SelectValue>
             </SelectTrigger>
             <SelectPopup align="end" alignItemWithTrigger={false}>
-              {ExternalBrowserKind.literals.map((literal) => (
-                <SelectItem hideIndicator key={literal} value={literal}>
-                  {m(EXTERNAL_BROWSER_KIND_LABELS[literal])}
+              <SelectItem hideIndicator value="">
+                {system}
+              </SelectItem>
+              {browsers.map((entry) => (
+                <SelectItem hideIndicator key={entry.id} value={entry.id}>
+                  {externalBrowserDisplayName(entry, m)}
                 </SelectItem>
               ))}
             </SelectPopup>
           </Select>
         }
       />
-      {!disabled && kind === "app" ? (
-        <SettingsRow
-          title={gt`Browser app`}
-          devicePreference
-          description={gt`The app's name, such as Zen or Google Chrome. Outside macOS, the browser's executable.`}
-          status={
-            app.trim() === ""
-              ? gt`Enter an app. Links open in the default browser until then.`
-              : undefined
-          }
-          control={
-            <DraftInput
-              nativeInput
-              size="sm"
-              className="w-full sm:w-64"
-              aria-label={gt`Browser app`}
-              placeholder={EXTERNAL_BROWSER_APP_EXAMPLE}
-              autoCapitalize="none"
-              spellCheck={false}
-              maxLength={EXTERNAL_BROWSER_VALUE_MAX_LENGTH}
-              value={app}
-              onCommit={(next) => updateSettings({ externalBrowserApp: next.trim() })}
+      {!disabled &&
+        browsers.map((entry) => {
+          const { id, kind, value } = entry;
+          const name = externalBrowserDisplayName(entry, m);
+          const app = kind === "app";
+          const hint = app
+            ? gt`The app's name, such as Zen or Google Chrome. Outside macOS, the browser's executable.`
+            : gt`Runs without a shell. {url} is replaced with the link, which is added at the end when the command has no {url}.`;
+          return (
+            <SettingsRow
+              key={id}
+              title={name}
+              devicePreference
+              description={
+                <>
+                  {kinds[kind]} · {hint}
+                </>
+              }
+              status={
+                value.trim() !== ""
+                  ? undefined
+                  : app
+                    ? gt`Enter an app. Links open in the default browser until then.`
+                    : gt`Enter a command. Links open in the default browser until then.`
+              }
+              control={
+                <div className="flex w-full flex-col gap-2 sm:w-96">
+                  <DraftInput
+                    nativeInput
+                    size="sm"
+                    aria-label={gt`Browser name`}
+                    maxLength={EXTERNAL_BROWSER_NAME_MAX_LENGTH}
+                    value={entry.name}
+                    onCommit={(next) => editBrowser(id, { name: next.trim() })}
+                  />
+                  <div className="flex gap-2">
+                    <Select
+                      value={kind}
+                      onValueChange={(next) => {
+                        if (next === "app" || next === "command") editBrowser(id, { kind: next });
+                      }}
+                    >
+                      <SelectTrigger size="sm" className="w-28" aria-label={gt`Browser kind`}>
+                        <SelectValue>{kinds[kind]}</SelectValue>
+                      </SelectTrigger>
+                      <SelectPopup align="end" alignItemWithTrigger={false}>
+                        <SelectItem hideIndicator value="app">
+                          {kinds.app}
+                        </SelectItem>
+                        <SelectItem hideIndicator value="command">
+                          {kinds.command}
+                        </SelectItem>
+                      </SelectPopup>
+                    </Select>
+                    <DraftInput
+                      nativeInput
+                      size="sm"
+                      className="min-w-0 flex-1"
+                      aria-label={app ? gt`Browser app` : gt`Browser command`}
+                      placeholder={
+                        app ? EXTERNAL_BROWSER_APP_EXAMPLE : EXTERNAL_BROWSER_COMMAND_EXAMPLE
+                      }
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      maxLength={EXTERNAL_BROWSER_VALUE_MAX_LENGTH}
+                      value={value}
+                      onCommit={(next) => editBrowser(id, { value: next.trim() })}
+                    />
+                  </div>
+                  <div className="self-end">
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      aria-label={gt`Remove ${{ name }}`}
+                      onClick={() => removeBrowser(id)}
+                    >
+                      <T>Remove</T>
+                    </Button>
+                  </div>
+                </div>
+              }
             />
+          );
+        })}
+      {!disabled && (
+        <SettingsRow
+          devicePreference
+          title={null}
+          control={
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={disabled || browsers.length >= EXTERNAL_BROWSER_MAX_COUNT}
+              onClick={addBrowser}
+            >
+              <PlusIcon />
+              <T>Add browser</T>
+            </Button>
           }
         />
-      ) : null}
-      {!disabled && kind === "command" ? (
-        <SettingsRow
-          title={gt`Browser command`}
-          devicePreference
-          description={gt`Runs without a shell. {url} is replaced with the link, which is added at the end when the command has no {url}.`}
-          status={
-            command.trim() === ""
-              ? gt`Enter a command. Links open in the default browser until then.`
-              : undefined
-          }
-          control={
-            <DraftInput
-              nativeInput
-              size="sm"
-              className="w-full sm:w-64"
-              aria-label={gt`Browser command`}
-              placeholder={EXTERNAL_BROWSER_COMMAND_EXAMPLE}
-              autoCapitalize="none"
-              spellCheck={false}
-              maxLength={EXTERNAL_BROWSER_VALUE_MAX_LENGTH}
-              value={command}
-              onCommit={(next) => updateSettings({ externalBrowserCommand: next.trim() })}
-            />
-          }
-        />
-      ) : null}
+      )}
     </>
   );
 }

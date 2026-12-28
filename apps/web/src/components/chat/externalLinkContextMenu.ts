@@ -1,10 +1,15 @@
 import type { ContextMenuItem } from "@t3tools/contracts/ipc";
 import { type M, getMessages, msg } from "gt-react";
 
-import { openInExternalBrowserLabel } from "~/browser/externalBrowserLabel";
+import {
+  externalBrowserMenuTargets,
+  openInExternalBrowserLabel,
+} from "~/browser/externalBrowserLabel";
 import { getClientSettings } from "~/hooks/useSettings";
 
+type BrowserAction = `open-in-browser:${string}`;
 type ExternalLinkContextMenuAction =
+  | BrowserAction
   | "open-in-preview"
   | "open-external"
   | "copy-link"
@@ -25,7 +30,10 @@ const FAILURE_OPERATION_BY_ACTION = {
   "copy-link": "copy-link",
   "link-to-thread": "link-pull-request-to-thread",
   "unlink-from-thread": "unlink-pull-request-from-thread",
-} as const satisfies Record<ExternalLinkContextMenuAction, ExternalLinkContextMenuFailureOperation>;
+} as const satisfies Record<
+  Exclude<ExternalLinkContextMenuAction, BrowserAction>,
+  ExternalLinkContextMenuFailureOperation
+>;
 
 function externalLinkContextMenuItems(
   options: {
@@ -34,11 +42,16 @@ function externalLinkContextMenuItems(
   },
   m: M,
 ): readonly ContextMenuItem<ExternalLinkContextMenuAction>[] {
+  const settings = getClientSettings();
   const items: ContextMenuItem<ExternalLinkContextMenuAction>[] = [
     ...(options.canOpenInPreview
       ? [{ id: "open-in-preview" as const, label: m(msg("Open in integrated browser")) }]
       : []),
-    { id: "open-external", label: openInExternalBrowserLabel(getClientSettings(), m) },
+    { id: "open-external", label: openInExternalBrowserLabel(settings, m) },
+    ...externalBrowserMenuTargets(settings, m).map(({ browserId, label }) => ({
+      id: `open-in-browser:${browserId}` as const,
+      label,
+    })),
     { id: "copy-link", label: m(msg("Copy Link")) },
   ];
   if (options.threadLinkAction === undefined) return items;
@@ -65,6 +78,7 @@ interface ShowExternalLinkContextMenuOptions {
   ) => Promise<ExternalLinkContextMenuAction | null>;
   readonly openInPreview: (href: string) => Promise<void>;
   readonly openExternal: (href: string) => Promise<void>;
+  readonly openExternalIn: (href: string, browserId: string) => Promise<void>;
   readonly copyLink: (href: string) => Promise<unknown>;
   readonly updateThreadLink?: (href: string, linked: boolean) => Promise<void>;
   readonly reportFailure: (
@@ -92,6 +106,10 @@ export function resolveExternalWebLinkHost(href: string | undefined): string | n
   return resolveExternalWebLink(href)?.hostname || null;
 }
 
+function isBrowserAction(action: ExternalLinkContextMenuAction): action is BrowserAction {
+  return action.startsWith("open-in-browser:");
+}
+
 export async function showExternalLinkContextMenu({
   href,
   position,
@@ -100,6 +118,7 @@ export async function showExternalLinkContextMenu({
   showContextMenu,
   openInPreview,
   openExternal,
+  openExternalIn,
   copyLink,
   updateThreadLink,
   reportFailure,
@@ -116,6 +135,16 @@ export async function showExternalLinkContextMenu({
     return;
   }
 
+  if (action === null) return;
+  if (isBrowserAction(action)) {
+    try {
+      await openExternalIn(href, action.slice("open-in-browser:".length));
+    } catch (cause) {
+      reportFailure("open-link-external", cause);
+    }
+    return;
+  }
+
   try {
     if (action === "open-in-preview") {
       await openInPreview(href);
@@ -127,6 +156,6 @@ export async function showExternalLinkContextMenu({
       await updateThreadLink?.(href, action === "link-to-thread");
     }
   } catch (cause) {
-    if (action) reportFailure(FAILURE_OPERATION_BY_ACTION[action], cause);
+    reportFailure(FAILURE_OPERATION_BY_ACTION[action], cause);
   }
 }

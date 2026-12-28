@@ -123,9 +123,7 @@ export type BrowserDefaultSettings = Pick<
   | "browserRecordingShowKeyPresses"
   | "browserRecordingShowMousePresses"
   | "browserLinkTarget"
-  | "externalBrowser"
-  | "externalBrowserApp"
-  | "externalBrowserCommand"
+  | "defaultExternalBrowserId"
   | "browserSearchEngine"
   | "browserCustomSearchUrl"
   | "browserAutoShowFloatingPreview"
@@ -169,9 +167,8 @@ export function getChangedBrowserSettingLabels(
     ...(settings.browserLinkTarget !== DEFAULT_UNIFIED_SETTINGS.browserLinkTarget
       ? [resolve(msg("Open links in"))]
       : []),
-    ...(settings.externalBrowser !== DEFAULT_UNIFIED_SETTINGS.externalBrowser ||
-    settings.externalBrowserApp !== DEFAULT_UNIFIED_SETTINGS.externalBrowserApp ||
-    settings.externalBrowserCommand !== DEFAULT_UNIFIED_SETTINGS.externalBrowserCommand
+    // Like browser profiles, the list of browsers survives a restore; only the default resets.
+    ...(settings.defaultExternalBrowserId !== DEFAULT_UNIFIED_SETTINGS.defaultExternalBrowserId
       ? [resolve(msg("External browser"))]
       : []),
     ...(settings.browserSearchEngine !== DEFAULT_UNIFIED_SETTINGS.browserSearchEngine ||
