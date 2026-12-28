@@ -205,6 +205,11 @@ const NOT_WAL = "ERR_SQLITE_NOT_WAL";
 // Only drain small batches: zero and overflowing counts can vacuum the entire free list.
 const incrementalVacuum = /^\s*PRAGMA\s+incremental_vacuum\s*\(\s*[1-9]\d{0,3}\s*\)/i;
 
+// Some Node 26 releases read a statement's column count before SQLite re-prepares it for a schema
+// change, so a cached `*` keeps its old columns. Explicit columns cannot change, so only these
+// statements remember the schema version they were prepared at.
+const expandsColumns = /\*/;
+
 // Settings that belong to a connection, so a replacement writer needs them again. Values stored in
 // the file (journal_mode, user_version) and pragmas that run a command must not be replayed.
 const connectionSettings = [
@@ -287,9 +292,17 @@ const reportSetting = (entry, sql) => {
   parentPort.postMessage({ type: "setting", name: entry.setting, sql: applied });
 };
 const statements = new Map();
+let schemaStatement;
+const schemaVersion = () => (schemaStatement ??= db.prepare("PRAGMA schema_version")).get().schema_version;
 const prepare = (sql, cached) => {
   if (!cached) return { statement: db.prepare(sql) };
-  const entry = statements.get(sql) ?? { statement: db.prepare(sql) };
+  let entry = statements.get(sql);
+  // See expandsColumns: a cached * must not outlive the schema it was prepared against.
+  if (entry?.schema !== undefined && entry.schema !== schemaVersion()) entry = undefined;
+  entry ??= {
+    statement: db.prepare(sql),
+    schema: ${expandsColumns}.test(sql) ? schemaVersion() : undefined,
+  };
   statements.delete(sql);
   if (statements.size >= workerData.prepareCacheSize) statements.delete(statements.keys().next().value);
   statements.set(sql, entry);
@@ -1174,14 +1187,45 @@ const make = Effect.fn("makeWithDatabase")(function* (
           }),
       });
 
-    const prepareCache = yield* Cache.makeWith(prepare, {
-      capacity: 200,
-      // A transient prepare failure must not outlive the lock or missing schema.
-      timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.minutes(10) : Duration.zero),
+    const schemaStatement = yield* prepare("PRAGMA schema_version");
+    const schemaVersion = Effect.try({
+      try: () => schemaStatement.get()?.schema_version,
+      catch: (cause) =>
+        new SqlError.SqlError({
+          reason: classifyError(cause, "Failed to read schema version", "prepare"),
+        }),
     });
 
+    const prepareCache = yield* Cache.makeWith(
+      (sql: string) =>
+        Effect.flatMap(prepare(sql), (statement) =>
+          expandsColumns.test(sql)
+            ? Effect.map(schemaVersion, (schema) => ({ statement, schema }))
+            : Effect.succeed({ statement, schema: undefined }),
+        ),
+      {
+        capacity: 200,
+        // A transient prepare failure must not outlive the lock or missing schema.
+        timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.minutes(10) : Duration.zero),
+      },
+    );
+
+    const cachedStatement = (sql: string) =>
+      Effect.flatMap(Cache.get(prepareCache, sql), (entry) =>
+        entry.schema === undefined
+          ? Effect.succeed(entry.statement)
+          : Effect.flatMap(schemaVersion, (schema) =>
+              schema === entry.schema
+                ? Effect.succeed(entry.statement)
+                : Cache.invalidate(prepareCache, sql).pipe(
+                    Effect.andThen(Cache.get(prepareCache, sql)),
+                    Effect.map((fresh) => fresh.statement),
+                  ),
+            ),
+      );
+
     const statementFor = (sql: string, params: ReadonlyArray<unknown>) =>
-      hasLargeBinding(params) ? prepare(sql) : Cache.get(prepareCache, sql);
+      hasLargeBinding(params) ? prepare(sql) : cachedStatement(sql);
 
     const runStatement = (
       statement: NodeSqlite.StatementSync,
