@@ -31,6 +31,7 @@ import { ContextChip, ContextChipAction, ContextChipLabel } from "../ContextChip
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import {
   AssistantCitationCommentEditor,
+  type AssistantCitationAttachments,
   type AssistantCitationCommentEditorHandle,
   type AssistantCitationSpeechTarget,
 } from "./AssistantCitationCommentEditor";
@@ -235,6 +236,7 @@ export function AssistantCitationChip({
     onSaveAndSend?: (comment: string) => boolean;
     onDraftChange?: (comment: string) => void;
     onRestoreFocus?: () => void;
+    attachments?: AssistantCitationAttachments | undefined;
   };
 }) {
   const gt = useGT();
@@ -505,6 +507,7 @@ export function AssistantCitationChip({
                 inputRef={commentInputRef}
                 editorRef={editorRef}
                 speechTarget={commentEditor.speechTarget}
+                attachments={commentEditor.attachments}
                 onVoiceSetupOpenChange={setVoiceSetupOpen}
                 onDraftChange={(comment) => {
                   draftCommentRef.current = comment;

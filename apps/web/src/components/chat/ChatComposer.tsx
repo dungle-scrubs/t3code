@@ -1733,11 +1733,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const addComposerFilesToDraft = (
     files: ComposerFileAttachment[],
-    options?: { readonly allowDuplicates?: boolean; readonly addition?: AttachmentAddition },
+    options?: {
+      readonly allowDuplicates?: boolean;
+      readonly addition?: AttachmentAddition;
+      readonly appendReference?: boolean;
+    },
   ) =>
     addComposerDraftFiles(attachmentDraftTarget, files, {
       ...options,
-      appendReference: questionAttachmentTarget === null,
+      appendReference: questionAttachmentTarget === null && options?.appendReference !== false,
     });
 
   const removeComposerImageFromDraft = (imageId: string) => {
@@ -5041,6 +5045,29 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onRemoveFile={removeComposerFileFromDraft}
       />
     ) : null;
+  const attachCitationFilesStable = useStableCallback((files: File[]) => {
+    if (speechInput.freezesEditor) return;
+    // The citation moved the caret behind itself; the popover keeps focus. Images go in their own
+    // batch: a file chip inserted first would leave them no caret to wait for while they compress.
+    const images = files.filter((file) => classifyComposerAttachmentFile(file) !== "file");
+    const others = files.filter((file) => classifyComposerAttachmentFile(file) === "file");
+    for (const batch of [images, others]) {
+      if (batch.length === 0) continue;
+      void addComposerAttachments(batch, {
+        selection: readLiveComposerSelection(),
+        focus: false,
+        fileChipsAtCaret: true,
+      });
+    }
+  });
+  const citationAttachActions =
+    showComposerAttachAction && !speechInput.freezesEditor
+      ? {
+          attachFiles: attachCitationFilesStable,
+          removeImage: removeComposerImage,
+          addSecret: canStorePastedSecrets && !requiresSelections ? openAddSecret : undefined,
+        }
+      : undefined;
   const composerAttachButton =
     showComposerAttachAction && !speechInput.freezesEditor ? (
       <ComposerAttachButton
@@ -5418,6 +5445,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     onCitationSubmitAndSend={submitCitationAndSendStable}
                     onCitationDraftSave={saveCitationDraftToPromptStable}
                     citationVoiceDraft={citationVoiceDraft}
+                    citationAttachActions={citationAttachActions}
                     onPaste={onComposerPasteStable}
                     placeholder={
                       isComposerApprovalState

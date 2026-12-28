@@ -120,7 +120,12 @@ export function useComposerAttachmentIntake(input: {
   /** Added ids get inline chips; committed ids also count files that replaced reattach markers. */
   readonly addComposerFilesToDraft: (
     files: ComposerFileAttachment[],
-    options?: { readonly allowDuplicates?: boolean; readonly addition?: AttachmentAddition },
+    options?: {
+      readonly allowDuplicates?: boolean;
+      readonly addition?: AttachmentAddition;
+      /** False leaves the chip to the caller, which inserts it as an editor edit. */
+      readonly appendReference?: boolean;
+    },
   ) => {
     readonly addedIds: ReadonlyArray<string>;
     readonly committedIds: ReadonlyArray<string>;
@@ -190,6 +195,8 @@ export function useComposerAttachmentIntake(input: {
       readonly selection?: { start: number; end: number };
       readonly skipImageInlineChip?: boolean;
       readonly focus?: boolean;
+      /** Inserts file chips as an editor edit at the caret, so open chip popovers stay mounted. */
+      readonly fileChipsAtCaret?: boolean;
       /** Opened by a caller whose own preparation (a recording, a file read) came first. */
       readonly addition?: AttachmentAddition;
     },
@@ -361,7 +368,11 @@ export function useComposerAttachmentIntake(input: {
     const selectionAddedIds: string[] = [];
     const storeFiles = (
       batch: ComposerFileAttachment[],
-      addOptions: { readonly allowDuplicates?: boolean; readonly addition: AttachmentAddition },
+      addOptions: {
+        readonly allowDuplicates?: boolean;
+        readonly addition: AttachmentAddition;
+        readonly appendReference?: boolean;
+      },
     ) => {
       const { addedIds, committedIds } = addComposerFilesToDraft(batch, addOptions);
       stagedCount += committedIds.length;
@@ -388,13 +399,14 @@ export function useComposerAttachmentIntake(input: {
       storedFiles: ComposerFileAttachment[],
       later: ReadonlySet<string>,
       selection?: { start: number; end: number },
+      atCaret?: ComposerAttachmentInsertion,
     ) => {
       if (storedFiles.length > 0) {
         insertedAny =
           insertAttachmentReferences(
             storedFiles.map(fileContextReference),
             beforeFirstChip(later) ?? selection,
-            undefined,
+            atCaret,
             options?.focus,
           ) || insertedAny;
       }
@@ -432,8 +444,17 @@ export function useComposerAttachmentIntake(input: {
       });
     };
     if (acceptedFiles.length > 0) {
-      const storedFiles = storeFiles(acceptedFiles, { addition });
-      insertFileReferences(storedFiles, addition.later, options?.selection);
+      // Only this synchronous pass keeps the caret; files read for repeats later append as usual.
+      const atCaret = options?.fileChipsAtCaret
+        ? composerEditorRef.current?.captureAttachmentInsertion()
+        : undefined;
+      const storedFiles = storeFiles(acceptedFiles, {
+        addition,
+        ...(atCaret ? { appendReference: false } : {}),
+      });
+      insertFileReferences(storedFiles, addition.later, options?.selection, atCaret);
+      // A question answer or another draft takes no chip here, so the capture may be unused.
+      atCaret?.dispose();
       if (options?.source?._tag === "pasted-text" && storedFiles.length > 0) {
         const attached = storedFiles[0]!;
         toastManager.add({
