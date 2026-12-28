@@ -82,7 +82,10 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ProviderRequestKind } from "@t3tools/contracts/providerPolicy";
-import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
+import {
+  applyThreadPullRequestLinkUpdate,
+  threadPullRequestsOf,
+} from "../sourceControl/threadPullRequests.ts";
 import { projectTurnItemForWire } from "./WireProjection.ts";
 import * as Digest from "effect/crypto/Digest";
 import * as Stream from "effect/Stream";
@@ -100,7 +103,6 @@ import {
   threadErrorSummary,
   usageLimitRunPresentedAsLatest,
 } from "@t3tools/shared/orchestrationV2ThreadError";
-import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import {
   anchorsModelSwitch,
   isModelSwitchCandidate,

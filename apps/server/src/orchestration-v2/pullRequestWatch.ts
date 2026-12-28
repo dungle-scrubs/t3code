@@ -11,6 +11,8 @@ import type {
 import type {
   ThreadPullRequestLink,
   ThreadPullRequestWatch,
+  ThreadPullRequestWatchChecks,
+  ThreadPullRequestWatchReview,
 } from "@t3tools/contracts/threadPullRequest";
 import {
   threadPullRequestKeysEqual,
@@ -21,6 +23,7 @@ import * as NodeCrypto from "node:crypto";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { PULL_REQUEST_WAIT_CHECK_STAMP_MS } from "@t3tools/shared/pullRequestWaitStatus";
 
 /** Bounds consecutive comment-only wakes to stop bot reply loops; check, conflict, or push news resets it. */
 export const PULL_REQUEST_WATCH_WAKE_LIMIT = 10;
@@ -48,6 +51,44 @@ export interface PullRequestWatchReport {
   readonly changes: ReadonlyArray<PullRequestWatchChange>;
   readonly next: ThreadPullRequestWatch;
   readonly exhausted: boolean;
+}
+
+/** The check counts of two watches, so a read that changes them is a change of the watch. */
+export function pullRequestWatchChecksEqual(
+  left: ThreadPullRequestWatch["checks"],
+  right: ThreadPullRequestWatch["checks"],
+): boolean {
+  if (left === undefined || right === undefined) return left === right;
+  return (
+    left.total === right.total &&
+    left.passed === right.passed &&
+    left.failed === right.failed &&
+    left.pending === right.pending
+  );
+}
+
+/** The review of two watches, so a read that changes it is a change of the watch. */
+export function pullRequestWatchReviewEqual(
+  left: ThreadPullRequestWatch["review"],
+  right: ThreadPullRequestWatch["review"],
+): boolean {
+  if (left === undefined || right === undefined) return left === right;
+  return left.decision === right.decision && left.requested === right.requested;
+}
+
+/** The wake of two watches, so a read that changes it is a change of the watch. */
+export function pullRequestWatchWakeEqual(
+  left: ThreadPullRequestWatch["wake"],
+  right: ThreadPullRequestWatch["wake"],
+): boolean {
+  if (left === undefined || right === undefined) return left === right;
+  return (
+    left.key === right.key &&
+    left.messageId === right.messageId &&
+    left.queuedAt === right.queuedAt &&
+    left.acknowledgedRunId === right.acknowledgedRunId &&
+    left.acknowledgedAt === right.acknowledgedAt
+  );
 }
 
 const isFailedCheck = (check: PullRequestCheck) =>
@@ -206,6 +247,8 @@ export function evaluatePullRequestWatch(
     | "author"
     | "rebaseRequired"
     | "mergeQueueRemoval"
+    | "reviewDecision"
+    | "reviewers"
   >,
   remarks: ReadonlyArray<PullRequestComment> | null,
   now: number,
@@ -467,6 +510,42 @@ export function evaluatePullRequestWatch(
   const commentsOnly = changes.length > 0 && changes.every((change) => change.kind === "remarks");
   const progress = headMoved || (changes.length > 0 && !commentsOnly);
   const wakes = (progress ? 0 : watch.wakes) + (commentsOnly ? 1 : 0);
+  // The last read is evidence of its own. It is stamped at most once per stamp window, so a
+  // steady watch does not write on every sweep.
+  const checkedAt = DateTime.formatIso(DateTime.makeUnsafe(now));
+  const lastCheckedAt =
+    watch.lastCheckedAt !== undefined &&
+    now - Date.parse(watch.lastCheckedAt) < PULL_REQUEST_WAIT_CHECK_STAMP_MS
+      ? watch.lastCheckedAt
+      : checkedAt;
+  // The check counts the host reported. A read that could not see the checks keeps the counts it
+  // had, unless the head moved: the old head's checks say nothing about the new one.
+  const checkCounts: ThreadPullRequestWatchChecks = unread
+    ? headMoved
+      ? { total: 0, passed: 0, failed: 0, pending: 0 }
+      : (watch.checks ?? { total: 0, passed: 0, failed: 0, pending: 0 })
+    : {
+        total: checks.length,
+        passed: checks.filter((check) => check.status === "success").length,
+        failed: failed.length,
+        pending: checks.filter(
+          (check) => check.status === "pending" || check.status === "action-required",
+        ).length,
+      };
+  // The review the host reported on this head.
+  const review: ThreadPullRequestWatchReview = {
+    ...(detail.reviewDecision !== undefined && { decision: detail.reviewDecision }),
+    requested: detail.reviewers.length,
+  };
+  // A change and an observation are separate facts: a steady pull request is observed again and
+  // again without changing. The counts and the review are part of what changed.
+  const lastChangedAt =
+    headMoved ||
+    changes.length > 0 ||
+    !pullRequestWatchChecksEqual(watch.checks, checkCounts) ||
+    !pullRequestWatchReviewEqual(watch.review, review)
+      ? checkedAt
+      : (watch.lastChangedAt ?? watch.startedAt);
   return {
     changes,
     next: {
@@ -484,6 +563,14 @@ export function evaluatePullRequestWatch(
       rebaseRequired,
       mergeQueueRemovalId,
       wakes,
+      lastCheckedAt,
+      lastChangedAt,
+      checks: checkCounts,
+      // The host's own review answer, so the watch can say a review is what it waits for.
+      review,
+      // The wake belongs to the reactor, which knows whether it landed. A read keeps it, unless
+      // the head moved: the old head's wake is about news the new head does not carry.
+      ...(watch.wake !== undefined && !headMoved && { wake: watch.wake }),
       // Only a read that cannot be trusted to show the checks leaves the baseline to the next one.
       ...(checksBaseline &&
         (unread || (detail.headSha === undefined && checks.length === 0)) && {

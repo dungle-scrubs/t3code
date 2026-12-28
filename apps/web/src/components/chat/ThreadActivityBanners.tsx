@@ -20,7 +20,7 @@ import {
 import { childThreadInputsTitle } from "@t3tools/client-runtime/state/threads";
 import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
 import * as DateTime from "effect/DateTime";
-import { mSource, msg, T, Var } from "gt-react";
+import { mSource, msg, T, Var, useMessages } from "gt-react";
 import {
   CircleDashedIcon,
   CircleStopIcon,
@@ -42,6 +42,15 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 import type { ThreadNowItem } from "./ThreadNow";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  isPullRequestWatchTask,
+  pullRequestWatchTaskId,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { resolveThreadWaitStatus } from "@t3tools/client-runtime/state/thread-wait-status";
+import { pullRequestWaitRowLabel } from "@t3tools/shared/pullRequestWaitStatusCopy";
+import { useQuietThreadShell } from "~/state/entities";
+import { useNowMinute } from "~/hooks/useNowMinute";
 
 export function extensionStatusBannerItem(
   statuses: NonNullable<OrchestrationV2ProviderSession["extensionStatuses"]>,
@@ -270,6 +279,25 @@ interface BackgroundWorkNowInput {
   ) => void;
 }
 
+function WatchBannerTitle({
+  input,
+  fallback,
+}: {
+  input: BackgroundWorkNowInput;
+  fallback: string;
+}) {
+  const thread = useQuietThreadShell(scopeThreadRef(input.environmentId, input.threadId));
+  const minute = useNowMinute();
+  const m = useMessages();
+  const wait = resolveThreadWaitStatus({
+    pullRequests: thread?.pullRequests?.filter((link) =>
+      input.tasks.some((task) => task.taskId === pullRequestWatchTaskId(link)),
+    ),
+    now: Date.parse(`${minute}:00.000Z`),
+  });
+  return <>{wait ? `#${wait.number} · ${pullRequestWaitRowLabel(wait, m)}` : fallback}</>;
+}
+
 function backgroundWorkNowItem(
   input: BackgroundWorkNowInput & { readonly showStop: boolean },
   forUser: boolean,
@@ -322,6 +350,8 @@ function backgroundWorkNowItem(
     ),
     title: forUser ? (
       <T>Waiting on you</T>
+    ) : input.tasks.length === 1 && input.tasks.every(isPullRequestWatchTask) ? (
+      <WatchBannerTitle input={input} fallback={presentation.title} />
     ) : only && typeof only.label !== "string" && only.task.label !== only.task.kind ? (
       <>
         {presentation.waiting ? (

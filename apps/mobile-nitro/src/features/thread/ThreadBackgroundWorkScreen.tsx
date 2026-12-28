@@ -1,3 +1,9 @@
+import { resolveThreadWaitStatus } from "@t3tools/client-runtime/state/thread-wait-status";
+import {
+  pullRequestWaitRowLabel,
+  pullRequestWaitNextAction,
+} from "@t3tools/shared/pullRequestWaitStatusCopy";
+import { useMinuteClockMs } from "../../lib/useSecondClock.ts";
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import type {
@@ -589,6 +595,7 @@ export function ThreadBackgroundWorkScreen() {
       }),
     };
   }, [environmentId, tasks, m, turnItems, links, requests]);
+  const wait = resolveThreadWaitStatus({ pullRequests: links, now: useMinuteClockMs() });
   const reach = useLinkedThreadReach(environmentId, agents);
 
   const openThread = (target: SubagentThreadTarget, title: string) => {
@@ -629,7 +636,13 @@ export function ThreadBackgroundWorkScreen() {
     <View layout={{ flex: 1 }} style={{ background: theme.screen }}>
       <NavigationBar title={{ text: m(msg("Background work")) }} />
       <ScrollPage paddingHorizontal={20} paddingTop={8} paddingBottom={24}>
-        {empty ? (
+        {wait && (
+          <Text fontSize={14} color={theme.foreground}>
+            #{String(wait.number)} · {pullRequestWaitRowLabel(wait, m)} ·{" "}
+            {pullRequestWaitNextAction(wait, m)}
+          </Text>
+        )}
+        {empty && !wait ? (
           <Text
             key="empty"
             fontSize={14}

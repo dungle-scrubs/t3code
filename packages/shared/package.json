@@ -10,6 +10,8 @@
     "./markdownFileIcon": "./src/markdownFileIcon.ts",
     "./png": "./src/png.ts",
     "./pullRequestAnchor": "./src/pullRequestAnchor.ts",
+    "./pullRequestWaitStatus": "./src/pullRequestWaitStatus.ts",
+    "./pullRequestWaitStatusCopy": "./src/pullRequestWaitStatusCopy.ts",
     "./pullRequestArtifact": "./src/pullRequestArtifact.ts",
     "./changedFileKind": "./src/changedFileKind.ts",
     "./authScopeOptions": "./src/authScopeOptions.ts",

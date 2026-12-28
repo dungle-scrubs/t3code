@@ -109,8 +109,8 @@ import {
   usageLimitRecoveryResetAt,
 } from "@t3tools/shared/orchestrationV2ThreadError";
 import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
-import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import {
+  threadPullRequestsOf,
   normalizeThreadPullRequestKey,
   visibleThreadPullRequests,
   threadPullRequestKeysEqual,
@@ -348,6 +348,9 @@ function formatQuestionReplyText(
   return (typeof answer === "string" ? resolve(answer) : answer.map(resolve).join(", ")).trim();
 }
 
+const WATCH_SYNC_REJECTED =
+  "The pull request watch ended, its thread settled or a push replaced its head while it was read.";
+
 export class OrchestratorDispatchError extends Schema.TaggedError<OrchestratorDispatchError>()(
   "OrchestratorDispatchError",
   {
@@ -478,6 +481,12 @@ export class OrchestratorSteerBlockedByQuestionError extends Schema.TaggedError<
 }
 
 const isOrchestratorDispatchError = Schema.is(OrchestratorDispatchError);
+
+export function watchSyncRejected(error: unknown): boolean {
+  let cause = error;
+  while (isOrchestratorDispatchError(cause)) cause = cause.cause;
+  return cause === WATCH_SYNC_REJECTED;
+}
 
 /** The ceiling refusal under however many dispatch errors wrapped it on the way out. */
 function runtimePolicyCeilingCause(error: unknown) {
@@ -930,6 +939,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.pull-request.watch":
     case "thread.pull-request-watch.sync":
     case "thread.pull-request-watch.checks-reopen":
+    case "thread.pull-request-watch.acknowledge":
     case "thread.pull-request.sync":
     case "thread.title.regeneration.complete":
     case "thread.workspace.move":
@@ -1182,18 +1192,42 @@ function syncedPullRequestWatch(
   },
 ): ThreadPullRequestWatch | undefined {
   if (command.watch === null) return undefined;
-  // Only the agent sets these, so a read in flight keeps what the watch has now.
+  // Only the agent sets `until` and `requestedAt`, so a read in flight keeps what the watch has now.
   const watch = withUntil(
     existing?.requestedAt === undefined
       ? command.watch
       : { ...command.watch, requestedAt: existing.requestedAt },
     existing?.until ?? "checks",
   );
+  // A read that started earlier can land later. The newer wake wins, so an old read never takes
+  // the agent's news back, and the same wake keeps the acknowledgement a later read did not see.
+  // A head that moved ends the old wake: its news is about the head that is gone.
+  const headMoved = existing !== undefined && existing.headSha !== watch.headSha;
+  const merged = headMoved ? undefined : withNewerWake(existing?.wake, watch.wake);
+  const next = merged === undefined || merged === watch.wake ? watch : { ...watch, wake: merged };
   // A push cleared the answer while this read was in flight, so its answer is the old head's.
   if (command.checksPendingBefore === undefined || existing?.checksPending !== undefined) {
-    return watch;
+    return next;
   }
-  return withoutChecksAnswer(watch);
+  return withoutChecksAnswer(next);
+}
+
+function withNewerWake(
+  current: ThreadPullRequestWatch["wake"],
+  incoming: ThreadPullRequestWatch["wake"],
+): ThreadPullRequestWatch["wake"] {
+  if (current === undefined) return incoming;
+  if (incoming === undefined) return current;
+  if (current.key === incoming.key) {
+    return current.acknowledgedAt === undefined
+      ? incoming
+      : {
+          ...incoming,
+          acknowledgedAt: current.acknowledgedAt,
+          acknowledgedRunId: current.acknowledgedRunId,
+        };
+  }
+  return Date.parse(current.queuedAt) > Date.parse(incoming.queuedAt) ? current : incoming;
 }
 
 function withUntil(
@@ -5507,8 +5541,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause:
-            "The pull request watch ended, its thread settled or a push replaced its head while it was read.",
+          cause: WATCH_SYNC_REJECTED,
         });
       }
       for (const { entry } of entries) {
@@ -5736,6 +5769,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           | "thread.pull-request.watch"
           | "thread.pull-request-watch.sync"
           | "thread.pull-request-watch.checks-reopen"
+          | "thread.pull-request-watch.acknowledge"
           | "thread.pull-request.sync"
           | "thread.title.regeneration.complete"
           | "thread.runtime-mode.set"
@@ -6919,6 +6953,36 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           });
           return changed ? { ...thread, pullRequests } : thread;
         }
+        case "thread.pull-request-watch.acknowledge": {
+          const linked = threadPullRequestsOf(thread);
+          let changed = false;
+          const pullRequests = linked.map((link) => {
+            const watch = link.watch;
+            // Only the wake the acknowledgement names is marked; a newer wake stays as it is.
+            if (
+              !watch ||
+              !threadPullRequestKeysEqual(link, command) ||
+              watch.startedAt !== command.startedAt ||
+              watch.wake?.key !== command.key ||
+              watch.wake.acknowledgedAt !== undefined
+            ) {
+              return link;
+            }
+            changed = true;
+            return {
+              ...link,
+              watch: {
+                ...watch,
+                wake: {
+                  ...watch.wake,
+                  acknowledgedAt: command.acknowledgedAt,
+                  acknowledgedRunId: command.acknowledgedRunId,
+                },
+              },
+            };
+          });
+          return changed ? { ...thread, pullRequests } : thread;
+        }
         case "thread.pull-request.watch":
         case "thread.pull-request-watch.sync": {
           const key = normalizeThreadPullRequestKey(command);
@@ -7100,6 +7164,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     })();
     if (command.type === "thread.pull-request-watch.checks-reopen") {
+      if (updatedThread === thread) return;
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.pull-request-synced",
+        threadId: command.threadId,
+        providerInstanceId: updatedThread.providerInstanceId,
+        occurredAt: now,
+        payload: updatedThread,
+      });
+      return;
+    }
+    if (command.type === "thread.pull-request-watch.acknowledge") {
       if (updatedThread === thread) return;
       yield* emit(
         events,
@@ -20160,6 +20238,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.pull-request-watch.checks-reopen":
         yield* dispatchThreadMutation(command, events, effects);
         break;
+      case "thread.pull-request-watch.acknowledge":
+        yield* dispatchThreadMutation(command, events, effects);
+        break;
       case "thread.pull-request-watch.sync":
         yield* dispatchPullRequestWatchSync(command, events, effects);
         break;
@@ -20619,6 +20700,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "thread.visit" ||
           // A read can answer a watch again before a push's reopen lands; nothing is left to clear.
           command.type === "thread.pull-request-watch.checks-reopen" ||
+          // An acknowledgement for a wake that is already acknowledged changes nothing.
+          command.type === "thread.pull-request-watch.acknowledge" ||
           // Stopping an unlinked or already-stopped watch, or repeating an active watch, changes nothing.
           command.type === "thread.pull-request.watch" ||
           command.type === "thread.interrupt.unresponsive" ||
