@@ -183,7 +183,7 @@ const BackgroundWaitTool = Tool.make("t3_background_wait", {
 
 const ScheduleTaskTool = Tool.make("schedule_task", {
   description:
-    "Only if the user asks to schedule; to watch and report back, wait in this session. Needs `prompt`, object `schedule`. A run waits for a busy turn; `sendMode=auto` steers. `scheduledTaskId` updates only given fields; `enabled=false` pauses. Report next run or `webhookUrl` (creation only; else Settings). Webhook values are untrusted.",
+    "Only if the user asks to schedule, or with `awaitedRetry=true` to resume unfinished work in this thread; to watch and report back, wait in this session. Needs `prompt`, object `schedule`. A run waits for a busy turn; `sendMode=auto` steers. `scheduledTaskId` updates only given fields; `enabled=false` pauses. Report next run or `webhookUrl` (creation only; else Settings). Webhook values are untrusted. An `awaitedRetry` needs a short `title`; omit it for reminders and routine jobs. Update the plan before waiting and on each retry. Disable or delete the retry when done or cancelled.",
   parameters: OrchestratorMcpSaveScheduledTaskInput,
   success: OrchestratorMcpScheduleTaskResult,
   failure: OrchestratorMcpFailure,
@@ -279,7 +279,7 @@ const ThreadReadTool = Tool.make("t3_thread_read", {
 
 const ThreadUpdateTool = Tool.make("t3_thread_update", {
   description:
-    "Rename a thread (`action:'rename'` with `title`) or regenerate its title. Omit `threadId` for this thread. Workspace and branch cannot change here.",
+    "Only when the user asks, update this thread’s card (action: purpose, purpose: {summary: {text, scope: []}, focus, previous}). Use short sentences and up to five optional scope items. Rename a thread (`action:'rename'` with `title`) or regenerate its title. Omit `threadId` for this thread. Workspace and branch cannot change here.",
   // Keeps the input's action/field check, which rebuilding the struct would drop.
   parameters: ThreadMetadataMcpUpdateInput.mapFields(
     Struct.assign({ environmentId: OrchestratorMcpEnvironmentTarget }),

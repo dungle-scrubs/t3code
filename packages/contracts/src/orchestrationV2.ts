@@ -1,3 +1,4 @@
+import { ThreadPurpose, ThreadPurposeUpdate } from "./threadPurpose.ts";
 import { OrchestrationMessageContext } from "./composerContext.ts";
 import { withRecordIdTable } from "./orchestrationV2IdTable.ts";
 import { withCompactShellWire } from "./orchestrationV2ShellWire.ts";
@@ -611,6 +612,7 @@ export const sameThreadGroup = (
 ) => a?.id === b?.id && a?.name === b?.name && iconKey(a?.icon) === iconKey(b?.icon);
 
 export const OrchestrationV2AppThread = Schema.Struct({
+  purpose: Schema.optional(ThreadPurpose),
   ...OrchestrationV2CreationFields,
   id: ThreadId,
   projectId: ProjectId,
@@ -1900,6 +1902,8 @@ export const OrchestrationV2PlanArtifact = Schema.Union([
     explanation: Schema.optional(Schema.String),
     /** The run that sent the latest update; a later turn can update a list another run wrote. */
     reportedByRunId: Schema.optional(RunId),
+    /** Shared lists can include unrelated work. Only these steps belong to the reporting turn. */
+    continuationStepIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   }),
 ]);
 export type OrchestrationV2PlanArtifact = typeof OrchestrationV2PlanArtifact.Type;
@@ -3884,6 +3888,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("thread.metadata.update"),
+    purpose: Schema.optional(ThreadPurposeUpdate),
     commandId: CommandId,
     threadId: ThreadId,
     title: Schema.optional(TrimmedNonEmptyString),

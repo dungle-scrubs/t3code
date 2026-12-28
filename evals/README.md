@@ -9,6 +9,7 @@ Write or run an eval when a change affects what a model sees or does: agent inst
 | [mcp-tool-use](mcp-tool-use/)             | Whether agents use T3's MCP tools correctly, including device routing and recovery, in fake threads. |
 | [thread-search](thread-search/)           | Whether searching for a word lists the thread the user means in view. Needs no model.                |
 | [thread-titles](thread-titles/)           | Whether generated thread titles name the right subject.                                              |
+| [thread-purpose](thread-purpose/)         | Whether Jev distinguishes an aside from a shift to unfinished work.                                  |
 | [pr-content](pr-content/)                 | Whether PR generation describes the diff when project instructions try to redirect it.               |
 | [prompt-suggestions](prompt-suggestions/) | Whether Tab predicts a human follow-up and stays quiet during routine PR updates.                    |
 | [voice-cleanup](voice-cleanup/)           | Whether optional dictation cleanup edits only the spoken text and preserves its meaning.             |

@@ -74,7 +74,7 @@ const endpoint = (connection: TextGeneratorConnection, path: string) => {
 };
 
 /** Sends a request and decodes a 2xx JSON body; anything else becomes a readable error. */
-const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema.Top>(
+export const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema.Top>(
   label: string,
   request: HttpClientRequest.HttpClientRequest,
   schema: S,
@@ -147,30 +147,63 @@ const OpenAIModelList = Schema.Struct({
   ),
 });
 
+/** How one chat completion request is shaped; a request sets only the fields it needs. */
+export interface ChatCompletionOptions {
+  /** Instructions that frame the request. */
+  readonly system?: string;
+  readonly temperature?: number;
+  readonly maxTokens?: number;
+  /** "none" turns off a reasoning model's thinking for this request. */
+  readonly reasoningEffort?: "none";
+  /** Turns off the chat template's thinking for this request. */
+  readonly disableThinking?: boolean;
+}
+
+export const generateChatCompletion = (
+  connection: TextGeneratorConnection,
+  model: string,
+  prompt: string,
+  options: ChatCompletionOptions = {},
+) => {
+  const { label } = connection;
+  let request = HttpClientRequest.post(endpoint(connection, "/chat/completions")).pipe(
+    HttpClientRequest.bodyJsonUnsafe({
+      model,
+      ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
+      ...(options.maxTokens !== undefined ? { max_tokens: options.maxTokens } : {}),
+      ...(options.reasoningEffort !== undefined
+        ? { reasoning_effort: options.reasoningEffort }
+        : {}),
+      ...(options.disableThinking === true
+        ? { chat_template_kwargs: { enable_thinking: false } }
+        : {}),
+      messages: [
+        ...(options.system !== undefined ? [{ role: "system", content: options.system }] : []),
+        { role: "user", content: prompt },
+      ],
+    }),
+  );
+  if (connection.apiKey) request = HttpClientRequest.bearerToken(request, connection.apiKey);
+  return sendJson(label, request, ChatCompletion).pipe(
+    Effect.flatMap((completion) => {
+      const choice = completion.choices[0];
+      const text = choice?.message.content?.trim();
+      if (choice?.finish_reason === "length") {
+        return Effect.fail(
+          new TextGeneratorRequestError({ detail: `${label} reached its output limit.` }),
+        );
+      }
+      return text
+        ? Effect.succeed(text)
+        : Effect.fail(new TextGeneratorRequestError({ detail: `${label} returned no text.` }));
+    }),
+    withTimeout(label, GENERATE_TIMEOUT),
+  );
+};
+
 const openAICompatible: TextGeneratorDriver = {
   kind: "openaiCompatible",
-  generate: (connection, model, prompt) => {
-    const { label } = connection;
-    let request = HttpClientRequest.post(endpoint(connection, "/chat/completions")).pipe(
-      HttpClientRequest.bodyJsonUnsafe({ model, messages: [{ role: "user", content: prompt }] }),
-    );
-    if (connection.apiKey) request = HttpClientRequest.bearerToken(request, connection.apiKey);
-    return sendJson(label, request, ChatCompletion).pipe(
-      Effect.flatMap((completion) => {
-        const choice = completion.choices[0];
-        const text = choice?.message.content?.trim();
-        if (choice?.finish_reason === "length") {
-          return Effect.fail(
-            new TextGeneratorRequestError({ detail: `${label} reached its output limit.` }),
-          );
-        }
-        return text
-          ? Effect.succeed(text)
-          : Effect.fail(new TextGeneratorRequestError({ detail: `${label} returned no text.` }));
-      }),
-      withTimeout(label, GENERATE_TIMEOUT),
-    );
-  },
+  generate: generateChatCompletion,
   listModels: (connection) => {
     const { label } = connection;
     let request = HttpClientRequest.get(endpoint(connection, "/models"));

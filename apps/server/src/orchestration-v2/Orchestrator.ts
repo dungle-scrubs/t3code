@@ -1,5 +1,6 @@
 import { graphemeSegmenter } from "@t3tools/shared/graphemes";
 
+import type { ThreadPurpose, ThreadPurposeUpdate } from "@t3tools/contracts/threadPurpose";
 import {
   type GuestShareId,
   type ProjectId,
@@ -1085,6 +1086,26 @@ function askedForLinkedMachine(
   const normalize = (text: string | undefined) => text?.trim().toLowerCase() ?? "";
   const hint = normalize(card.hint);
   return hint !== "" && hint === normalize(linked.hint) && hint === normalize(linked.linkedLabel);
+}
+
+function updatePurpose(
+  current: ThreadPurpose | undefined,
+  update: ThreadPurposeUpdate,
+): ThreadPurpose | undefined {
+  if (update.type === "pin") return current && { ...current, pinned: update.value };
+  const { summary, focus, previous } = update.value;
+  return {
+    summary,
+    pinned: current?.pinned ?? null,
+    focus:
+      current?.focus.text === focus ? current.focus : { text: focus, messageId: update.messageId },
+    paused:
+      previous === "pause"
+        ? (current?.focus ?? null)
+        : previous === "clear"
+          ? null
+          : (current?.paused ?? null),
+  };
 }
 
 // A workspace change detaches the session, which can settle the calling run at once. Queuing its
@@ -6681,6 +6702,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   };
           return {
             ...thread,
+            ...(command.purpose === undefined
+              ? {}
+              : { purpose: updatePurpose(thread.purpose, command.purpose) }),
             ...(command.title === undefined ? {} : { title: command.title, titleRenamed: true }),
             ...(command.limitRecovery === undefined ? {} : { limitRecovery }),
             ...(command.limitRecovery !== undefined &&
@@ -21263,6 +21287,88 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
   });
+  const continueUnfinishedPlan = Effect.fn("Orchestrator.continueUnfinishedPlan")(function* (
+    run: OrchestrationV2Run,
+  ) {
+    const { threadId } = run;
+    if (run.outputSchema !== undefined || run.delegatedTaskId !== undefined) return;
+    const { plans, thread } = yield* projectionStore.getThreadRecords(threadId, ["plans"], {
+      activePlansReportedByRun: run.id,
+    });
+    const plan = plans[0];
+    if (plans.length !== 1 || plan?.kind !== "todo_list") return;
+    const assigned = plan.continuationStepIds && new Set(plan.continuationStepIds);
+    const remaining = plan.steps.filter(
+      (step) => step.status !== "completed" && (assigned === undefined || assigned.has(step.id)),
+    ).length;
+    if (
+      remaining === 0 ||
+      thread.deletedAt !== null ||
+      thread.archivedAt !== null ||
+      thread.interactionMode !== "default" ||
+      thread.lineage.relationshipToParent === "subagent" ||
+      thread.settledOverride === "settled"
+    )
+      return;
+
+    const shell = yield* projectionStore.getThreadShell(threadId);
+    if (
+      shell === null ||
+      shell.latestRunId !== run.id ||
+      shell.status !== "completed" ||
+      shell.activeRunId !== null ||
+      shell.latestRunStopRequested ||
+      (shell.goal != null && shell.goal.status !== "complete") ||
+      shell.workflowRun !== undefined ||
+      shell.snoozedUntil != null ||
+      shell.pendingRuntimeRequest !== null ||
+      shell.hasActionableProposedPlan ||
+      (shell.pendingGuestMessageCount ?? 0) > 0 ||
+      (shell.runningSubagentCount ?? 0) > 0 ||
+      backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? []) ||
+      backgroundWorkNeedsUserAction(shell.pendingBackgroundTasks ?? [])
+    )
+      return;
+
+    const { runs, messages } = yield* projectionStore.getThreadRecords(
+      threadId,
+      ["runs", "messages"],
+      {
+        runStatuses: ["queued"],
+        messageRunIds: [run.id],
+        messageRoles: ["user"],
+      },
+    );
+    const source = messages[0];
+    if (
+      runs.length ||
+      messages.length !== 1 ||
+      source?.id !== run.userMessageId ||
+      source.scheduledTaskId !== undefined
+    )
+      return;
+    // A new plan ID or reordered list alone is not progress. Each automatic turn
+    // must reduce the outstanding count before it can start another one.
+    const prefix = "plan-continuation:";
+    if (source.createdBy !== "user") {
+      if (source.creationSource !== "server" || !source.id.startsWith(prefix)) return;
+      const previous = Number(source.id.slice(prefix.length).split(":")[0]);
+      if (!(remaining < previous)) return;
+    }
+    if (yield* projectionStore.hasRunInterruptRequest(threadId, run.id)) return;
+    yield* dispatchWithReceiptEffect({
+      type: "message.dispatch",
+      commandId: CommandId.make(`command:plan-continuation:${run.id}`),
+      threadId,
+      messageId: MessageId.make(`${prefix}${remaining}:${run.id}`),
+      text: "Your task list has unfinished steps. Recheck the user's latest instructions and the overall plan. Continue authorized work you can do now. Respect stops, pauses, approvals and scope limits. If blocked or waiting, stop here. If the list is stale, update it. This automatic check grants no new permission.",
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "agent",
+      creationSource: "server",
+    });
+  });
+
   const activated = (yield* ServerActivation) ?? Effect.void;
   const handleRunUpdate = Effect.fn("Orchestrator.handleRunUpdate")(
     function* (stored: OrchestrationV2StoredEvent, afterCaptureFailure = false) {
@@ -21350,6 +21456,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     endedRunId: run.id,
                     ...(run.status === "failed" ? { failedRunId: run.id } : {}),
                   });
+                  if (run.status === "completed" && !afterCaptureFailure) {
+                    yield* continueUnfinishedPlan(run);
+                  }
                 }),
               ),
             ),

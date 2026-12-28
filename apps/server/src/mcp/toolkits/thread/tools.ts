@@ -22,6 +22,7 @@ import {
   OrchestratorMcpModelSelection,
   clampedPositiveInt,
 } from "@t3tools/contracts/orchestratorMcp";
+import { ThreadPurpose } from "@t3tools/contracts/threadPurpose";
 import {
   RuntimeMode,
   ProviderInteractionMode,
@@ -181,6 +182,7 @@ const PendingRequestTool = Tool.make("t3_pending_request", {
   .annotate(Tool.OpenWorld, true);
 
 const threadConfiguration = Schema.Struct({
+  purpose: Schema.optional(Schema.NullOr(ThreadPurpose)),
   threadId: ThreadId,
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
@@ -189,7 +191,7 @@ const threadConfiguration = Schema.Struct({
 const ThreadConfigureTool = Tool.make("t3_thread_configure", {
   ...commandTool,
   description:
-    "Read a thread's provider, model, and modes, or set its provider, model, and options with `modelSelection`. Omit `threadId` for this thread. Permission modes stay. Values from `orchestrator_capabilities`.",
+    "Read a thread's purpose, provider, model, and modes, or set its provider, model, and options with `modelSelection`. Omit `threadId` for this thread. Permission modes stay. Values from `orchestrator_capabilities`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
