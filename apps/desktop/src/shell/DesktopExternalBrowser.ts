@@ -1,4 +1,4 @@
-import type { ClientSettings } from "@t3tools/contracts/settings";
+import type { ClientSettings, ExternalBrowser } from "@t3tools/contracts/settings";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -64,20 +64,25 @@ export function splitCommandTemplate(template: string): ReadonlyArray<string> | 
   return args;
 }
 
+export function selectExternalBrowser(
+  settings: Pick<ClientSettings, "externalBrowsers" | "defaultExternalBrowserId">,
+  browserId: string | undefined,
+): ExternalBrowser | null {
+  const id = browserId ?? settings.defaultExternalBrowserId;
+  return id === ""
+    ? null
+    : (settings.externalBrowsers.find((browser) => browser.id === id) ?? null);
+}
+
 /** The process that hands `url` to the chosen browser; none means the OS default browser. */
 export function resolveExternalBrowserLaunch(
-  settings: Pick<
-    ClientSettings,
-    "externalBrowser" | "externalBrowserApp" | "externalBrowserCommand"
-  >,
+  browser: Pick<ExternalBrowser, "kind" | "value">,
   url: string,
   platform: NodeJS.Platform,
 ): Option.Option<ExternalBrowserLaunch> {
-  switch (settings.externalBrowser) {
-    case "default":
-      return Option.none();
+  switch (browser.kind) {
     case "app": {
-      const app = settings.externalBrowserApp.trim();
+      const app = browser.value.trim();
       if (app === "") return Option.none();
       return Option.some(
         platform === "darwin"
@@ -86,7 +91,7 @@ export function resolveExternalBrowserLaunch(
       );
     }
     case "command": {
-      const argv = splitCommandTemplate(settings.externalBrowserCommand.trim());
+      const argv = splitCommandTemplate(browser.value.trim());
       const [file, ...rest] = argv ?? [];
       if (file === undefined || file === "") return Option.none();
       const args = rest.some((arg) => arg.includes(URL_PLACEHOLDER))
@@ -101,7 +106,7 @@ export class DesktopExternalBrowser extends Context.Service<
   DesktopExternalBrowser,
   {
     /** Opens a link the user chose to leave T3 Code with, in the browser their settings name. */
-    readonly openLink: (rawUrl: unknown) => Effect.Effect<boolean>;
+    readonly openLink: (rawUrl: unknown, browserId?: string) => Effect.Effect<boolean>;
   }
 >()("@t3tools/desktop/shell/DesktopExternalBrowser") {}
 
@@ -134,15 +139,17 @@ const make = Effect.gen(function* () {
   });
 
   return DesktopExternalBrowser.of({
-    openLink: Effect.fn("DesktopExternalBrowser.openLink")(function* (rawUrl) {
+    openLink: Effect.fn("DesktopExternalBrowser.openLink")(function* (rawUrl, browserId) {
       const webUrl = ElectronShell.parseWebExternalUrl(rawUrl);
       if (Option.isNone(webUrl)) return yield* shell.openExternal(rawUrl);
       const settings = yield* clientSettings.get.pipe(
         Effect.orElseSucceed(() => Option.none<ClientSettings>()),
       );
-      const command = Option.flatMap(settings, (value) =>
-        resolveExternalBrowserLaunch(value, webUrl.value, environment.platform),
-      );
+      const browser = Option.isSome(settings)
+        ? selectExternalBrowser(settings.value, browserId)
+        : null;
+      if (!browser) return yield* shell.openExternal(webUrl.value);
+      const command = resolveExternalBrowserLaunch(browser, webUrl.value, environment.platform);
       if (Option.isNone(command)) return yield* shell.openExternal(webUrl.value);
       const exitCode = yield* launch(command.value).pipe(
         // The error's message carries argv, and so the link; log only what failed.
