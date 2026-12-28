@@ -20,6 +20,7 @@ import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as ElectronMenu from "../electron/ElectronMenu.ts";
 import * as DesktopCustomFrontend from "../app/DesktopCustomFrontend.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
+import * as DesktopExternalBrowser from "../shell/DesktopExternalBrowser.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as DesktopApplicationMenu from "./DesktopApplicationMenu.ts";
@@ -156,6 +157,11 @@ const configureMenu = (
         Layer.provideMerge(DesktopCustomFrontend.layer),
         Layer.provideMerge(layerDesktopWindow(selectedAction)),
         Layer.provideMerge(DesktopAppSettings.layerTest()),
+        Layer.provideMerge(
+          Layer.mock(DesktopExternalBrowser.DesktopExternalBrowser, {
+            openLink: () => Effect.succeed(true),
+          }),
+        ),
         Layer.provideMerge(ElectronShell.layer),
         Layer.provideMerge(NodeServices.layer),
         Layer.provideMerge(

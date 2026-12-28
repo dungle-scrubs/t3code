@@ -33,9 +33,12 @@ import {
   type PreviewViewportSetting,
 } from "@t3tools/contracts/preview";
 import {
-  type BrowserLinkTarget,
+  BrowserLinkTarget,
   BrowserSearchEngine,
   BROWSER_CUSTOM_SEARCH_URL_MAX_LENGTH,
+  DEFAULT_EXTERNAL_BROWSER_KIND,
+  EXTERNAL_BROWSER_VALUE_MAX_LENGTH,
+  ExternalBrowserKind,
   DEFAULT_BROWSER_AUTO_SHOW_FLOATING_PREVIEW,
   DEFAULT_BROWSER_LINK_TARGET,
   DEFAULT_BROWSER_SEARCH_ENGINE,
@@ -112,6 +115,7 @@ import {
   useClientSettingsHydrated,
   useUpdatePrimarySettings,
 } from "~/hooks/useSettings";
+import { externalBrowserName } from "~/browser/externalBrowserLabel";
 
 import {
   SettingsUnavailableGroup,
@@ -695,23 +699,23 @@ function BrowserRecordingFrameRateSetting({ disabled }: { readonly disabled: boo
   );
 }
 
-const LINK_TARGET_LABELS: Readonly<Record<BrowserLinkTarget, string>> = {
-  system: msg("Your default browser"),
-  app: "T3 Code",
-};
+const LINK_TARGET_APP_LABEL = "T3 Code";
 
 function BrowserLinkTargetSetting({ disabled }: { readonly disabled: boolean }) {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const m = useMessages();
   const linkTarget = useClientSettings((settings) => settings.browserLinkTarget);
+  const externalBrowser = useClientSettings((settings) => externalBrowserName(settings, m));
   const updateSettings = useUpdateScopedSettings();
+  const linkTargetLabel = (target: BrowserLinkTarget) =>
+    target === "app" ? LINK_TARGET_APP_LABEL : externalBrowser;
 
   return (
     <SettingsRow
       {...searchableSetting("browser-link-target")}
       devicePreference
-      description={gt`Where links in the chat and terminal open. Hold ⌘ or Ctrl while clicking a link to open it in your default browser either way.`}
+      description={gt`Where links in the chat and terminal open. Hold ⌘ or Ctrl while clicking a link to open it in your external browser either way.`}
       resetAction={
         !disabled && linkTarget !== DEFAULT_BROWSER_LINK_TARGET ? (
           <SettingResetButton
@@ -735,18 +739,135 @@ function BrowserLinkTargetSetting({ disabled }: { readonly disabled: boolean }) 
             className="w-full sm:w-auto sm:min-w-40"
             aria-label={gt`Open links in`}
           >
-            <SelectValue>{m(LINK_TARGET_LABELS[linkTarget])}</SelectValue>
+            <SelectValue>{linkTargetLabel(linkTarget)}</SelectValue>
           </SelectTrigger>
           <SelectPopup align="end" alignItemWithTrigger={false}>
-            {(Object.keys(LINK_TARGET_LABELS) as ReadonlyArray<BrowserLinkTarget>).map((target) => (
+            {BrowserLinkTarget.literals.map((target) => (
               <SelectItem hideIndicator key={target} value={target}>
-                {m(LINK_TARGET_LABELS[target])}
+                {linkTargetLabel(target)}
               </SelectItem>
             ))}
           </SelectPopup>
         </Select>
       }
     />
+  );
+}
+
+// Names and syntax, not copy.
+const EXTERNAL_BROWSER_APP_EXAMPLE = "Zen";
+const EXTERNAL_BROWSER_COMMAND_EXAMPLE = "chrome --new-window {url}";
+
+const EXTERNAL_BROWSER_KIND_LABELS: Readonly<Record<ExternalBrowserKind, string | Msg>> = {
+  default: msg("Default system browser"),
+  app: msg("Other app"),
+  command: msg("Custom command"),
+};
+
+function ExternalBrowserSetting({ disabled }: { readonly disabled: boolean }) {
+  const searchableSetting = useSearchableSetting();
+  const gt = useGT();
+  const m = useMessages();
+  const kind = useClientSettings((settings) => settings.externalBrowser);
+  const app = useClientSettings((settings) => settings.externalBrowserApp);
+  const command = useClientSettings((settings) => settings.externalBrowserCommand);
+  const updateSettings = useUpdateScopedSettings();
+
+  return (
+    <>
+      <SettingsRow
+        {...searchableSetting("external-browser")}
+        devicePreference
+        description={gt`Which browser opens links that leave T3 Code.`}
+        resetAction={
+          !disabled && (kind !== DEFAULT_EXTERNAL_BROWSER_KIND || app !== "" || command !== "") ? (
+            <SettingResetButton
+              ariaLabel={gt`Reset external browser to default`}
+              onClick={() =>
+                updateSettings({
+                  externalBrowser: DEFAULT_EXTERNAL_BROWSER_KIND,
+                  externalBrowserApp: "",
+                  externalBrowserCommand: "",
+                })
+              }
+            />
+          ) : null
+        }
+        control={
+          <Select
+            disabled={disabled}
+            value={kind}
+            onValueChange={(value) => {
+              const next = ExternalBrowserKind.literals.find((literal) => literal === value);
+              if (next !== undefined) updateSettings({ externalBrowser: next });
+            }}
+          >
+            <SelectTrigger size="sm" className="w-full sm:w-52" aria-label={gt`External browser`}>
+              <SelectValue>{m(EXTERNAL_BROWSER_KIND_LABELS[kind])}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              {ExternalBrowserKind.literals.map((literal) => (
+                <SelectItem hideIndicator key={literal} value={literal}>
+                  {m(EXTERNAL_BROWSER_KIND_LABELS[literal])}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        }
+      />
+      {!disabled && kind === "app" ? (
+        <SettingsRow
+          title={gt`Browser app`}
+          devicePreference
+          description={gt`The app's name, such as Zen or Google Chrome. Outside macOS, the browser's executable.`}
+          status={
+            app.trim() === ""
+              ? gt`Enter an app. Links open in the default browser until then.`
+              : undefined
+          }
+          control={
+            <DraftInput
+              nativeInput
+              size="sm"
+              className="w-full sm:w-64"
+              aria-label={gt`Browser app`}
+              placeholder={EXTERNAL_BROWSER_APP_EXAMPLE}
+              autoCapitalize="none"
+              spellCheck={false}
+              maxLength={EXTERNAL_BROWSER_VALUE_MAX_LENGTH}
+              value={app}
+              onCommit={(next) => updateSettings({ externalBrowserApp: next.trim() })}
+            />
+          }
+        />
+      ) : null}
+      {!disabled && kind === "command" ? (
+        <SettingsRow
+          title={gt`Browser command`}
+          devicePreference
+          description={gt`Runs without a shell. {url} is replaced with the link, which is added at the end when the command has no {url}.`}
+          status={
+            command.trim() === ""
+              ? gt`Enter a command. Links open in the default browser until then.`
+              : undefined
+          }
+          control={
+            <DraftInput
+              nativeInput
+              size="sm"
+              className="w-full sm:w-64"
+              aria-label={gt`Browser command`}
+              placeholder={EXTERNAL_BROWSER_COMMAND_EXAMPLE}
+              autoCapitalize="none"
+              spellCheck={false}
+              maxLength={EXTERNAL_BROWSER_VALUE_MAX_LENGTH}
+              value={command}
+              onCommit={(next) => updateSettings({ externalBrowserCommand: next.trim() })}
+            />
+          }
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -1705,6 +1826,7 @@ export function BrowserSettingsPanel() {
         <SettingsUnavailableGroup message={desktopOnlyMessage}>
           <BrowserProfilesSetting disabled={desktopOnly} />
           <BrowserLinkTargetSetting disabled={desktopOnly} />
+          <ExternalBrowserSetting disabled={desktopOnly} />
           <BrowserAutoShowFloatingPreviewSetting disabled={desktopOnly} />
         </SettingsUnavailableGroup>
         {/* Not desktop-only: web clients search from server-run browser tabs too. */}

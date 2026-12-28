@@ -49,6 +49,7 @@ import * as PreviewManager from "../preview/Manager.ts";
 import * as PreviewPasskeys from "../preview/Passkeys.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopClientSettings from "../settings/DesktopClientSettings.ts";
+import * as DesktopExternalBrowser from "../shell/DesktopExternalBrowser.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import { m } from "../i18n/messages.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
@@ -130,6 +131,7 @@ type DesktopWindowRuntimeServices =
   | ElectronApp.ElectronApp
   | ElectronMenu.ElectronMenu
   | ElectronShell.ElectronShell
+  | DesktopExternalBrowser.DesktopExternalBrowser
   | ElectronTheme.ElectronTheme
   | ElectronWindow.ElectronWindow
   | DesktopRendererHistory.DesktopRendererHistory
@@ -533,6 +535,7 @@ export const make = Effect.gen(function* () {
   const assets = yield* DesktopAssets.DesktopAssets;
   const electronMenu = yield* ElectronMenu.ElectronMenu;
   const electronShell = yield* ElectronShell.ElectronShell;
+  const externalBrowser = yield* DesktopExternalBrowser.DesktopExternalBrowser;
   const electronTheme = yield* ElectronTheme.ElectronTheme;
   const electronWindow = yield* ElectronWindow.ElectronWindow;
   const previewManager = yield* PreviewManager.PreviewManager;
@@ -923,7 +926,7 @@ export const make = Effect.gen(function* () {
     // pass. The app opens editors and other applications over IPC.
     const openWebLink = ({ url }: { readonly url: string }) => {
       if (Option.isSome(ElectronShell.parseWebExternalUrl(url))) {
-        void runPromise(electronShell.openExternal(url));
+        void runPromise(externalBrowser.openLink(url));
       }
       return { action: "deny" } as const;
     };
@@ -974,7 +977,7 @@ export const make = Effect.gen(function* () {
 
       event.preventDefault();
       if (Option.isSome(ElectronShell.parseSafeExternalUrl(url))) {
-        void runPromise(electronShell.openExternal(url));
+        void runPromise(externalBrowser.openLink(url));
       }
     });
 
@@ -1054,7 +1057,7 @@ export const make = Effect.gen(function* () {
       popout.webContents.on("will-navigate", (event, url) => {
         event.preventDefault();
         if (Option.isSome(ElectronShell.parseSafeExternalUrl(url))) {
-          void runPromise(electronShell.openExternal(url));
+          void runPromise(externalBrowser.openLink(url));
         }
       });
       popout.once("closed", () => {

@@ -333,6 +333,17 @@ export const BrowserLinkTarget = Schema.Literals(["system", "app"]);
 export type BrowserLinkTarget = typeof BrowserLinkTarget.Type;
 export const DEFAULT_BROWSER_LINK_TARGET: BrowserLinkTarget = "system";
 /**
+ * Which browser the desktop app hands web links to: the OS default, one app (a macOS app name, or
+ * an executable elsewhere), or a command whose `{url}` argument receives the link.
+ */
+export const ExternalBrowserKind = Schema.Literals(["default", "app", "command"]);
+export type ExternalBrowserKind = typeof ExternalBrowserKind.Type;
+export const DEFAULT_EXTERNAL_BROWSER_KIND: ExternalBrowserKind = "default";
+export const EXTERNAL_BROWSER_VALUE_MAX_LENGTH = 1024;
+const ExternalBrowserValue = Schema.String.check(
+  Schema.isMaxLength(EXTERNAL_BROWSER_VALUE_MAX_LENGTH),
+);
+/**
  * Where a plain click opens a subagent, a side chat or a linked environment's thread: beside the
  * thread you are in, or in its place. A modified click opens it in the other one.
  */
@@ -513,6 +524,14 @@ export const ClientSettingsSchema = Schema.Struct({
   browserLinkTarget: BrowserLinkTarget.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_BROWSER_LINK_TARGET)),
   ),
+
+  externalBrowser: ExternalBrowserKind.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_EXTERNAL_BROWSER_KIND)),
+  ),
+
+  // Both kept across kind switches so switching back restores them.
+  externalBrowserApp: ExternalBrowserValue.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  externalBrowserCommand: ExternalBrowserValue.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
 
   browserSearchEngine: BrowserSearchEngine.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_BROWSER_SEARCH_ENGINE)),

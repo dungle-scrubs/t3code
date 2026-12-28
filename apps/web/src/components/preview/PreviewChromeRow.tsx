@@ -14,12 +14,14 @@ import {
   type RefObject,
   useState,
 } from "react";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 
 import { Button } from "~/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "~/components/ui/input-group";
 import { Tooltip, TooltipTrigger } from "~/components/ui/tooltip";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import { openInExternalBrowserLabel } from "~/browser/externalBrowserLabel";
+import { useClientSettings } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
 import { preloadThreadPreviewMiniPlayer } from "./ThreadPreviewMiniPlayerHost";
 
@@ -82,6 +84,10 @@ export function PreviewChromeRow({
   leadingActions,
 }: Props) {
   const gt = useGT();
+  const m = useMessages();
+  const openInBrowserLabel = useClientSettings((settings) =>
+    openInExternalBrowserLabel(settings, m),
+  );
   const [draft, setDraft] = useState(url);
   const [inputFocused, setInputFocused] = useState(false);
 
@@ -208,15 +214,11 @@ export function PreviewChromeRow({
                       variant="ghost"
                       size="icon-xs"
                       onClick={onOpenInBrowser}
-                      aria-label={gt`Open in system browser`}
+                      aria-label={openInBrowserLabel}
                       type="button"
                     />
                   }
-                  label={
-                    <>
-                      <T>Open in system browser</T>
-                    </>
-                  }
+                  label={openInBrowserLabel}
                 >
                   <ExternalLink />
                 </SharedTooltipTrigger>
