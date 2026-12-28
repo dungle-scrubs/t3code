@@ -46,7 +46,6 @@ import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
-
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
@@ -89,8 +88,12 @@ import {
   type FakeDriver,
 } from "../../test/fakeEnvironment";
 import { openApp } from "../../test/openApp";
+import { act, fakeTimers, stubGlobal, render } from "../../test/render";
+import appCss from "../index.css?inline";
+import { createMemoryHistory } from "@tanstack/react-router";
+import { AppRoot } from "~/AppRoot";
 import { trackPendingWorkspaceDefault } from "~/lib/draftWorkspaceDefaults";
-import { act, fakeTimers, stubGlobal } from "../../test/render";
+import { getRouter } from "~/router";
 
 const PNG = Uint8Array.from(
   atob(
@@ -1734,6 +1737,92 @@ it("keeps Codex while it is still being checked", async () => {
   });
 
   await expect.element(page.getByRole("button", { name: "GPT-5.4", exact: true })).toBeVisible();
+});
+
+it("summarizes only the open Working thread and clears it after background work ends", async () => {
+  using stack = new DisposableStack();
+  const style = document.createElement("style");
+  style.textContent = appCss;
+  document.head.append(style);
+  stack.defer(() => style.remove());
+  await page.viewport(1440, 900);
+  const thread = threadWithHistory("login-review", 1);
+  using _ports = answerRpc(WS_METHODS.subscribeDiscoveredLocalServers, () =>
+    Stream.make({
+      scannedAt: "2026-12-22T10:00:00.000Z",
+      servers: [
+        {
+          host: "localhost",
+          port: 4173,
+          url: "http://localhost:4173",
+          pid: 42,
+          processName: "node",
+          terminal: null,
+          agent: { threadId: thread.id },
+        },
+      ],
+    }).pipe(Stream.concat(Stream.never)),
+  );
+  const review = {
+    taskId: "review",
+    kind: "subagent",
+    description: "Review login redirects",
+  } as const;
+  const scheduled = {
+    taskId: "scheduled-retry:deploy",
+    kind: "background_task",
+    description: "Verify the nightly deployment",
+    awaited: true,
+    nextRetryAt: "2030-12-23T02:00:00.000Z",
+  } as const;
+  const other = { ...threadWithHistory("other", 1), pendingBackgroundTasks: [review] };
+  using _environment = installFakeEnvironment([
+    { ...thread, pendingBackgroundTasks: [scheduled] },
+    other,
+  ]);
+  const summarize = vi.fn(() =>
+    Effect.succeed("Reviewing how login redirects handle expired sessions."),
+  );
+  using _rpc = answerRpc(WS_METHODS.serverSummarizeWorkingActivity, summarize);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    sidebarWorkingShelfEnabled: true,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(page.getByText(/^Waiting until /)).toBeVisible();
+  expect(summarize).not.toHaveBeenCalled();
+  using _review = installFakeEnvironment([{ ...thread, pendingBackgroundTasks: [review] }, other]);
+  const status = page.getByText("Reviewing how login redirects handle expired sessions.");
+  await expect.element(status).toBeVisible();
+  const port = page.getByTestId("composer-server-port");
+  await expect.element(port).toHaveTextContent("localhost:4173");
+  await expect.element(port).toBeInViewport();
+  expect(port.element().getBoundingClientRect().left).toBeGreaterThan(
+    status.element().getBoundingClientRect().right,
+  );
+  const server = {
+    taskId: "web",
+    kind: "command",
+    description: "/bin/zsh -lc 'pnpm web --port 4173'",
+    awaited: true,
+  } as const;
+  using _server = installFakeEnvironment([{ ...thread, pendingBackgroundTasks: [server] }, other]);
+  await expect.element(page.getByText(/pnpm web --port 4173/).first()).toBeVisible();
+  await expect
+    .element(page.getByText("Reviewing how login redirects handle expired sessions."))
+    .not.toBeInTheDocument();
+  expect(document.querySelector("[data-working-activity]")).toBeNull();
+  await expect.element(port).toBeInViewport();
+  using _finished = installFakeEnvironment([thread, other]);
+  await expect.element(status).not.toBeInTheDocument();
+  await expect.element(port).toBeInViewport();
+  await expect.element(page.getByTestId("sidebar-working-header")).toBeVisible();
+  expect(summarize).toHaveBeenCalledTimes(1);
 });
 
 it("folds large logs containing thread links in both focused and redirected pastes", async () => {

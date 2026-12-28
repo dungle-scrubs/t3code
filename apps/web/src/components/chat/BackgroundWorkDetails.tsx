@@ -6,7 +6,7 @@ import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subage
 import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2PendingBackgroundTask } from "@t3tools/contracts/orchestrationV2";
 import {
-  backgroundWorkHoldsCompletion,
+  backgroundWorkShowsActivity,
   isPullRequestWatchTask,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
@@ -318,7 +318,7 @@ function BackgroundWorkDetailsContent(
             >
               {other.map(({ task, title, command, commandAsTitle, outputItemId, item }, index) => {
                 const isLast = index === other.length - 1 && watches.length === 0;
-                const waiting = item?.status === "waiting" || backgroundWorkHoldsCompletion([task]);
+                const waiting = item?.status === "waiting" || backgroundWorkShowsActivity([task]);
                 const status = (
                   <BackgroundWorkStatus
                     environmentId={props.environmentId}

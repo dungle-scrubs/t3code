@@ -18,6 +18,7 @@ import {
   reconciledV2PreviewHistory,
   reconcileV2PreviewMigration,
 } from "./reconcileV2PreviewMigration.ts";
+import { forkRetryLedgerRow, reconcileForkRetryMigration } from "./reconcileForkRetryMigration.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", () => import("./Migrations/001_OrchestrationEvents.ts")],
@@ -489,64 +490,65 @@ const migrationEntries = [
   ],
   [167, "RemoteDelegatedTaskIndex", () => import("./Migrations/167_RemoteDelegatedTaskIndex.ts")],
   [168, "TurnPlanningIndexes", () => import("./Migrations/168_TurnPlanningIndexes.ts")],
-  [169, "LiveWindowReadIndexes", () => import("./Migrations/169_LiveWindowReadIndexes.ts")],
-  [170, "TaskFolderBaseBranch", () => import("./Migrations/170_TaskFolderBaseBranch.ts")],
-  [
-    171,
-    "DeletedThreadWorktreeIndex",
-    () => import("./Migrations/171_DeletedThreadWorktreeIndex.ts"),
-  ],
+  [169, "ScheduledTaskAwaitedRetry", () => import("./Migrations/169_ScheduledTaskAwaitedRetry.ts")],
+  [170, "LiveWindowReadIndexes", () => import("./Migrations/170_LiveWindowReadIndexes.ts")],
+  [171, "TaskFolderBaseBranch", () => import("./Migrations/171_TaskFolderBaseBranch.ts")],
   [
     172,
+    "DeletedThreadWorktreeIndex",
+    () => import("./Migrations/172_DeletedThreadWorktreeIndex.ts"),
+  ],
+  [
+    173,
     "PullRequestWatchCandidateIndex",
-    () => import("./Migrations/172_PullRequestWatchCandidateIndex.ts"),
+    () => import("./Migrations/173_PullRequestWatchCandidateIndex.ts"),
   ],
-  [173, "RemoteResultIndex", () => import("./Migrations/173_RemoteResultIndex.ts")],
-  [174, "DeletedThreadIndex", () => import("./Migrations/174_DeletedThreadIndex.ts")],
-  [175, "RunProviderInstanceIndex", () => import("./Migrations/175_RunProviderInstanceIndex.ts")],
-  [176, "WorkflowStepThreadIndexes", () => import("./Migrations/176_WorkflowStepThreadIndexes.ts")],
+  [174, "RemoteResultIndex", () => import("./Migrations/174_RemoteResultIndex.ts")],
+  [175, "DeletedThreadIndex", () => import("./Migrations/175_DeletedThreadIndex.ts")],
+  [176, "RunProviderInstanceIndex", () => import("./Migrations/176_RunProviderInstanceIndex.ts")],
+  [177, "WorkflowStepThreadIndexes", () => import("./Migrations/177_WorkflowStepThreadIndexes.ts")],
   [
-    177,
+    178,
     "ProviderAutoUpdateReleases",
-    () => import("./Migrations/177_ProviderAutoUpdateReleases.ts"),
+    () => import("./Migrations/178_ProviderAutoUpdateReleases.ts"),
   ],
-  [178, "ScheduledTaskCreatedFrom", () => import("./Migrations/178_ScheduledTaskCreatedFrom.ts")],
-  [179, "ContextHandoffWindowIndex", () => import("./Migrations/179_ContextHandoffWindowIndex.ts")],
+  [179, "ScheduledTaskCreatedFrom", () => import("./Migrations/179_ScheduledTaskCreatedFrom.ts")],
+  [180, "ContextHandoffWindowIndex", () => import("./Migrations/180_ContextHandoffWindowIndex.ts")],
   [
-    180,
+    181,
     "ScopedMessageSearchThreadTriggers",
-    () => import("./Migrations/180_ScopedMessageSearchThreadTriggers.ts"),
+    () => import("./Migrations/181_ScopedMessageSearchThreadTriggers.ts"),
   ],
-  [181, "RefreshEscapeSearchText", () => import("./Migrations/181_RefreshEscapeSearchText.ts")],
-  [182, "WorkflowStepMessage", () => import("./Migrations/182_WorkflowStepMessage.ts")],
-  [
-    183,
-    "DeletedThreadCleanupClaims",
-    () => import("./Migrations/183_DeletedThreadCleanupClaims.ts"),
-  ],
+  [182, "RefreshEscapeSearchText", () => import("./Migrations/182_RefreshEscapeSearchText.ts")],
+  [183, "WorkflowStepMessage", () => import("./Migrations/183_WorkflowStepMessage.ts")],
   [
     184,
-    "LatestAuthoredMessageIndex",
-    () => import("./Migrations/184_LatestAuthoredMessageIndex.ts"),
+    "DeletedThreadCleanupClaims",
+    () => import("./Migrations/184_DeletedThreadCleanupClaims.ts"),
   ],
-  [185, "FewerEventIndexWrites", () => import("./Migrations/185_FewerEventIndexWrites.ts")],
-  [186, "ResumingMessageIndex", () => import("./Migrations/186_ResumingMessageIndex.ts")],
   [
-    187,
-    "RunningNativeSubagentIndex",
-    () => import("./Migrations/187_RunningNativeSubagentIndex.ts"),
+    185,
+    "LatestAuthoredMessageIndex",
+    () => import("./Migrations/185_LatestAuthoredMessageIndex.ts"),
   ],
+  [186, "FewerEventIndexWrites", () => import("./Migrations/186_FewerEventIndexWrites.ts")],
+  [187, "ResumingMessageIndex", () => import("./Migrations/187_ResumingMessageIndex.ts")],
   [
     188,
-    "RefreshMultilineInlineCodeSearchText",
-    () => import("./Migrations/188_RefreshMultilineInlineCodeSearchText.ts"),
+    "RunningNativeSubagentIndex",
+    () => import("./Migrations/188_RunningNativeSubagentIndex.ts"),
   ],
   [
     189,
-    "SharedSessionSubagentIndexes",
-    () => import("./Migrations/189_SharedSessionSubagentIndexes.ts"),
+    "RefreshMultilineInlineCodeSearchText",
+    () => import("./Migrations/189_RefreshMultilineInlineCodeSearchText.ts"),
   ],
-  [190, "LaunchNotices", () => import("./Migrations/190_LaunchNotices.ts")],
+  [
+    190,
+    "SharedSessionSubagentIndexes",
+    () => import("./Migrations/190_SharedSessionSubagentIndexes.ts"),
+  ],
+  [191, "LaunchNotices", () => import("./Migrations/191_LaunchNotices.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -554,7 +556,7 @@ export const migrationManifest = migrationEntries.map(([id, name]) => [id, name]
 // Startup screens warn before steps that scan or rewrite every turn item, event, or message.
 const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
   60, 62, 64, 66, 68, 69, 72, 73, 81, 82, 85, 86, 88, 92, 94, 95, 99, 130, 133, 134, 139, 149, 153,
-  161, 163, 165, 168, 181, 184, 185, 186, 188,
+  161, 163, 165, 168, 182, 185, 186, 187, 189,
 ]);
 
 // The newest migration that can outlast the fixed 30-minute deadline of older service launchers on
@@ -646,14 +648,21 @@ export function checkMigrationHistory(
   }
 
   // Preview ids move before the migrator skips everything up to the highest recorded id.
-  const history =
+  const previewHistory =
     throughId < FIRST_V2_MIGRATION_ID ? recorded : reconciledV2PreviewHistory(recorded);
-  if (history === null) {
+  if (previewHistory === null) {
     return {
       reason:
         "Cannot upgrade V2 preview with unexpected later migrations. Start the build that wrote this database.",
     };
   }
+  // A fork retry row the check recognizes moves off the ledger, so validation and the migrator
+  // see the upstream history the fork recorded around it.
+  const forkRetry =
+    (previewHistory.at(-1)?.id ?? 0) <= throughId
+      ? forkRetryLedgerRow(previewHistory, manifestNames)
+      : undefined;
+  const history = forkRetry === undefined ? previewHistory : previewHistory.slice(0, -1);
   const latest = history.at(-1)?.id ?? 0;
   const names = new Map(history.map(({ id, name }) => [id, name]));
   for (const [id, name] of migrationManifest) {
@@ -665,7 +674,7 @@ export function checkMigrationHistory(
       };
     }
   }
-  return { history, latest, preview: history !== recorded };
+  return { forkRetry, history, latest, preview: previewHistory !== recorded };
 }
 
 export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId?: number) {
@@ -673,7 +682,7 @@ export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId
   const tables = yield* sql`
     SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
   `;
-  if (tables.length === 0) return { latest: 0, preview: false };
+  if (tables.length === 0) return { forkRetry: undefined, latest: 0, preview: false };
   const recorded = yield* sql<MigrationRow>`
     SELECT migration_id AS id, name FROM effect_sql_migrations ORDER BY migration_id
   `;
@@ -690,7 +699,7 @@ export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId
       "Database migration history diverges from this build; recorded migration ids are skipped, not reconciled by name.",
     ).pipe(Effect.annotateLogs({ divergent }));
   }
-  return { latest: result.latest, preview: result.preview };
+  return { forkRetry: result.forkRetry, latest: result.latest, preview: result.preview };
 });
 
 export const isDatabaseBusy = (cause: unknown) =>
@@ -726,12 +735,21 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   toMigrationInclusive,
 }: RunMigrationsOptions = {}) {
   const progress = yield* Effect.serviceOption(DatabaseMigrationProgress.DatabaseMigrationProgress);
-  const { latest: latestRecordedId, preview } = yield* checkMigrations(toMigrationInclusive);
+  const {
+    latest: latestRecordedId,
+    preview,
+    forkRetry,
+  } = yield* checkMigrations(toMigrationInclusive);
   // The desktop waits past its readiness budget until the finished line follows this one.
   if (preview || latestRecordedId < (toMigrationInclusive ?? BUILD_MIGRATION_HEAD)) {
     yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
   }
   const previewMigrations = preview ? yield* reconcileV2PreviewMigration() : [];
+  // Runs once on its own condition, like the preview reconciler above, and before any pending
+  // migration so the displaced upstream migration replays onto the fork's schema.
+  if (forkRetry !== undefined) {
+    yield* reconcileForkRetryMigration(forkRetry, manifestNames);
+  }
   const pending = migrationEntries.filter(
     ([id]) =>
       id > latestRecordedId && (toMigrationInclusive === undefined || id <= toMigrationInclusive),

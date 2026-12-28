@@ -32,6 +32,7 @@ import {
   formatSelectedEffort,
   isBackgroundWorkStopPending,
   presentRunStop,
+  sidebarBackgroundActivity,
   threadRuntimeHasInterruptibleRun,
   deriveThreadPendingBackgroundTasks,
 } from "./threadExecution.ts";
@@ -503,6 +504,26 @@ describe("isBackgroundWorkStopPending", () => {
       false,
     );
   });
+});
+
+it("retires the watch label when checks finish, work resumes or the user must act", () => {
+  const watches = [395, 396].map((number) => ({
+    taskId: `pull-request-watch:github.com/acme/app#${number}`,
+    kind: "monitor" as const,
+    description: `Watching pull request #${number}`,
+    awaited: true as const,
+  }));
+  expect(sidebarBackgroundActivity("waiting", watches, undefined)?.label).toBe("#395, #396");
+  expect(
+    sidebarBackgroundActivity(
+      "waiting",
+      watches.map(({ taskId, kind }) => ({ taskId, kind })),
+      undefined,
+    ),
+  ).toBeNull();
+  for (const status of ["working", "input", "approval", "action", "failed", "ready"]) {
+    expect(sidebarBackgroundActivity(status, watches, undefined)).toBeNull();
+  }
 });
 
 describe("deriveThreadPendingBackgroundTasks", () => {

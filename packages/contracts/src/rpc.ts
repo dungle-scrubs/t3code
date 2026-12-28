@@ -430,6 +430,8 @@ import {
   ServerProcessResourceHistoryResult,
   ServerSignalProcessInput,
   ServerSignalProcessResult,
+  SummarizeWorkingActivityInput,
+  SummarizeWorkingActivityResult,
   ServerSetTelemetryTierInput,
   ServerReportClientErrorInput,
   ServerTelemetryStatus,
@@ -705,6 +707,7 @@ export const WS_METHODS = {
   serverSetTelemetryTier: "server.setTelemetryTier",
   serverReportClientError: "server.reportClientError",
   serverListTextGeneratorModels: "server.listTextGeneratorModels",
+  serverSummarizeWorkingActivity: "server.summarizeWorkingActivity",
   serverPrepareTriage: "server.prepareTriage",
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",
@@ -1358,6 +1361,12 @@ const WsServerListTextGeneratorModelsRpc = Rpc.make(WS_METHODS.serverListTextGen
   payload: ListTextGeneratorModelsInput,
   success: ListTextGeneratorModelsResult,
   error: Schema.Union([TextGeneratorError, EnvironmentAuthorizationError]),
+});
+
+const WsServerSummarizeWorkingActivityRpc = Rpc.make(WS_METHODS.serverSummarizeWorkingActivity, {
+  payload: SummarizeWorkingActivityInput,
+  success: SummarizeWorkingActivityResult,
+  error: EnvironmentAuthorizationError,
 });
 
 const WsServerPrepareTriageRpc = Rpc.make(WS_METHODS.serverPrepareTriage, {
@@ -2900,6 +2909,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerSetTelemetryTierRpc,
   WsServerReportClientErrorRpc,
   WsServerListTextGeneratorModelsRpc,
+  WsServerSummarizeWorkingActivityRpc,
   WsServerPrepareTriageRpc,
   WsServerGetUsageSummaryRpc,
   WsServerRefreshUsageRatesRpc,

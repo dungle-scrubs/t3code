@@ -11,7 +11,6 @@ import {
   type ThreadListStatusInput,
   waitsOnlyOnUserAction,
 } from "@t3tools/client-runtime/state/thread-status";
-import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { threadPullRequestSearchTerms } from "@t3tools/shared/threadPullRequests";
 import * as React from "react";
 import { type M, mSource, msg } from "gt-react";
@@ -61,6 +60,7 @@ import {
   isRecentThreadSwitcherOpen,
   subscribeToRecentThreadSwitcherOpen,
 } from "./recentThreads/recentThreadVisitsStore";
+import { backgroundWorkShowsActivity } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 
 export function shouldNavigateAfterThreadPark(input: {
   readonly threadKey: string;
@@ -1358,7 +1358,7 @@ export function resolveThreadStatusPill(input: {
 
   if (hasUnseenPermissionDenial(thread)) return needsYou;
 
-  if (backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])) return waiting;
+  if (backgroundWorkShowsActivity(thread.pendingBackgroundTasks ?? [])) return waiting;
 
   const hasPlanReadyPrompt =
     !thread.hasPendingUserInput &&

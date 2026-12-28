@@ -3,9 +3,11 @@ import { ProviderThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   backgroundWorkHoldsCompletion,
+  backgroundWorkShowsActivity,
   derivePendingBackgroundWork,
   deriveRunningSubagentCount,
   monitorHoldsWakeCompletion,
+  runningBackgroundActivity,
 } from "./orchestrationV2PendingBackgroundWork.ts";
 
 describe("backgroundWorkHoldsCompletion", () => {
@@ -16,6 +18,17 @@ describe("backgroundWorkHoldsCompletion", () => {
   ] as const)("with %s pending, holds completion: %s", (_case, holds, tasks) => {
     expect(backgroundWorkHoldsCompletion(tasks)).toBe(holds);
   });
+});
+
+it("shows measured progress for a running agent and does not infer it from prose", () => {
+  const item = { id: "index", type: "subagent", status: "running", title: "Index files" } as const;
+  const activity = (progress: string) =>
+    runningBackgroundActivity([], null, [{ ...item, progress }]);
+  expect(activity("420/1000")).toMatchObject({ description: "Index files", progressPercent: 42 });
+  expect(activity("12.5%")?.progressPercent).toBe(12.5);
+  for (const value of ["1/0", "1000/1", "retry 1/2", ""])
+    expect(activity(value)?.progressPercent).toBeUndefined();
+  expect(runningBackgroundActivity([], null, [{ ...item, status: "completed" }])).toBeNull();
 });
 
 describe("derivePendingBackgroundWork", () => {
@@ -153,7 +166,40 @@ describe("derivePendingBackgroundWork", () => {
     ]);
   });
 
-  it("includes nonterminal turn items and excludes completed ones", () => {
+  it.each([
+    ["/bin/zsh -lc 'pnpm web --port 4173 --db sample.sqlite'", false],
+    ["npm run dev", false],
+    ["python manage.py runserver", false],
+    ["bin/rails server", false],
+    ["php artisan serve", false],
+    ["npm run dev:test", true],
+    ["vite build", true],
+    ["vite --help", true],
+    ["pnpm web --port 4173 && npm test", true],
+    ["npm test --port 4173", true],
+    ["echo pnpm web --port 4173", true],
+  ] as const)("keeps %s controllable after the turn, shows activity: %s", (input, holds) => {
+    const tasks = derivePendingBackgroundWork({
+      latestRun: { id: "run-1" as never, ordinal: 1, status: "completed" },
+      providerThreads: [],
+      turnItems: [
+        {
+          id: "web",
+          type: "command_execution",
+          completionWake: "always",
+          status: "running",
+          title: null,
+          input,
+        },
+      ],
+    });
+    expect(tasks).toMatchObject([{ taskId: "web", kind: "command", description: input }]);
+    expect(backgroundWorkHoldsCompletion(tasks)).toBe(true);
+    expect(backgroundWorkShowsActivity(tasks)).toBe(holds);
+    expect(backgroundWorkShowsActivity([...tasks, { kind: "command", awaited: true }])).toBe(true);
+  });
+
+  it("keeps wake-on-completion commands awaited only while running", () => {
     const tasks = derivePendingBackgroundWork({
       latestRun: { id: "run-1" as never, ordinal: 1, status: "completed" },
       providerThreads: [{ id: "pt-1" as never }],
@@ -161,6 +207,7 @@ describe("derivePendingBackgroundWork", () => {
         {
           id: "item-1" as never,
           type: "command_execution",
+          completionWake: "always",
           status: "running",
           title: "npm test",
           nativeItemRef: { nativeId: "cmd-1" },
@@ -169,6 +216,7 @@ describe("derivePendingBackgroundWork", () => {
         {
           id: "item-2" as never,
           type: "command_execution",
+          completionWake: "always",
           status: "completed",
           title: "done",
           nativeItemRef: { nativeId: "cmd-2" },
@@ -176,7 +224,9 @@ describe("derivePendingBackgroundWork", () => {
         },
       ],
     });
-    expect(tasks).toEqual([{ taskId: "cmd-1", description: "npm test", kind: "command" }]);
+    expect(tasks).toEqual([
+      { taskId: "cmd-1", description: "npm test", kind: "command", awaited: true },
+    ]);
   });
 
   it("excludes Grok persistent monitors", () => {
@@ -310,6 +360,25 @@ describe("derivePendingBackgroundWork kinds", () => {
       },
       { taskId: "cmd", description: "npm test", kind: "command" },
     ]);
+  });
+
+  it("holds a completed run until the scheduled retry starts or is cleared", () => {
+    const input = {
+      latestRun: { id: "run-1" as never, ordinal: 1, status: "completed" },
+      providerThreads: [],
+      turnItems: [],
+      awaitedRetries: [
+        { id: "verification", title: "Verify build", nextRunAt: "2026-12-16T06:45:00Z" },
+      ],
+    } as const;
+    expect(backgroundWorkHoldsCompletion(derivePendingBackgroundWork(input))).toBe(true);
+    expect(derivePendingBackgroundWork({ ...input, hasActiveRun: true })).toEqual([]);
+    expect(derivePendingBackgroundWork({ ...input, awaitedRetries: [] })).toEqual([]);
+    for (const status of ["failed", "interrupted", "cancelled"] as const) {
+      expect(
+        derivePendingBackgroundWork({ ...input, latestRun: { ...input.latestRun, status } }),
+      ).toEqual([]);
+    }
   });
 
   describe("pull request watches", () => {

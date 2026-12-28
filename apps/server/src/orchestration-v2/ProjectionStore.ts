@@ -15,6 +15,7 @@ import {
   TurnItemId,
   NodeId,
   ProjectId,
+  ScheduledTaskId,
 } from "@t3tools/contracts/baseSchemas";
 import { type GuestShareListResult, pendingGuestMessageCount } from "@t3tools/contracts/guestShare";
 import {
@@ -81,7 +82,10 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ProviderRequestKind } from "@t3tools/contracts/providerPolicy";
-import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
+import {
+  applyThreadPullRequestLinkUpdate,
+  threadPullRequestsOf,
+} from "../sourceControl/threadPullRequests.ts";
 import { projectTurnItemForWire } from "./WireProjection.ts";
 import * as Digest from "effect/crypto/Digest";
 import * as Stream from "effect/Stream";
@@ -99,7 +103,6 @@ import {
   threadErrorSummary,
   usageLimitRunPresentedAsLatest,
 } from "@t3tools/shared/orchestrationV2ThreadError";
-import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import {
   anchorsModelSwitch,
   isModelSwitchCandidate,
@@ -113,6 +116,7 @@ import {
   deriveBlockedOnThreadWait,
   derivePendingBackgroundWork,
   deriveRunningSubagentCount,
+  runningBackgroundActivity,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -1071,6 +1075,12 @@ export interface ProjectionStoreV2Shape {
     Effect.Effect<OrchestrationV2ThreadShellSnapshot, ProjectionStoreV2Error>,
     ProjectionStoreV2Error
   >;
+  readonly getAwaitedRetries: (
+    threadId: ThreadId,
+  ) => Effect.Effect<
+    NonNullable<OrchestrationV2AppThread["awaitedRetries"]>,
+    ProjectionStoreV2Error
+  >;
   readonly getThreadShell: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2ThreadShell | null, ProjectionStoreV2Error>;
@@ -1905,6 +1915,7 @@ type ShellThreadRow = {
   readonly latest_run_quiet_tools_json: string | null;
   readonly latest_run_permission_denied: number;
   readonly active_run_id: string | null;
+  readonly active_retry_title: string | null;
   readonly active_run_status: string | null;
   readonly handoff_blocked: number;
   readonly activity_run_status: string | null;
@@ -2126,6 +2137,7 @@ const SweepThread = OrchestrationV2AppThreadJsonSchema.mapFields((fields) => ({
   snoozedUntil: fields.snoozedUntil,
   snoozedAt: fields.snoozedAt,
   lastSnoozeWakeAt: fields.lastSnoozeWakeAt,
+  awaitedRetries: fields.awaitedRetries,
 }));
 const decodeSweepThread = Schema.decodeUnknownEffect(Schema.fromJsonString(SweepThread));
 
@@ -2674,6 +2686,7 @@ export function threadShellFromProjection(
     turnItems: projection.turnItems,
     activeProviderThreadId: projection.thread.activeProviderThreadId,
     runs,
+    awaitedRetries: projection.thread.awaitedRetries,
     pullRequests: projection.thread.pullRequests,
   });
   const runningSubagentCount = deriveRunningSubagentCount({
@@ -2772,6 +2785,15 @@ export function threadShellFromProjection(
     hasActionableProposedPlan: projection.plans.some(
       (plan) => plan.kind === "proposed_plan" && plan.status === "active",
     ),
+    ...(activeRun === null
+      ? {}
+      : {
+          backgroundActivity: runningBackgroundActivity(
+            projection.providerThreads,
+            projection.thread.activeProviderThreadId,
+            projection.turnItems,
+          ),
+        }),
     pendingBackgroundTasks: [...pendingBackgroundTasks],
     ...(runningSubagentCount > 0 || pendingBackgroundTasks.some((task) => task.kind === "subagent")
       ? { runningSubagentCount }
@@ -2966,6 +2988,7 @@ type ShellThreadState = {
   readonly latestUserAuthoredMessageAt: DateTime.Utc | null;
   readonly hasActionableProposedPlan: boolean;
   readonly pendingBackgroundTasks: OrchestrationV2ThreadShell["pendingBackgroundTasks"];
+  readonly backgroundActivity: OrchestrationV2ThreadShell["backgroundActivity"];
   readonly runningSubagentCount: number;
   readonly providerInstanceHistory: OrchestrationV2ThreadShell["providerInstanceHistory"];
   readonly goal: OrchestrationV2ThreadShell["goal"];
@@ -3063,6 +3086,9 @@ function shellFromState(input: {
     latestUserMessageAt: input.state.latestUserMessageAt,
     latestUserAuthoredMessageAt: input.state.latestUserAuthoredMessageAt,
     hasActionableProposedPlan: input.state.hasActionableProposedPlan,
+    ...(input.state.backgroundActivity === undefined
+      ? {}
+      : { backgroundActivity: input.state.backgroundActivity }),
     pendingBackgroundTasks: input.state.pendingBackgroundTasks,
     ...(input.state.runningSubagentCount > 0 ||
     (input.state.pendingBackgroundTasks?.some((task) => task.kind === "subagent") ?? false)
@@ -13473,6 +13499,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ${permissionDeniedShellRun("presented")} AS latest_run_permission_denied,
               active.run_id AS active_run_id,
               active.status AS active_run_status,
+              CASE WHEN active.run_id IS NOT NULL THEN (
+                SELECT task.title FROM orchestration_v2_projection_messages prompt
+                JOIN scheduled_tasks task ON task.task_id = json_extract(prompt.payload_json, '$.scheduledTaskId')
+                WHERE prompt.message_id = json_extract(active.payload_json, '$.userMessageId')
+                  AND task.thread_id = t.thread_id AND task.awaited_retry = 1 AND task.enabled = 1
+              ) END AS active_retry_title,
               -- Mirrors ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES over every run, held ones too.
               EXISTS (
                 SELECT 1 FROM orchestration_v2_projection_runs r
@@ -14111,6 +14143,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     turnItems: pendingTurnItemsByThreadId.get(thread.id) ?? [],
                     activeProviderThreadId: thread.activeProviderThreadId,
                     hasActiveRun: false,
+                    awaitedRetries: thread.awaitedRetries,
                     pullRequests: thread.pullRequests,
                   }),
                 } satisfies ProjectionSettlementCandidate;
@@ -14371,6 +14404,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             turnItems: pendingTurnItems,
             activeProviderThreadId: thread.activeProviderThreadId,
             hasActiveRun: row.active_run_id !== null,
+            awaitedRetries: thread.awaitedRetries,
             pullRequests: thread.pullRequests,
           }),
         ];
@@ -14413,6 +14447,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           latestUserAuthoredMessageAt,
           hasActionableProposedPlan: row.has_actionable_proposed_plan === 1,
           pendingBackgroundTasks,
+          backgroundActivity:
+            row.active_run_id === null
+              ? undefined
+              : (runningBackgroundActivity(
+                  providerThreads,
+                  thread.activeProviderThreadId,
+                  pendingTurnItems.filter((item) => item.owedDelivery !== true),
+                ) ??
+                (row.active_retry_title
+                  ? {
+                      kind: "background_task" as const,
+                      taskId: row.active_run_id,
+                      description: row.active_retry_title,
+                    }
+                  : null)),
           runningSubagentCount,
           providerInstanceHistory: providerInstanceHistoryForShell({
             threadId: thread.id,
@@ -14625,6 +14674,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     `;
     const mayBeLiveSql = sql`
       t.thread_id IN (${liveRunThreadIds})
+      OR t.thread_id IN (SELECT thread_id FROM scheduled_tasks
+        WHERE awaited_retry = 1 AND enabled = 1 AND next_run_at IS NOT NULL)
       -- Matches migration 079's partial index: an open delegated completion delivery can hold a
       -- completed parent in running until its wake run starts.
       OR t.thread_id IN (
@@ -15381,6 +15432,23 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       listActiveThreadPage: readOnReader(listActiveThreadPage),
       readShellSnapshot: readOnReader(readShellSnapshot),
       listOlderSettledThreads: readOnReader(listOlderSettledThreads),
+      getAwaitedRetries: (threadId) =>
+        sql<{
+          task_id: string;
+          title: string;
+          next_run_at: string;
+        }>`SELECT task_id, title, next_run_at FROM scheduled_tasks
+          WHERE thread_id = ${threadId} AND awaited_retry = 1 AND enabled = 1 AND next_run_at IS NOT NULL
+          ORDER BY next_run_at, task_id`.pipe(
+          Effect.map((rows) =>
+            rows.map((row) => ({
+              id: ScheduledTaskId.make(row.task_id),
+              title: row.title,
+              nextRunAt: row.next_run_at,
+            })),
+          ),
+          Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
+        ),
       getThreadShell: readOnReader(getThreadShell),
       hasProviderThread: readOnReader(hasProviderThread),
       findGuestShareThreadId: readOnReader(findGuestShareThreadId),

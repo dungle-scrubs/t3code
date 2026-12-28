@@ -5,6 +5,8 @@ import {
   CommandId,
   EventId,
   MessageId,
+  NodeId,
+  PlanId,
   ProjectId,
   RunId,
   ScheduledTaskId,
@@ -36,7 +38,7 @@ import {
   type CapturedTurn,
   makeCapturingCodexAdapter,
 } from "../../testkit/CapturingCodexAdapter.ts";
-import { makeRun, makeThread } from "../../testkit/PersistenceFixtures.ts";
+import { makeMessage, makeRun, makeThread } from "../../testkit/PersistenceFixtures.ts";
 import {
   makeScheduledTaskServiceLayer,
   makeStubLaunchResult,
@@ -1131,6 +1133,148 @@ it.effect.each([
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+it.effect("only opted-in retries hold a completed thread and Stop pauses only those retries", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const projectId = ProjectId.make("project:test");
+    const threadId = ThreadId.make("thread:retry");
+    const layer = makeScheduledTaskServiceLayer({ sql });
+    yield* Effect.gen(function* () {
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const tasks = yield* ScheduledTaskService.ScheduledTaskService;
+      yield* seedThread(threadId, projectId);
+      const sink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const run = makeRun(threadId, RunId.make("run:retry"), now);
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("retry-run"),
+            type: "run.created",
+            threadId,
+            occurredAt: now,
+            payload: { ...run, status: "running", completedAt: null },
+          },
+          {
+            id: EventId.make("retry-message"),
+            type: "message.updated",
+            threadId,
+            occurredAt: now,
+            payload: makeMessage(threadId, run.userMessageId, now, { runId: run.id, role: "user" }),
+          },
+          {
+            id: EventId.make("retry-plan"),
+            type: "plan.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              id: PlanId.make("plan:retry"),
+              threadId,
+              runId: run.id,
+              nodeId: NodeId.make("node:retry"),
+              kind: "todo_list",
+              status: "active",
+              steps: [{ id: "verify", text: "Verify", status: "pending" }],
+            },
+          },
+        ],
+      });
+      const save = (name: string, awaitedRetry?: boolean) =>
+        tasks.upsert({
+          id: ScheduledTaskId.make(name),
+          title: name,
+          prompt: "Check capacity",
+          enabled: true,
+          ...(awaitedRetry === undefined ? {} : { awaitedRetry }),
+          schedule: { type: "interval", everyMs: 900_000 },
+          projectId,
+          threadId,
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+      const ids = Effect.gen(function* () {
+        return (
+          (yield* threads.getThreadRecords(threadId, [])).thread.awaitedRetries?.map(
+            (retry) => retry.id,
+          ) ?? []
+        );
+      });
+      yield* save("reminder");
+      assert.deepStrictEqual(yield* ids, []);
+      const { task } = yield* save("retry", true);
+      assert.isTrue(task.awaitedRetry);
+      if (!task.nextRunAt) throw new Error("Expected the next retry time");
+      assert.deepStrictEqual((yield* threads.getThreadShell(threadId))?.pendingBackgroundTasks, []);
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("retry-complete"),
+            type: "run.updated",
+            threadId,
+            occurredAt: now,
+            payload: run,
+          },
+        ],
+      });
+      yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+      assert.deepStrictEqual((yield* threads.getThreadShell(threadId))?.pendingBackgroundTasks, [
+        {
+          taskId: "scheduled-retry:retry",
+          kind: "background_task",
+          awaited: true,
+          description: "retry",
+          nextRetryAt: task.nextRunAt,
+        },
+      ]);
+      assert.lengthOf((yield* threads.getThreadRecords(threadId, ["runs"])).runs, 1);
+      assert.deepStrictEqual(yield* ids, [task.id]);
+      yield* tasks.setEnabled({ id: task.id, enabled: false });
+      assert.deepStrictEqual(yield* ids, []);
+      yield* tasks.setEnabled({ id: task.id, enabled: true });
+      assert.deepStrictEqual(yield* ids, [task.id]);
+      yield* tasks.delete({ id: task.id });
+      assert.deepStrictEqual(yield* ids, []);
+      yield* save("retry", true);
+    }).pipe(Effect.provide(layer));
+    yield* Effect.gen(function* () {
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const tasks = yield* ScheduledTaskService.ScheduledTaskService;
+      assert.lengthOf((yield* threads.getThreadShell(threadId))?.pendingBackgroundTasks ?? [], 1);
+      assert.lengthOf((yield* threads.getThreadRecords(threadId, ["runs"])).runs, 1);
+      yield* threads.dispatch({
+        type: "thread.stop",
+        threadId,
+        commandId: CommandId.make("stop-retry"),
+      });
+      // A timer already claimed the retry, but Stop reached the thread first.
+      const rejected = yield* Effect.flip(
+        threads.sendToThread({
+          commandId: CommandId.make("late-retry"),
+          projectId,
+          threadId,
+          messageId: MessageId.make("message:late-retry"),
+          scheduledTaskId: ScheduledTaskId.make("retry"),
+          requireAwaitedRetry: true,
+          text: "Retry verification",
+          attachments: [],
+          createdBy: "agent",
+          creationSource: "web",
+          mode: "auto",
+        }),
+      );
+      assert.equal(rejected._tag, "OrchestratorDispatchError");
+      assert.lengthOf((yield* threads.getThreadRecords(threadId, ["runs"])).runs, 1);
+      assert.deepStrictEqual((yield* threads.getThreadShell(threadId))?.pendingBackgroundTasks, []);
+      assert.deepStrictEqual(
+        (yield* tasks.list()).tasks.filter((t) => t.enabled).map((t) => t.title),
+        ["reminder"],
+      );
+    }).pipe(Effect.provide(makeScheduledTaskServiceLayer({ sql })));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect("a one-time task is removed once its turn completes", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(Date.parse("2026-11-01T07:00:00.000Z"));
@@ -1145,6 +1289,7 @@ it.effect("a one-time task is removed once its turn completes", () =>
       yield* seedThread(threadId, projectId);
       const { task } = yield* service.upsert({
         id: ScheduledTaskId.make("task:once"),
+        awaitedRetry: true,
         title: "Release notes",
         prompt: "Draft the release notes",
         enabled: true,
@@ -1172,6 +1317,10 @@ it.effect("a one-time task is removed once its turn completes", () =>
       assert.isNull(Option.getOrThrow(yield* Fiber.join(recorded))?.nextRunAt);
       const { runs } = yield* threadManagement.getThreadRecords(threadId, ["runs"]);
       const run = runs[0]!;
+      assert.equal(
+        (yield* threadManagement.getThreadShell(threadId))?.backgroundActivity?.description,
+        "Release notes",
+      );
       const completedAt = yield* DateTime.now;
       yield* eventSink.write({
         events: [
@@ -1185,6 +1334,10 @@ it.effect("a one-time task is removed once its turn completes", () =>
         ],
       });
       yield* Fiber.join(gone);
+      assert.deepStrictEqual(
+        (yield* threadManagement.getThreadRecords(threadId, [])).thread.awaitedRetries ?? [],
+        [],
+      );
       assert.lengthOf((yield* service.list()).tasks, 0);
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),

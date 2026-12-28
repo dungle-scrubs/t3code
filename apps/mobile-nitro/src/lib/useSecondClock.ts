@@ -1,4 +1,4 @@
-import { durationClock, secondTick } from "@t3tools/client-runtime/clock";
+import { durationClock, minuteTick, secondTick } from "@t3tools/client-runtime/clock";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useMemo, useSyncExternalStore } from "react";
 
@@ -18,6 +18,12 @@ export function useElapsedClock(environmentId: EnvironmentId, startedAtMs: numbe
     [environmentId, startedAtMs],
   );
   return useClock(clock, startedAtMs !== null);
+}
+
+/** Epoch ms floored to the minute, for labels that read the wall clock. */
+export function useMinuteClockMs(): number {
+  const minute = useSyncExternalStore(minuteTick.subscribe, minuteTick.getSnapshot);
+  return Date.parse(`${minute}:00Z`);
 }
 
 function useClock(
