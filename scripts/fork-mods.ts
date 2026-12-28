@@ -28,6 +28,7 @@ export const MODS: readonly Mod[] = [
   { branch: "mod/sidebar-shelves", needs: ["mod/awaited-work"] },
   { branch: "mod/composer-status", needs: ["mod/thread-purpose", "mod/pr-watch"] },
   { branch: "mod/group-chat", needs: ["mod/thread-purpose"] },
+  { branch: "mod/external-browser", needs: [] },
 ];
 
 export interface MergedTree {

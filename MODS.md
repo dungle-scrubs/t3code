@@ -3,7 +3,7 @@
 This repository is an unofficial fork of [T3 Code](https://github.com/pingdotgg/t3code). It is not
 affiliated with, endorsed by, or maintained by T3 Tools, Inc.
 
-The fork's `main` branch carries all of its changes at once. Nine of those changes are also kept on
+The fork's `main` branch carries all of its changes at once. Ten of those changes are also kept on
 a branch of their own, on top of upstream `main`, so you can take one without the rest. Those
 branches are the mods.
 
@@ -18,6 +18,7 @@ branches are the mods.
 | [Sidebar shelves](#sidebar-shelves)           | `mod/sidebar-shelves`     | `mod/awaited-work`                   |
 | [Composer status line](#composer-status-line) | `mod/composer-status`     | `mod/thread-purpose`, `mod/pr-watch` |
 | [Group chat](#group-chat)                     | `mod/group-chat`          | `mod/thread-purpose`                 |
+| [External browser](#external-browser)         | `mod/external-browser`    | upstream                             |
 
 A branch that builds on another already contains it.
 
@@ -95,6 +96,14 @@ Guest models join a thread and reply to each other and to you. A participant on 
 ![A thread where three models reply to each other](docs/mods/group-chat.png)
 
 Branch `mod/group-chat`. Its diff includes `mod/thread-purpose`. [Read the diff](https://github.com/pingdotgg/t3code/compare/main...dungle-scrubs:t3code:mod/group-chat) or [get it as a patch](https://github.com/pingdotgg/t3code/compare/main...dungle-scrubs:t3code:mod/group-chat.diff).
+
+## External browser
+
+The desktop app opens links in the browser you choose instead of the system default: an app such as Zen, or a command that gets the link, such as one that opens it in a browser an agent drives. Link menus name that browser, as in "Open in Zen".
+
+![The External browser setting set to the Zen app](docs/mods/external-browser.png)
+
+Branch `mod/external-browser`. [Read the diff](https://github.com/pingdotgg/t3code/compare/main...dungle-scrubs:t3code:mod/external-browser) or [get it as a patch](https://github.com/pingdotgg/t3code/compare/main...dungle-scrubs:t3code:mod/external-browser.diff).
 
 ## Using a mod
 

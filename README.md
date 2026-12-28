@@ -1,4 +1,4 @@
-> This is an unofficial fork of [T3 Code](https://github.com/pingdotgg/t3code). Nine of its changes are each on a branch of their own, listed with screenshots in [MODS.md](./MODS.md).
+> This is an unofficial fork of [T3 Code](https://github.com/pingdotgg/t3code). Ten of its changes are each on a branch of their own, listed with screenshots in [MODS.md](./MODS.md).
 
 <p align="center">
   <a href="https://t3.codes">
