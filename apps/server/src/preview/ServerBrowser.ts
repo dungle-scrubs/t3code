@@ -1192,6 +1192,7 @@ const make = Effect.gen(function* () {
     ),
   );
 
+  let shuttingDown = false;
   const dropTab = (tab: ServerTab, closeSession: boolean, reopening = false) => {
     const key = tabKey(tab.threadId, tab.tabId);
     if (tabs.get(key) !== tab) return;
@@ -1229,7 +1230,7 @@ const make = Effect.gen(function* () {
     void tab.recording?.encoder.close().catch(Function.constVoid);
     void NodeFSP.rm(downloadDir(tab), { recursive: true, force: true }).catch(Function.constVoid);
     reportLiveTabs();
-    if (closeSession) {
+    if (closeSession && !shuttingDown) {
       runFork(manager.close({ threadId: tab.threadId, tabId: tab.tabId }).pipe(Effect.ignore));
     }
   };
@@ -4450,6 +4451,8 @@ const make = Effect.gen(function* () {
   );
   yield* Effect.addFinalizer(() =>
     Effect.promise(async () => {
+      // Pages closing with the browser are not tabs the user closed; their sessions reopen next start.
+      shuttingDown = true;
       await contexts.close();
     }),
   );

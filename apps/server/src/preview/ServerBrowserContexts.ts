@@ -285,6 +285,10 @@ export class ServerBrowserContexts {
       headless: true,
       // Only an explicit operator opt-out disables sandboxing. Launch errors never do.
       chromiumSandbox: !sandboxDisabled(env),
+      // The server's shutdown closes the browser; Playwright's own handlers would close it first,
+      // and its pages would close their tabs as though the user had.
+      handleSIGINT: false,
+      handleSIGTERM: false,
     };
   }
 

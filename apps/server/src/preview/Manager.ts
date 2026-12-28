@@ -29,6 +29,8 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
+import * as PreviewSessionStore from "./PreviewSessionStore.ts";
+
 export class PreviewManager extends Context.Service<
   PreviewManager,
   {
@@ -124,8 +126,23 @@ const currentIsoTimestamp = DateTime.now.pipe(Effect.map(DateTime.formatIso));
 export const make = Effect.gen(function* PreviewManagerMake() {
   const random = yield* SecureRandom.SecureRandom;
   const serverEpoch = yield* random.uuidV4();
-  const stateRef = yield* SynchronizedRef.make<ManagerState>(initialState);
+  const store = yield* PreviewSessionStore.PreviewSessionStore;
+  const restored = store === null ? [] : yield* store.load;
+  // Restored tabs keep their ids, so clients' saved panel tabs find them again.
+  const stateRef = yield* SynchronizedRef.make<ManagerState>({
+    sessions: new Map(
+      restored.map((snapshot) => [compositeKey(snapshot.threadId, snapshot.tabId), snapshot]),
+    ),
+    revision: initialState.revision,
+  });
   const eventsPubSub = yield* PubSub.unbounded<PreviewEvent>();
+  if (store !== null) {
+    yield* PreviewSessionStore.saveOnChange(
+      store,
+      eventsPubSub,
+      SynchronizedRef.get(stateRef).pipe(Effect.map((state) => state.sessions.values())),
+    );
+  }
   const events: Stream.Stream<PreviewEvent> = Stream.fromPubSub(eventsPubSub);
   const beforeClose = new Set<
     (snapshots: ReadonlyArray<PreviewSessionSnapshot>) => Effect.Effect<void>
