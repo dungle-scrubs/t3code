@@ -23,6 +23,13 @@ describe("splitCommandTemplate", () => {
     );
   });
 
+  it("keeps backslashes in Windows paths", () => {
+    assert.deepStrictEqual(
+      splitCommandTemplate(`"C:\\Program Files\\Chrome\\chrome.exe" --new-window`),
+      ["C:\\Program Files\\Chrome\\chrome.exe", "--new-window"],
+    );
+  });
+
   it("rejects an unterminated quote", () => {
     assert.isNull(splitCommandTemplate(`bt "launch`));
   });
@@ -50,6 +57,11 @@ describe("resolveExternalBrowserLaunch", () => {
     assert.deepStrictEqual(
       launch(settings("command", "bt launch -- {url}")),
       Option.some({ file: "bt", args: ["launch", "--", URL] }),
+    );
+    const odd = "https://example.com/?value=$&$1$$";
+    assert.deepStrictEqual(
+      resolveExternalBrowserLaunch(settings("command", "bt launch -- {url}"), odd, "darwin"),
+      Option.some({ file: "bt", args: ["launch", "--", odd] }),
     );
     assert.deepStrictEqual(
       launch(settings("command", "my-browser")),

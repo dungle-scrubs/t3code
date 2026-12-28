@@ -32,5 +32,6 @@ export function openInExternalBrowserLabel(
   if (isElectron && settings.externalBrowser === "command") {
     return m(msg("Open in external browser"));
   }
-  return m(msg("Open in default browser"));
+  // The web app can only open a tab in the browser it runs in.
+  return isElectron ? m(msg("Open in default browser")) : m(msg("Open in new tab"));
 }

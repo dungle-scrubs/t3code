@@ -22,7 +22,10 @@ const URL_PLACEHOLDER = "{url}";
 // stays running past this has started the browser itself.
 const LAUNCH_EXIT_TIMEOUT = Duration.seconds(15);
 
-/** Splits a command template into argv, honouring quotes and backslashes. Null when unbalanced. */
+/**
+ * Splits a command template into argv, honouring quotes. A backslash escapes only a quote or a
+ * space, so Windows paths keep theirs. Null when a quote is left open.
+ */
 export function splitCommandTemplate(template: string): ReadonlyArray<string> | null {
   const args: string[] = [];
   let current = "";
@@ -33,7 +36,11 @@ export function splitCommandTemplate(template: string): ReadonlyArray<string> | 
     if (quote === "'") {
       if (char === "'") quote = null;
       else current += char;
-    } else if (char === "\\" && index + 1 < template.length && (quote === null || quote === '"')) {
+    } else if (
+      char === "\\" &&
+      (quote === null || quote === '"') &&
+      /["'\s]/.test(template.charAt(index + 1))
+    ) {
       index += 1;
       current += template.charAt(index);
       inArg = true;
@@ -83,7 +90,7 @@ export function resolveExternalBrowserLaunch(
       const [file, ...rest] = argv ?? [];
       if (file === undefined || file === "") return Option.none();
       const args = rest.some((arg) => arg.includes(URL_PLACEHOLDER))
-        ? rest.map((arg) => arg.replaceAll(URL_PLACEHOLDER, url))
+        ? rest.map((arg) => arg.replaceAll(URL_PLACEHOLDER, () => url))
         : [...rest, url];
       return Option.some({ file, args });
     }
@@ -138,8 +145,12 @@ const make = Effect.gen(function* () {
       );
       if (Option.isNone(command)) return yield* shell.openExternal(webUrl.value);
       const exitCode = yield* launch(command.value).pipe(
-        Effect.catch((cause) =>
-          Effect.logWarning("Could not start the external browser.", cause).pipe(Effect.as(-1)),
+        // The error's message carries argv, and so the link; log only what failed.
+        Effect.catch((error) =>
+          Effect.logWarning("Could not start the external browser.").pipe(
+            Effect.annotateLogs({ file: command.value.file, error: error._tag }),
+            Effect.as(-1),
+          ),
         ),
       );
       if (exitCode === 0) return true;

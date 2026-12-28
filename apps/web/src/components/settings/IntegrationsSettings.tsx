@@ -802,7 +802,7 @@ function ExternalBrowserSetting({ disabled }: { readonly disabled: boolean }) {
               if (next !== undefined) updateSettings({ externalBrowser: next });
             }}
           >
-            <SelectTrigger size="sm" className="w-full sm:w-40" aria-label={gt`External browser`}>
+            <SelectTrigger size="sm" className="w-full sm:w-52" aria-label={gt`External browser`}>
               <SelectValue>{m(EXTERNAL_BROWSER_KIND_LABELS[kind])}</SelectValue>
             </SelectTrigger>
             <SelectPopup align="end" alignItemWithTrigger={false}>
