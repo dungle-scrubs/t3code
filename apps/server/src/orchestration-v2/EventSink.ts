@@ -1372,6 +1372,21 @@ const layerBase: Layer.Layer<
             return { ...existing, committed: false as const, cancelledEffectIds: [] };
           }
 
+          // Stop and the scheduler must agree even if the server exits before publishing the event.
+          if (
+            input.commandType === "thread.stop" ||
+            (input.commandType === "run.interrupt" &&
+              input.events.some(
+                (event) =>
+                  event.type === "thread.metadata-updated" &&
+                  event.payload.awaitedRetries?.length === 0,
+              ))
+          ) {
+            yield* sql`UPDATE scheduled_tasks SET enabled = 0, next_run_at = NULL,
+              updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+              WHERE thread_id = ${input.threadId} AND awaited_retry = 1 AND enabled = 1`;
+          }
+
           // Maintenance can purge a deleted source. Only a fork can reuse a run
           // still shown by another live fork. A merge-back needs a live source.
           if (input.commandType === "thread.fork" || input.commandType === "thread.merge_back") {

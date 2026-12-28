@@ -91,6 +91,7 @@ import {
 } from "../../state/session";
 import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
 import { parseTimestampDate } from "../../timestampFormat";
+import { sidebarBackgroundActivity } from "@t3tools/client-runtime/state/thread-execution";
 import type { SidebarThreadSummary } from "../../types";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { cn } from "~/lib/utils";
@@ -152,6 +153,7 @@ import { useThreadRunningTerminalIds } from "../../state/terminalSessions";
 import { InlineButton } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import { Menu, MenuItem, MenuItemDetail, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
+import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import {
   SidebarThreadHostPressureIcon,
@@ -601,6 +603,7 @@ export function sidebarCardHeightRem(input: {
   bottomFolds: boolean;
   titleLine: Exclude<SidebarRowLine, "hidden">;
   reservesWrappedTitle: boolean;
+  activity?: boolean;
 }): number {
   return (
     (16 +
@@ -1126,6 +1129,59 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     lastVisitedAt,
     props.wokeAt,
     gt,
+  );
+  const activity = sidebarBackgroundActivity(
+    status,
+    thread.pendingBackgroundTasks,
+    thread.source?.backgroundActivity,
+    messages,
+  );
+  const activityLine = activity && (
+    <SharedTooltipTrigger
+      label={activity.title}
+      render={
+        <span
+          data-sidebar-activity=""
+          className="mt-0.5 flex h-5 min-w-0 shrink-0 items-center gap-1.5 text-xs text-info-foreground tabular-nums"
+        />
+      }
+    >
+      {activity.watches ? (
+        <PullRequestGlyph.pullRequest aria-hidden className="size-3.5 shrink-0" />
+      ) : activity.nextRetryAt ? (
+        <AlarmClockIcon aria-hidden className="size-3.5 shrink-0" />
+      ) : activity.percent !== null ? (
+        <svg
+          aria-hidden
+          viewBox="0 0 16 16"
+          fill="none"
+          className="size-3.5 shrink-0 -rotate-90 stroke-current stroke-2"
+        >
+          <circle cx="8" cy="8" r="6" opacity="0.22" />
+          <circle
+            cx="8"
+            cy="8"
+            r="6"
+            pathLength="100"
+            strokeDasharray={`${activity.percent} 100`}
+          />
+        </svg>
+      ) : (
+        <CircleDashedIcon aria-hidden className="size-3.5 shrink-0" />
+      )}
+      <span className="min-w-0 truncate">{activity.label}</span>
+      {activity.additional > 0 && <span className="shrink-0">+{activity.additional}</span>}
+      {activity.nextRetryAt ? (
+        <time className="ms-auto shrink-0 font-medium" dateTime={activity.nextRetryAt}>
+          {new Date(activity.nextRetryAt).toLocaleTimeString(undefined, {
+            hour: "2-digit",
+            minute: "2-digit",
+          })}
+        </time>
+      ) : activity.percent !== null ? (
+        <span className="ms-auto shrink-0 font-medium">{activity.percent}%</span>
+      ) : null}
+    </SharedTooltipTrigger>
   );
   const shouldRecede = shouldRecedeThreadListRow({
     status,
@@ -1884,6 +1940,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   // size like its contents do.
   const cardHeight = `${sidebarCardHeightRem({
     middleFolds,
+    activity: activity !== null,
     bottomFolds,
     titleLine,
     reservesWrappedTitle: titleWraps && !titleGrows,
@@ -1899,13 +1956,21 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     // sizes the content box, so the surface's hint leaves out its own block padding.
     const skipOffscreenClassName = cn(
       "[content-visibility:auto]",
-      metaLine !== null && multiline
-        ? outline
-          ? "[contain-intrinsic-size:auto_--spacing(10.5)]"
-          : "[contain-intrinsic-size:auto_--spacing(13.5)]"
-        : outline
-          ? "[contain-intrinsic-size:auto_--spacing(6)]"
-          : "[contain-intrinsic-size:auto_--spacing(9)]",
+      activity
+        ? metaLine !== null && multiline
+          ? outline
+            ? "[contain-intrinsic-size:auto_--spacing(16)]"
+            : "[contain-intrinsic-size:auto_--spacing(19)]"
+          : outline
+            ? "[contain-intrinsic-size:auto_--spacing(11.5)]"
+            : "[contain-intrinsic-size:auto_--spacing(14.5)]"
+        : metaLine !== null && multiline
+          ? outline
+            ? "[contain-intrinsic-size:auto_--spacing(10.5)]"
+            : "[contain-intrinsic-size:auto_--spacing(13.5)]"
+          : outline
+            ? "[contain-intrinsic-size:auto_--spacing(6)]"
+            : "[contain-intrinsic-size:auto_--spacing(9)]",
     );
     // Outline rows show no time, so the hover controls take their own room instead of covering
     // the traits at the end of the line.
@@ -1978,7 +2043,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               className={cn(
                 rowSurfaceClassName,
                 outline && skipOffscreenClassName,
-                multiline
+                multiline || activity
                   ? "flex flex-col justify-center px-2.5 py-1.5"
                   : "flex h-9 items-center gap-2.5 px-2.5",
                 // Lines titles up with the folder name, past its chevron and icon.
@@ -1995,7 +2060,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           }
         >
           {/* `contents` keeps one-line rows a single flex row. */}
-          <div className={multiline ? "flex h-6 min-w-0 items-center gap-2.5" : "contents"}>
+          <div
+            className={multiline || activity ? "flex h-6 min-w-0 items-center gap-2.5" : "contents"}
+          >
             {inFolder || !shows("projectIcon") ? null : (
               <span
                 className={cn(
@@ -2176,6 +2243,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {props.sweepAction !== null ? dragDestination : null}
           </div>
           {multiline ? metaLine : null}
+          {activityLine}
         </ThreadHoverCardTrigger>
       </li>
     );
@@ -2365,6 +2433,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             </div>
           )}
           {metaLine}
+          {activityLine}
         </div>
       </ThreadHoverCardTrigger>
     </li>

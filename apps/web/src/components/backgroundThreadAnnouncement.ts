@@ -1,7 +1,7 @@
 import type { RunId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2RunStatus } from "@t3tools/contracts/orchestrationV2";
 import {
-  backgroundWorkHoldsCompletion,
+  backgroundWorkShowsActivity,
   monitorHoldsWakeCompletion,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 
@@ -62,7 +62,7 @@ export function resolveBackgroundThreadRunStatus(thread: {
     status === "completed" &&
     (thread.source.latestRunStopRequested === true ||
       thread.source.latestRunQuiet === true ||
-      backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks) ||
+      backgroundWorkShowsActivity(thread.pendingBackgroundTasks) ||
       monitorHoldsWakeCompletion(thread.source))
   ) {
     return null;

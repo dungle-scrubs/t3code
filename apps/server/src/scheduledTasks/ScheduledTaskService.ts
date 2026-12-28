@@ -278,6 +278,7 @@ interface ScheduledTaskRow {
   readonly thread_id: string | null;
   readonly thread_mode: string;
   readonly send_mode: string;
+  readonly awaited_retry: number;
   readonly workspace_strategy_json: string;
   readonly model_selection_json: string;
   readonly runtime_mode: string;
@@ -507,6 +508,7 @@ const decodeRow = Effect.fnUntraced(
       threadId: row.thread_id,
       threadMode: row.thread_mode,
       sendMode: row.send_mode,
+      ...(row.awaited_retry === 1 ? { awaitedRetry: true } : {}),
       workspaceStrategy,
       modelSelection,
       runtimeMode: row.runtime_mode,
@@ -644,10 +646,61 @@ export const layer = Layer.effect(
     const changesPubSub = yield* PubSub.sliding<void>(1);
     const dueTasks = DueHint.make();
     const pendingWebhooks = DueHint.make();
+    // Reconcile both ways, including a crash between a schedule write and its thread event.
+    // Each side scans only its partial index. The command re-reads under the thread lock.
+    const refreshScheduledRetries = Effect.fn("ScheduledTaskService.refreshScheduledRetries")(
+      function* () {
+        const changed = yield* sql<{ thread_id: ThreadId }>`
+        WITH wanted AS (
+          SELECT thread_id, task_id, title, next_run_at FROM scheduled_tasks
+          WHERE awaited_retry = 1 AND enabled = 1 AND next_run_at IS NOT NULL
+        ), shown AS (
+          SELECT t.thread_id, json_extract(retry.value, '$.id'), json_extract(retry.value, '$.title'),
+            json_extract(retry.value, '$.nextRunAt')
+          FROM orchestration_v2_projection_threads t, json_each(t.payload_json, '$.awaitedRetries') retry
+          WHERE CASE WHEN json_valid(t.payload_json) THEN json_type(t.payload_json, '$.awaitedRetries[0]') END IS NOT NULL
+        )
+        SELECT thread_id FROM (
+          SELECT thread_id FROM (SELECT * FROM wanted EXCEPT SELECT * FROM shown)
+          UNION SELECT thread_id FROM (SELECT * FROM shown EXCEPT SELECT * FROM wanted)
+        ) JOIN orchestration_v2_projection_threads USING(thread_id)
+        WHERE deleted_at IS NULL
+      `;
+        for (const { thread_id: threadId } of changed) {
+          yield* Effect.gen(function* () {
+            const id = yield* random.uuidV4();
+            yield* threadManagement.dispatch({
+              type: "thread.metadata.update",
+              threadId,
+              commandId: CommandId.make(`scheduled-retries:${id}`),
+              refreshScheduledRetries: true,
+            });
+          }).pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("Could not refresh scheduled retries", { threadId, cause }),
+            ),
+          );
+        }
+      },
+      Effect.catch((cause) => Effect.logWarning("Could not read scheduled retries", { cause })),
+    );
+
     // Every scheduled_tasks write that can change next_run_at, enabled or run state notifies.
     const notifyChanged = dueTasks.invalidate.pipe(
+      Effect.andThen(refreshScheduledRetries()),
       Effect.andThen(PubSub.publish(changesPubSub, undefined)),
       Effect.asVoid,
+    );
+
+    // Stop disables retries in the orchestration transaction, outside scheduler writes.
+    yield* threadManagement.streamDomainEvents.pipe(
+      Stream.runForEach((event) =>
+        event.type === "thread.metadata-updated" && event.payload.awaitedRetries?.length === 0
+          ? PubSub.publish(changesPubSub, undefined).pipe(Effect.asVoid)
+          : Effect.void,
+      ),
+      Effect.catch((cause) => Effect.logWarning("Could not observe stopped retries", { cause })),
+      Effect.forkScoped,
     );
 
     const selectAllRows = () =>
@@ -662,6 +715,7 @@ export const layer = Layer.effect(
         thread_id,
         thread_mode,
         send_mode,
+        awaited_retry,
         workspace_strategy_json,
         model_selection_json,
         runtime_mode,
@@ -709,6 +763,7 @@ export const layer = Layer.effect(
         thread_id,
         thread_mode,
         send_mode,
+        awaited_retry,
         workspace_strategy_json,
         model_selection_json,
         runtime_mode,
@@ -819,6 +874,7 @@ export const layer = Layer.effect(
           thread_id,
           thread_mode,
           send_mode,
+          awaited_retry,
           workspace_strategy_json,
           model_selection_json,
           runtime_mode,
@@ -847,6 +903,7 @@ export const layer = Layer.effect(
           ${task.threadId},
           ${scheduledTaskThreadMode(task)},
           ${task.sendMode},
+          ${task.awaitedRetry ? 1 : 0},
           ${JSON.stringify(task.workspaceStrategy)},
           ${JSON.stringify(task.modelSelection)},
           ${task.runtimeMode},
@@ -881,6 +938,7 @@ export const layer = Layer.effect(
             ELSE COALESCE(excluded.thread_id, NULLIF(scheduled_tasks.thread_id, ${unboundThreadId}))
           END,
           thread_mode = excluded.thread_mode,
+          awaited_retry = excluded.awaited_retry,
           send_mode = COALESCE(${sendMode ?? null}, scheduled_tasks.send_mode),
           workspace_strategy_json = excluded.workspace_strategy_json,
           model_selection_json = excluded.model_selection_json,
@@ -935,7 +993,12 @@ export const layer = Layer.effect(
           ),
         );
 
-    const markRunning = (id: ScheduledTaskId, startedAtIso: string, webhookDeliveryId?: string) =>
+    const markRunning = (
+      id: ScheduledTaskId,
+      startedAtIso: string,
+      webhookDeliveryId?: string,
+      requireEnabled = false,
+    ) =>
       sql<{ task_id: string }>`
         UPDATE scheduled_tasks
         SET updated_at = ${startedAtIso},
@@ -947,13 +1010,16 @@ export const layer = Layer.effect(
             pending_outcome_thread_id = NULL,
             pending_outcome_message_id = NULL
         WHERE task_id = ${id}
+          ${requireEnabled ? sql`AND enabled = 1` : sql``}
         RETURNING task_id
       `.pipe(
         Effect.mapError((cause) =>
           taskError("Could not mark schedule task as running.", { taskId: id, cause }),
         ),
         Effect.flatMap((rows) =>
-          rows.length > 0 ? Effect.void : taskError("Schedule task not found.", { taskId: id }),
+          rows.length > 0 || requireEnabled
+            ? Effect.succeed(rows.length > 0)
+            : taskError("Schedule task not found.", { taskId: id }),
         ),
       );
 
@@ -1668,8 +1734,15 @@ export const layer = Layer.effect(
           if (reason !== null) return yield* new WebhookDeliverySkipped({ reason });
         }
 
-        if (webhook === undefined) yield* markRunning(active.id, startedAtIso);
-        else
+        if (webhook === undefined) {
+          const claimed = yield* markRunning(
+            active.id,
+            startedAtIso,
+            undefined,
+            trigger === "scheduled" && active.awaitedRetry === true,
+          );
+          if (!claimed) return { task: active, threadId: null, dispatchFailed: false };
+        } else
           yield* sql
             .withTransaction(
               Effect.gen(function* () {
@@ -1717,6 +1790,9 @@ export const layer = Layer.effect(
               messageId,
               scheduledTaskId: active.id,
               text: prompt,
+              ...(trigger === "scheduled" && active.awaitedRetry
+                ? { requireAwaitedRetry: true as const }
+                : {}),
               attachments: [],
               mode: boundMode,
               ...(threadMode === "fresh_session" ? { freshContext: true } : {}),
@@ -2245,6 +2321,8 @@ export const layer = Layer.effect(
       ),
     );
 
+    yield* refreshScheduledRetries();
+
     // Resume outcome watches for turns a restart left unfinished.
     yield* sql<{
       task_id: ScheduledTaskId;
@@ -2487,9 +2565,21 @@ export const layer = Layer.effect(
       }
       const gateScript =
         input.gateScript === undefined ? existingTask?.gateScript : input.gateScript;
+      const awaitedRetry =
+        input.awaitedRetry ??
+        (existingTask?.awaitedRetry === true && existingTask.threadId === threadId);
+      const canRetry =
+        threadId !== null && threadMode === "continue" && schedule.type !== "webhook";
+      if (input.awaitedRetry && !canRetry) {
+        return yield* taskError(
+          "A scheduled retry needs a time schedule and a continuing thread.",
+          { taskId: id },
+        );
+      }
       const { createdFrom } = existingTask ?? initial ?? input;
       const task: ScheduledTask = {
         id,
+        ...(awaitedRetry && canRetry ? { awaitedRetry: true } : {}),
         title: input.title,
         prompt: input.prompt,
         enabled,

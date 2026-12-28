@@ -29,7 +29,7 @@ import {
 import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
 import {
-  backgroundWorkHoldsCompletion,
+  backgroundWorkShowsActivity,
   derivePendingBackgroundWork,
   isPullRequestWatchTask,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -537,13 +537,14 @@ export function deriveThreadStructureRuntime(
   const liveActivityRun = latestMatchingRun(projection, (run) =>
     ACTIVITY_RUN_STATUSES.has(run.status),
   );
-  const backgroundWorkHoldsRun = backgroundWorkHoldsCompletion(
+  const backgroundWorkHoldsRun = backgroundWorkShowsActivity(
     derivePendingBackgroundWork({
       latestRun: latestRunProjection,
       providerThreads: projection.providerThreads,
       turnItems: projection.turnItems,
       activeProviderThreadId: projection.thread.activeProviderThreadId,
       runs: projection.runs,
+      awaitedRetries: projection.thread.awaitedRetries,
       pullRequests: projection.thread.pullRequests,
     }),
   );
@@ -928,6 +929,44 @@ export function isBackgroundWorkStopPending(
   return request.retryAt === null || tasks.some((task) => request.taskIds.includes(task.taskId));
 }
 
+export function sidebarBackgroundActivity(
+  status: string,
+  pending: ReadonlyArray<OrchestrationV2PendingBackgroundTask>,
+  running: OrchestrationV2PendingBackgroundTask | null | undefined,
+  resolve: M = mSource,
+) {
+  if (status !== "waiting" && status !== "working") return null;
+  const tasks =
+    status === "waiting"
+      ? pending.filter((task) => !task.needsUserAction && backgroundWorkShowsActivity([task]))
+      : running
+        ? [running]
+        : [];
+  const work = presentPendingBackgroundWork(tasks, resolve);
+  if (!work) return null;
+  const labels = compactBackgroundWorkLabels(work.items, resolve);
+  const primary = tasks.find((task) => task.taskId === labels[0]?.taskId);
+  if (!primary) return null;
+  const watches = isPullRequestWatchTask(primary);
+  const references = watches
+    ? tasks.filter(isPullRequestWatchTask).map((task) => task.taskId.match(/#\d+$/u)?.[0])
+    : [];
+  const percent = primary.progressPercent;
+  return {
+    title: labels.map((item) => item.label).join(", "),
+    label:
+      references.length &&
+      references.every(Boolean) &&
+      new Set(references).size === references.length
+        ? references.join(", ")
+        : labels[0]!.label,
+    watches,
+    additional: labels.length - 1,
+    nextRetryAt: primary.nextRetryAt,
+    percent: percent !== undefined && percent >= 0 && percent <= 100 ? percent : null,
+  };
+}
+
 // Excludes `waiting`: that is post-terminal checkpoint drain, so its agent turn is over.
 const LIVE_RUN_STATUSES = new Set(["queued", "preparing", "starting", "running"]);
 
@@ -985,6 +1024,7 @@ export function deriveThreadPendingBackgroundTasks(
     activeProviderThreadId: projection.thread.activeProviderThreadId,
     hasActiveRun: false,
     runs: projection.runs,
+    awaitedRetries: liveRunIds.size === 0 ? projection.thread.awaitedRetries : undefined,
     pullRequests: projection.thread.pullRequests,
   });
 }
@@ -994,7 +1034,7 @@ export function presentPendingBackgroundWork(
   resolve: M = mSource,
 ): PendingBackgroundWorkPresentation | null {
   if (tasks.length === 0) return null;
-  const waiting = backgroundWorkHoldsCompletion(tasks);
+  const waiting = backgroundWorkShowsActivity(tasks);
   const items = tasks
     .map((task): PendingBackgroundWorkItem => {
       const description = task.description?.trim();

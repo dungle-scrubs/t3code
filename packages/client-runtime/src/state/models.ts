@@ -1,5 +1,5 @@
 import {
-  backgroundWorkHoldsCompletion,
+  backgroundWorkShowsActivity,
   backgroundWorkNeedsUserAction,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { isThreadPullRequestDismissed, threadPullRequestsOf } from "../threadPullRequests.ts";
@@ -160,7 +160,7 @@ export function threadFollowsConnection(
   return (
     threadRuntimeIsActive(thread.runtime) ||
     (thread.runtime?.status === "idle" &&
-      backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []))
+      backgroundWorkShowsActivity(thread.pendingBackgroundTasks ?? []))
   );
 }
 
@@ -315,7 +315,7 @@ export function delegatedChildIsWorking(thread: OrchestrationV2ThreadShell): boo
 // remaining roster is stronger than checkpoint-oriented waiting.
 export function shellRuntime(thread: OrchestrationV2ThreadShell): ThreadRuntimeSummary | null {
   const parkAtIdle =
-    backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []) &&
+    backgroundWorkShowsActivity(thread.pendingBackgroundTasks ?? []) &&
     // These need the user now, whatever still runs.
     thread.status !== "failed" &&
     !hasUnseenPermissionDenial({

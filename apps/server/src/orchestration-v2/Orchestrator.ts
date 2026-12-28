@@ -6487,6 +6487,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       markUnreadVisitedAt = DateTime.subtract(latestResultAt, { milliseconds: 1 });
     }
+    const scheduledRetries =
+      command.type === "thread.metadata.update" && command.refreshScheduledRetries
+        ? yield* projectionStore.getAwaitedRetries(thread.id).pipe(mapDispatchError(command))
+        : undefined;
     const updatedThread: OrchestrationV2AppThread = (() => {
       switch (command.type) {
         case "thread.archive":
@@ -6681,6 +6685,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   };
           return {
             ...thread,
+            ...(scheduledRetries === undefined ? {} : { awaitedRetries: scheduledRetries }),
             ...(command.title === undefined ? {} : { title: command.title, titleRenamed: true }),
             ...(command.limitRecovery === undefined ? {} : { limitRecovery }),
             ...(command.limitRecovery !== undefined &&
@@ -6732,7 +6737,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               : command.regenerateTitle === false || command.title !== undefined
                 ? { titleRegeneration: null }
                 : {}),
-            updatedAt: now,
+            updatedAt: scheduledRetries === undefined ? now : thread.updatedAt,
           };
         }
         case "thread.pull-request.link":
@@ -9379,6 +9384,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? `Thread ${command.threadId} is deleted.`
             : `Thread ${command.threadId} is archived.`,
       });
+    }
+
+    // Stop can win the thread lock after the scheduler claims a due retry.
+    if (command.requireAwaitedRetry) {
+      const retries = yield* projectionStore
+        .getAwaitedRetries(command.threadId)
+        .pipe(mapDispatchError(command));
+      if (!retries.some((retry) => retry.id === command.scheduledTaskId)) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "The scheduled retry is no longer active.",
+        });
+      }
     }
 
     if (projection.thread.lastVisitedAt === null && !isNativeMaintenanceCommand(command)) {
@@ -16717,6 +16736,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerInstanceId: run.providerInstanceId,
         occurredAt: input.now,
         payload: { ...run, queueHeld: true },
+      });
+    }
+    if (thread.awaitedRetries?.length) {
+      thread = { ...thread, awaitedRetries: [] };
+      yield* emitEvent({
+        type: "thread.metadata-updated",
+        threadId: thread.id,
+        occurredAt: input.now,
+        payload: thread,
       });
     }
     const pullRequests = thread.pullRequests ?? [];
