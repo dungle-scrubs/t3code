@@ -8,7 +8,10 @@
 // resolver cannot clear, or any other failed step, changes no machine and hands
 // off to graybox V3, whose work on it speaks in the Owner's Slack DM - and hands
 // off again every FORK_SYNC_RENOTIFY_DAYS nights while the same failure repeats.
+// Once every machine is updated, the mod/* branches are brought up to the same
+// upstream commit (fork-mods.ts); that step cannot fail the run.
 import { SERVICE_LAUNCHER_PROTOCOL } from "../apps/server/src/cloud/serviceProtocol.ts";
+import { syncForkMods } from "./fork-mods.ts";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -1399,6 +1402,27 @@ ${logTail(60).slice(-8_000)}
   }
 }
 
+/**
+ * Brings the shareable mod/* branches up to the upstream commit production now
+ * holds (fork-mods.ts). Production is already pushed and installed by this
+ * point, so nothing here can fail the run: a branch that cannot be updated
+ * stays where it was and is named in the log.
+ */
+function syncModBranches() {
+  try {
+    const behind = syncForkMods({ stateDir: STATE_DIR, push: true, say }).filter(
+      (result) => result.status !== "current" && result.status !== "updated",
+    );
+    say(
+      behind.length === 0
+        ? "mod branches are up to date"
+        : `mod branches left behind: ${behind.map((result) => `${result.branch} (${result.status})`).join(", ")}`,
+    );
+  } catch (error) {
+    say(`mod branches were not updated: ${String(error instanceof Error ? error.message : error)}`);
+  }
+}
+
 async function main(target: RolloutTarget, forkOnly: boolean): Promise<Outcome> {
   say(`fork sync ${runId} in ${REPO}${DRY_RUN ? " (dry run)" : ""}`);
   let refs: Refs = { originMain: "unknown", upstreamMain: "unknown" };
@@ -1501,6 +1525,7 @@ async function main(target: RolloutTarget, forkOnly: boolean): Promise<Outcome> 
       );
       return { kind: "handoff", reason: "install" };
     }
+    if (target === "all" && !SKIP_INSTALL) syncModBranches();
     return { kind: "installed", commit, results };
   } catch (error) {
     const step = error instanceof StepFailed ? error.step : "internal";
