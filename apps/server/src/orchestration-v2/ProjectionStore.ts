@@ -313,7 +313,7 @@ export type ProjectionSettlementCandidate = Pick<
   | "pendingBackgroundTasks"
   | "pendingGuestMessageCount"
 > &
-  Pick<OrchestrationV2AppThread, "lastSnoozeWakeAt"> & {
+  Pick<OrchestrationV2AppThread, "lastSnoozeWakeAt" | "settleOnMerge"> & {
     /** Latest user or MCP agent message; automatic server and provider wakes are excluded. */
     readonly latestResumingMessageAt: DateTime.Utc | null;
     /** The displayed run ended on blocked tool calls, and the thread was not opened since. */
@@ -1601,6 +1601,7 @@ function preserveRunRecordedFields(
     current.restartCancelledBackgroundWork !== undefined
       ? { restartCancelledBackgroundWork: current.restartCancelledBackgroundWork }
       : {}),
+    ...(current.restartNoteRead === true ? { restartNoteRead: true as const } : {}),
     ...(next.explicitQueue === undefined && current.explicitQueue !== undefined
       ? { explicitQueue: current.explicitQueue }
       : {}),
@@ -1797,6 +1798,7 @@ export function applyToProjection(
       return {
         ...base,
         thread:
+          event.cleanup !== true &&
           event.payload.appThreadId === base.thread.id &&
           !isQueuedProviderThreadPlaceholder(event.payload)
             ? {
@@ -2147,6 +2149,7 @@ const SweepThread = OrchestrationV2AppThreadJsonSchema.mapFields((fields) => ({
   snoozedAt: fields.snoozedAt,
   lastSnoozeWakeAt: fields.lastSnoozeWakeAt,
   awaitedRetries: fields.awaitedRetries,
+  settleOnMerge: fields.settleOnMerge,
 }));
 const decodeSweepThread = Schema.decodeUnknownEffect(Schema.fromJsonString(SweepThread));
 
@@ -3775,8 +3778,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 payload_json = ${keepRecordedRunOutput(
                   keepRecordedRunField(
                     keepRecordedRunField(
-                      keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
-                      "$.restartCancelledBackgroundWork",
+                      keepRecordedRunField(
+                        keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
+                        "$.restartCancelledBackgroundWork",
+                      ),
+                      "$.restartNoteRead",
                     ),
                     "$.explicitQueue",
                   ),
@@ -4127,6 +4133,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 payload_json = excluded.payload_json
             `);
               if (
+                event.cleanup !== true &&
                 event.payload.appThreadId !== null &&
                 !isQueuedProviderThreadPlaceholder(event.payload)
               ) {
@@ -4145,7 +4152,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   const updatedThread = {
                     ...thread,
                     activeProviderThreadId: event.payload.id,
-                    updatedAt: event.cleanup === true ? thread.updatedAt : event.payload.updatedAt,
+                    updatedAt: event.payload.updatedAt,
                   };
                   const updatedThreadPayloadJson = yield* encodeThreadPayload(updatedThread);
                   writes.push(sql`
@@ -8043,8 +8050,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       AND json_extract(requested.payload_json, '$.delegatedTaskId') IS NOT NULL
                       AND requested.status IN ('completed', 'interrupted', 'failed', 'cancelled', 'rolled_back')
                       AND task.child_thread_id = child.thread_id
-                      AND json_extract(task.payload_json, '$.origin') = 'app_owned'
-                      AND json_extract(task.payload_json, '$.result') IS NULL
+                      AND CASE WHEN json_valid(task.payload_json)
+                        THEN json_extract(task.payload_json, '$.origin') = 'app_owned'
+                          AND json_extract(task.payload_json, '$.result') IS NULL
+                        ELSE 0 END
                   ) OR (
                     -- Check the transfer first so delivered tasks need no latest-run lookup.
                     NOT EXISTS (
@@ -8055,7 +8064,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     )
                     AND (SELECT status FROM orchestration_v2_projection_runs
                          WHERE thread_id = child.thread_id
-                           AND NOT (status = 'queued' AND json_extract(payload_json, '$.queueHeld') IS 1)
+                           AND NOT (status = 'queued' AND CASE WHEN json_valid(payload_json)
+                             THEN json_extract(payload_json, '$.queueHeld') IS 1
+                             ELSE 0 END)
                          ORDER BY ordinal DESC LIMIT 1
                     ) IN ('completed', 'interrupted', 'failed', 'cancelled', 'rolled_back')
                   ))
@@ -15405,10 +15416,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         readonly share_id: string;
         readonly title: string;
         readonly guest_name: string | null;
+        readonly expires_at: string;
       }>`
         SELECT thread_id, title,
           json_extract(payload_json, '$.guestShare.id') AS share_id,
-          json_extract(payload_json, '$.guestShare.guestName') AS guest_name
+          json_extract(payload_json, '$.guestShare.guestName') AS guest_name,
+          json_extract(payload_json, '$.guestShare.expiresAt') AS expires_at
         FROM orchestration_v2_projection_threads
           INDEXED BY orchestration_v2_projection_threads_guest_share_idx
         WHERE CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.guestShare.id') END IS NOT NULL
@@ -15421,6 +15434,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         shareId: GuestShareId.make(row.share_id),
         title: row.title,
         guestName: row.guest_name,
+        expiresAt: row.expires_at,
       }));
     }, Effect.mapError(shellSnapshotReadError));
 
