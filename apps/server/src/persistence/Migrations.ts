@@ -551,6 +551,7 @@ const migrationEntries = [
   ],
   [191, "LaunchNotices", () => import("./Migrations/191_LaunchNotices.ts")],
   [192, "SubagentThreadIndex", () => import("./Migrations/192_SubagentThreadIndex.ts")],
+  [193, "RunInstanceExecutionOrder", () => import("./Migrations/193_RunInstanceExecutionOrder.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
