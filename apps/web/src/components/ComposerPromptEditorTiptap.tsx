@@ -9,6 +9,7 @@ import {
 } from "@t3tools/client-runtime/providerSkills";
 import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
 import {
+  commands,
   Extension,
   findChildren,
   InputRule,
@@ -1378,6 +1379,19 @@ const ComposerUndoGroupingExtension = Extension.create<
   },
 });
 
+const ComposerForwardDelete = Extension.create({
+  name: "composer-forward-delete",
+  addCommands() {
+    return {
+      // Tiptap removes the empty block itself, even when there is nothing after the caret.
+      deleteCurrentNode: () => (props) => {
+        const { doc, selection } = props.tr;
+        return !selection.eq(Selection.atEnd(doc)) && commands.deleteCurrentNode()(props);
+      },
+    };
+  },
+});
+
 // Module scope keeps extension identity stable; Tiptap hooks read config through this.
 function createComposerExtensions(richText: boolean) {
   return [
@@ -1404,6 +1418,7 @@ function createComposerExtensions(richText: boolean) {
     }),
     // Ctrl/Cmd+click would node-select and outline the whole line (Wispr Flow holds Ctrl to dictate).
     Paragraph.extend({ selectable: false }),
+    ComposerForwardDelete,
     ComposerUndoGroupingExtension,
     ComposerTextDirectionExtension,
     ComposerMentionExtension,
